@@ -35,6 +35,7 @@ DEFAULTS = {
     "remote_devices": [],       # ... these: {id, name, hash of its key, the last few hashes, rotated, via, added, seen} (remote.py)
     "tray": False,              # closing the window leaves the Gallery running in the tray (tray.py)
     "tray_login": False,        # ... and it starts there when you sign in to Windows (needs tray)
+    "xmp_sidecars": False,      # write ratings, tags, notes and characters beside each file as name.ext.xmp (xmp.py)
 }
 
 

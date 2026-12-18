@@ -1081,6 +1081,44 @@ def test_models_in_your_library_or_missing(server):
     asyncio.run(go())
 
 
+def test_xmp_sidecars(server, sample_dir, tmp_path):
+    """Settings, Write sidecars: a rated file gets its name.ext.xmp within seconds; off again, nothing more is written."""
+    url, api = server
+    d = tmp_path / "xmp"
+    d.mkdir()
+    src = next(os.path.join(sample_dir, n) for n in sorted(os.listdir(sample_dir)) if n.endswith(".png"))
+    shutil.copy2(src, d / "rated.png")
+    fid = api("/folders", {"path": str(d)})["folder"]["id"]
+    try:
+        for _ in range(100):
+            items = api(f"/files?folder={fid}")["items"]
+            if items:
+                break
+            time.sleep(0.1)
+        api("/ops/bulk", {"selection": [items[0]["id"]], "action": "rate", "value": 4})
+
+        async def go():
+            async with page(url) as e:
+                await e.wait("document.querySelector('#folders .nav-item')")
+                await e.js("document.getElementById('view-settings').click(); true")
+                await e.wait("document.getElementById('set-xmp')")
+                assert not await e.js("document.getElementById('set-xmp').checked")  # (off unless turned on)
+                await e.js("document.getElementById('set-xmp').click(); true")
+                for _ in range(100):
+                    if (d / "rated.png.xmp").exists():
+                        break
+                    await asyncio.sleep(0.1)
+                assert b'xmp:Rating="4"' in (d / "rated.png.xmp").read_bytes()
+                await e.js("document.getElementById('set-xmp').click(); true")
+                await e.wait("document.querySelector('.toast')")
+                assert not await e.js("window.__errors.length")
+        asyncio.run(go())
+        assert api("/settings")["settings"]["xmp_sidecars"] is False
+    finally:
+        api("/settings", {"xmp_sidecars": False})
+        urllib.request.urlopen(urllib.request.Request(f"{api.base}/api/folders/{fid}", headers={"X-MLG-Token": api.token}, method="DELETE"))
+
+
 def test_queue_variations(server):
     """A ComfyUI picture's details, Queue variations…: 2, the next seeds; a stand-in for ComfyUI's /prompt takes them."""
     from test_variations import fake_prompt

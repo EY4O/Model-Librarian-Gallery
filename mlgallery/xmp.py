@@ -1,0 +1,346 @@
+"""XMP sidecars (Settings, off unless you turn them on): what you've said about a file, written beside it as
+"name.ext.xmp", where Lightroom, Bridge, digiKam, darktable and the like read it.
+
+- What goes in: the rating (xmp:Rating; a rejected file -1, as Lightroom and Bridge mark one), your tags and the
+  file's characters (dc:subject, and the characters as "Characters|name" in lr:hierarchicalSubject), your note
+  (dc:description), and the favourite and pick in the Gallery's own namespace. The prompt and workflow stay in the
+  file itself.
+- When: a trigger notes each file whose rating, tags, flag, note or characters change (only while sidecars are on);
+  a writer in the background writes those a moment later. Turning them on writes them for every file with
+  something to say. Turning them off leaves the sidecars where they are.
+- A sidecar another program wrote (darktable keeps its edits in one) is added to, never replaced: only the fields
+  above are the Gallery's, everything else in it stays. One the Gallery wrote moves with its file (moved, renamed,
+  to the Trash), and goes to the Recycle Bin after it when the Trash is emptied; one it did not write moves too, but
+  is never deleted.
+- Read back: "Bring in from sidecars" takes the rating, tags and note from "name.ext.xmp" or "name.xmp" for files
+  that have none of their own yet (pictures rated in Lightroom, say).
+"""
+from __future__ import annotations
+
+import io
+import os
+import threading
+import xml.etree.ElementTree as ET
+
+from . import VERSION
+
+RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+XMP = "http://ns.adobe.com/xap/1.0/"
+DC = "http://purl.org/dc/elements/1.1/"
+LR = "http://ns.adobe.com/lightroom/1.0/"
+MLG = "urn:model-librarian-gallery:1.0/"
+X = "adobe:ns:meta/"
+XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+PREFIXES = {"x": X, "rdf": RDF, "xmp": XMP, "dc": DC, "lr": LR, "mlg": MLG}
+OURS = {f"{{{XMP}}}Rating", f"{{{DC}}}subject", f"{{{DC}}}description", f"{{{LR}}}hierarchicalSubject"}  # (and every mlg:)
+META_KEY = "xmp_sidecars"  # in library_meta while they're on: the triggers note changes only then
+BATCH = 200
+
+
+def sidecar(path: str) -> str:
+    return path + ".xmp"
+
+
+def facts(c, fid: int) -> dict:
+    """What there is to say about a file (empty: nothing)."""
+    m = c.execute("SELECT rating, favorite FROM marks WHERE file_id=?", (fid,)).fetchone()
+    flag = c.execute("SELECT flag FROM flags WHERE file_id=?", (fid,)).fetchone()
+    tags = [r[0] for r in c.execute("SELECT t.name FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.file_id=? AND ft.removed=0 ORDER BY t.name COLLATE NOCASE", (fid,))]
+    chars = [r[0] for r in c.execute("SELECT ch.name FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id"
+                                     " WHERE fc.file_id=? AND fc.state IN ('auto', 'confirmed') ORDER BY ch.name COLLATE NOCASE", (fid,))]
+    note = c.execute("SELECT note FROM file_notes WHERE file_id=?", (fid,)).fetchone()
+    out = {}
+    rating = -1 if flag and flag[0] == -1 else (m[0] if m and m[0] else None)
+    if rating:
+        out["rating"] = rating
+    if m and m[1]:
+        out["favorite"] = True
+    if flag and flag[0] == 1:
+        out["picked"] = True
+    if tags:
+        out["tags"] = tags
+    if chars:
+        out["characters"] = chars
+    if note and note[0].strip():
+        out["note"] = note[0]
+    return out
+
+
+def _bag(parent, tag: str, items: list[str], kind: str = "Bag") -> None:
+    el = ET.SubElement(parent, tag)
+    bag = ET.SubElement(el, f"{{{RDF}}}{kind}")
+    for it in items:
+        li = ET.SubElement(bag, f"{{{RDF}}}li")
+        li.text = it
+        if kind == "Alt":
+            li.set(XML_LANG, "x-default")
+
+
+def _theirs(data: bytes) -> tuple[ET.Element, dict]:
+    """A sidecar's tree, and the prefixes it uses (so they're written back the same)."""
+    prefixes = {}
+    for ev, (prefix, uri) in ET.iterparse(io.BytesIO(data), events=("start-ns",)):
+        prefixes.setdefault(prefix, uri)
+    return ET.fromstring(data), prefixes
+
+
+def render(f: dict, existing: bytes | None = None) -> bytes:
+    """The sidecar: ours alone, or `existing` with only our fields changed. ValueError: `existing` isn't XMP we can read."""
+    prefixes = dict(PREFIXES)
+    if existing:
+        root, theirs = _theirs(existing)
+        for p, uri in theirs.items():
+            if p and not p.startswith("ns") and uri not in prefixes.values() and p not in prefixes:
+                prefixes[p] = uri
+        rdf = root if root.tag == f"{{{RDF}}}RDF" else root.find(f"{{{RDF}}}RDF")
+        if rdf is None:
+            raise ValueError("not XMP")
+        descs = rdf.findall(f"{{{RDF}}}Description")
+        for d in descs:
+            for k in [k for k in d.attrib if k in OURS or k.startswith(f"{{{MLG}}}")]:
+                del d.attrib[k]
+            for child in [ch for ch in d if ch.tag in OURS or ch.tag.startswith(f"{{{MLG}}}")]:
+                d.remove(child)
+        desc = descs[0] if descs else ET.SubElement(rdf, f"{{{RDF}}}Description", {f"{{{RDF}}}about": ""})
+    else:
+        root = ET.Element(f"{{{X}}}xmpmeta", {f"{{{X}}}xmptk": f"Model Librarian Gallery {VERSION}"})
+        rdf = ET.SubElement(root, f"{{{RDF}}}RDF")
+        desc = ET.SubElement(rdf, f"{{{RDF}}}Description", {f"{{{RDF}}}about": ""})
+    if f.get("rating"):
+        desc.set(f"{{{XMP}}}Rating", str(f["rating"]))
+    if f.get("favorite"):
+        desc.set(f"{{{MLG}}}Favorite", "True")
+    if f.get("picked"):
+        desc.set(f"{{{MLG}}}Picked", "True")
+    subjects = list(dict.fromkeys((f.get("tags") or []) + (f.get("characters") or [])))
+    if subjects:
+        _bag(desc, f"{{{DC}}}subject", subjects)
+    if f.get("characters"):
+        _bag(desc, f"{{{LR}}}hierarchicalSubject", [f"Characters|{n}" for n in f["characters"]])
+    if f.get("note"):
+        _bag(desc, f"{{{DC}}}description", [f["note"]], "Alt")
+    for p, uri in prefixes.items():
+        ET.register_namespace(p, uri)
+    ET.indent(root, space=" ")
+    body = ET.tostring(root, encoding="unicode")
+    return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n' + body + '\n<?xpacket end="w"?>\n').encode("utf-8")
+
+
+def is_ours(data: bytes) -> bool:
+    """Written by the Gallery from the start (its own toolkit line), not someone else's it added to."""
+    return b'x:xmptk="Model Librarian Gallery' in data[:600]
+
+
+def read(path: str) -> dict:
+    """What a sidecar says: {rating, tags, note} (what's there of them). Looks for name.ext.xmp, then name.xmp."""
+    for p in (sidecar(path), os.path.splitext(path)[0] + ".xmp"):
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read(4 * 1024 * 1024)
+            root = ET.fromstring(data)
+        except (OSError, ET.ParseError):
+            continue
+        out: dict = {}
+        for d in root.iter(f"{{{RDF}}}Description"):
+            r = d.get(f"{{{XMP}}}Rating")
+            if r is None:
+                el = d.find(f"{{{XMP}}}Rating")
+                r = el.text if el is not None else None
+            try:
+                if r is not None and -1 <= int(float(r)) <= 5:
+                    out.setdefault("rating", int(float(r)))
+            except ValueError:
+                pass
+            subj = d.find(f"{{{DC}}}subject")
+            if subj is not None:
+                out.setdefault("tags", [li.text.strip() for li in subj.iter(f"{{{RDF}}}li") if li.text and li.text.strip()])
+            desc = d.find(f"{{{DC}}}description")
+            if desc is not None:
+                lis = [li.text for li in desc.iter(f"{{{RDF}}}li") if li.text and li.text.strip()]
+                if lis:
+                    out.setdefault("note", lis[0])
+        if out:
+            return out
+    return {}
+
+
+def _write_atomic(path: str, data: bytes) -> None:
+    tmp = path + ".part"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
+
+
+class Writer:
+    """Writes the sidecars of files noted in xmp_dirty, in the background, while they're on."""
+
+    def __init__(self, db, settings, where):
+        self.db, self.settings, self.where = db, settings, where  # where(file_id) -> its path now, or None
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self.written = 0
+        self.failed = 0
+
+    def start(self) -> None:
+        threading.Thread(target=self._work, name="xmp", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def on(self) -> bool:
+        return bool(self.settings.get("xmp_sidecars"))
+
+    def sync(self) -> None:
+        """The triggers' switch follows the setting; turned on, every file with something to say is noted."""
+        on = self.on()
+        with self.db.read() as c:
+            was = c.execute("SELECT 1 FROM library_meta WHERE key=?", (META_KEY,)).fetchone() is not None
+        if on and not was:
+            with self.db.write() as c:
+                c.execute("INSERT OR REPLACE INTO library_meta (key, value) VALUES (?, '1')", (META_KEY,))
+                c.execute("""INSERT OR IGNORE INTO xmp_dirty (file_id)
+                    SELECT file_id FROM marks WHERE rating IS NOT NULL OR favorite=1
+                    UNION SELECT file_id FROM flags UNION SELECT file_id FROM file_tags WHERE removed=0
+                    UNION SELECT file_id FROM file_notes UNION SELECT file_id FROM file_characters WHERE state IN ('auto', 'confirmed')
+                    UNION SELECT file_id FROM xmp_written""")
+        elif not on and was:
+            with self.db.write() as c:
+                c.execute("DELETE FROM library_meta WHERE key=?", (META_KEY,))
+                c.execute("DELETE FROM xmp_dirty")
+
+    def _work(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.sync()
+                while self.on() and not self._stop.is_set() and self.step():
+                    pass
+            except Exception:  # (never the end of the writer: the next wake tries again)
+                import logging
+                logging.getLogger(__name__).exception("XMP sidecars")
+            self._wake.wait(2 if self.on() else 30)  # (on: a look at the small table every 2 s; a burst of changes, written together)
+            self._wake.clear()
+
+    def step(self) -> bool:
+        """Write one batch. -> whether there was one."""
+        with self.db.read() as c:
+            gone = c.execute("SELECT path FROM xmp_gone LIMIT ?", (BATCH,)).fetchall()
+            ids = [r[0] for r in c.execute("SELECT file_id FROM xmp_dirty LIMIT ?", (BATCH,))]
+            todo = []
+            for fid in ids:
+                prev = c.execute("SELECT path, created FROM xmp_written WHERE file_id=?", (fid,)).fetchone()
+                todo.append((fid, facts(c, fid), prev))
+        for (path,) in gone:  # (the file emptied from the Trash: our own sidecar goes to the Recycle Bin after it)
+            try:
+                with open(path, "rb") as fh:
+                    ours = is_ours(fh.read())
+                if ours:
+                    from send2trash import send2trash
+                    send2trash(path)
+            except Exception:  # (OSError, or send2trash's own)
+                pass
+        done = []
+        for fid, f, prev in todo:
+            done.append((fid, self._one(fid, f, prev)))
+        with self.db.write() as c:
+            if gone:
+                c.executemany("DELETE FROM xmp_gone WHERE path=?", gone)
+            for fid, rec in done:
+                c.execute("DELETE FROM xmp_dirty WHERE file_id=?", (fid,))
+                if rec is None:
+                    continue
+                if rec == "forget":
+                    c.execute("DELETE FROM xmp_written WHERE file_id=?", (fid,))
+                else:
+                    c.execute("INSERT OR REPLACE INTO xmp_written (file_id, path, created) VALUES (?, ?, ?)", (fid, rec[0], int(rec[1])))
+        return bool(gone or ids)
+
+    def _one(self, fid: int, f: dict, prev):
+        """-> (path, created) to remember, "forget", or None (as it was)."""
+        path = self.where(fid)
+        if not path:
+            return None  # (a drive away: written when something changes again)
+        dest = sidecar(path)
+        created = bool(prev and prev[1])
+        try:
+            if prev and prev[0] != dest and os.path.isfile(prev[0]) and not os.path.exists(dest):
+                os.replace(prev[0], dest)  # (the file moved, was renamed or went to the Trash: its sidecar goes with it)
+            existing = None
+            if os.path.isfile(dest):
+                with open(dest, "rb") as fh:
+                    existing = fh.read()
+            if not f:
+                if existing is None:
+                    return "forget" if prev else None
+                if created or is_ours(existing):
+                    os.remove(dest)  # (nothing to say any more, and it was only ever ours)
+                    return "forget"
+                _write_atomic(dest, render(f, existing))  # (someone else's: only our fields taken out)
+                return (dest, False)
+            if existing is not None and not is_ours(existing):
+                try:
+                    data = render(f, existing)
+                except (ValueError, ET.ParseError):
+                    self.failed += 1
+                    return None  # (one we can't read: left alone)
+                _write_atomic(dest, data)
+                self.written += 1
+                return (dest, created)
+            _write_atomic(dest, render(f))
+            self.written += 1
+            return (dest, created or existing is None or is_ours(existing))
+        except OSError:
+            self.failed += 1
+            return None
+
+
+def bring_in(lib) -> dict:
+    """The rating, tags and note from each file's sidecar, for files with none of their own yet. -> counts."""
+    import time
+    from . import characters as chars, metadata
+    with lib.db.read() as c:
+        rows = c.execute("""SELECT f.id, f.rel, d.path,
+                (SELECT rating FROM marks WHERE file_id=f.id) AS rating, EXISTS (SELECT 1 FROM flags WHERE file_id=f.id) AS flagged,
+                EXISTS (SELECT 1 FROM file_tags WHERE file_id=f.id AND removed=0 AND source='user') AS tagged,
+                EXISTS (SELECT 1 FROM file_notes WHERE file_id=f.id) AS noted
+            FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=0""").fetchall()
+    found = []
+    for r in rows:
+        path = os.path.join(r["path"], *r["rel"].split("/"))
+        if not (os.path.isfile(sidecar(path)) or os.path.isfile(os.path.splitext(path)[0] + ".xmp")):
+            continue
+        got = read(path)
+        if got:
+            found.append((r, got))
+    out = {"read": len(found), "rated": 0, "tagged": 0, "noted": 0}
+    with lib.db.write() as c:
+        for r, got in found:
+            fid = r["id"]
+            rating = got.get("rating")
+            if rating and not r["rating"] and not r["flagged"]:
+                if rating == -1:
+                    c.execute("INSERT OR REPLACE INTO flags (file_id, flag, at) VALUES (?, -1, ?)", (fid, time.time()))
+                else:
+                    fav = c.execute("SELECT favorite FROM marks WHERE file_id=?", (fid,)).fetchone()
+                    c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?, 'user', ?)",
+                              (fid, rating, fav[0] if fav else 0, time.time()))
+                out["rated"] += 1
+            if got.get("tags") and not r["tagged"]:
+                added = False
+                for name in got["tags"][:200]:
+                    tid = metadata.tag_id(c, name[:200])
+                    had = c.execute("SELECT removed FROM file_tags WHERE file_id=? AND tag_id=?", (fid, tid)).fetchone()
+                    if had is None:
+                        c.execute("INSERT INTO file_tags (file_id, tag_id, source) VALUES (?, ?, 'user')", (fid, tid))
+                        added = True
+                if added:
+                    metadata.refresh_search(c, fid)
+                    chars.match_file(c, fid)
+                    out["tagged"] += 1
+            if got.get("note") and not r["noted"]:
+                c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'user')", (fid, got["note"][:4000]))
+                out["noted"] += 1
+    return out

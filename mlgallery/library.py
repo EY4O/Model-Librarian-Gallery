@@ -150,6 +150,8 @@ class Library:
         self.credits = credits.CreditReader(self.db, wanted=lambda: "illustrations" in (self.kinds or []))
         self.inbox = downloads.Inbox(self)
         self.watcher = Watcher(self)
+        from . import xmp
+        self.xmp = xmp.Writer(self.db, self.settings, self._sidecar_of)
         self.models = ModelLibrary(self.settings)
         self.char_wake = threading.Event()  # a character changed here: the sync with Model Librarian's list runs now
         self.char_sync_error: str | None = None  # why the last sync with it didn't happen (its character page says)
@@ -179,6 +181,7 @@ class Library:
         self.dater.start()
         self.credits.start()
         self.watcher.start()
+        self.xmp.start()
         threading.Thread(target=self._scan_loop, name="scanner", daemon=True).start()
         threading.Thread(target=self.inbox.notify_loop, args=(self._stop,), name="inbox-notify", daemon=True).start()
         threading.Thread(target=charfiles.loop, args=(self, self._stop), name="characters-in", daemon=True).start()  # (from the Chrome extension; the sync with Model Librarian)
@@ -194,6 +197,7 @@ class Library:
         self.dater.stop()
         self.credits.stop()
         self.watcher.stop()
+        self.xmp.stop()
         with self._queue_cv:
             self._queue_cv.notify_all()
 
@@ -1255,6 +1259,11 @@ class Library:
                                                  f" WHERE f.missing=0 AND f.id IN ({','.join('?' * len(part))})", part)}
                 out += [{"id": i, "path": os.path.join(at[i][4], *at[i][1].split("/")), "kind": at[i][2], "name": at[i][3]} for i in part if i in at]
         return out
+
+    def _sidecar_of(self, file_id: int) -> str | None:
+        """Where a file is now, for its XMP sidecar: in the library or the Trash, and there (not on a drive that's away)."""
+        p = self.file_path(file_id)
+        return p if p and os.path.isfile(p) else None
 
     def file_path(self, file_id: int) -> str | None:
         """Where the file is now (in the Trash: its place in .mlg-trash)."""

@@ -307,6 +307,35 @@ MIGRATIONS = [
     );
     CREATE INDEX flags_flag ON flags (flag);
     """,
+    # 20: XMP sidecars (xmp.py): the files whose sidecar is due, where each was written, and ours of files deleted for good
+    """
+    CREATE TABLE xmp_dirty (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE);
+    CREATE TABLE xmp_written (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        path TEXT NOT NULL,
+        created INTEGER NOT NULL DEFAULT 1   -- the Gallery made it (else: someone else's, added to)
+    );
+    CREATE TABLE xmp_gone (path TEXT PRIMARY KEY);
+    CREATE TRIGGER xmp_marks_insert AFTER INSERT ON marks WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_marks_update AFTER UPDATE ON marks WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_marks_delete AFTER DELETE ON marks WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT old.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=old.file_id); END;
+    CREATE TRIGGER xmp_flags_insert AFTER INSERT ON flags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_flags_update AFTER UPDATE ON flags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_flags_delete AFTER DELETE ON flags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT old.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=old.file_id); END;
+    CREATE TRIGGER xmp_file_tags_insert AFTER INSERT ON file_tags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_file_tags_update AFTER UPDATE ON file_tags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_file_tags_delete AFTER DELETE ON file_tags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT old.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=old.file_id); END;
+    CREATE TRIGGER xmp_file_notes_insert AFTER INSERT ON file_notes WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_file_notes_update AFTER UPDATE ON file_notes WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_file_notes_delete AFTER DELETE ON file_notes WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT old.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=old.file_id); END;
+    CREATE TRIGGER xmp_file_characters_insert AFTER INSERT ON file_characters WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_file_characters_update AFTER UPDATE ON file_characters WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT new.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=new.file_id); END;
+    CREATE TRIGGER xmp_file_characters_delete AFTER DELETE ON file_characters WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT old.file_id WHERE EXISTS (SELECT 1 FROM files WHERE id=old.file_id); END;
+    CREATE TRIGGER xmp_files_moved AFTER UPDATE OF rel, folder_id, missing, trash_rel ON files WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) VALUES (new.id); END;
+    CREATE TRIGGER xmp_files_gone BEFORE DELETE ON files WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_gone (path) SELECT path FROM xmp_written WHERE file_id=old.id; END;
+    CREATE TRIGGER xmp_tag_renamed AFTER UPDATE OF name ON tags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT file_id FROM file_tags WHERE tag_id=new.id; END;
+    CREATE TRIGGER xmp_character_renamed AFTER UPDATE OF name ON characters WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT file_id FROM file_characters WHERE character_id=new.id; END;
+    """,
 ]
 CACHE = 256  # cached query results kept (each tied to the index as it was)
 

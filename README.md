@@ -51,7 +51,8 @@ A Windows app for large libraries of AI generations, photos and illustrations: i
 - 🧺 **In the tray** — turn on **Keep running in the tray** and closing the window leaves the Gallery by the clock: phones, new-download notifications and the folder watcher keep working, and its menu opens New downloads, turns Phone and tablet on or off, pauses watching and quits. It can start there when you sign in, too.
 - 🔄 **Updates when you want them** — turn on **Updates** in Settings and the portable Gallery asks GitHub once a day for a new version, then installs it at its next start.
 - 💼 **A library you can take anywhere** — make any folder a library and its index, thumbnails and backups live inside it: copy it to an external drive and open it on any PC, whatever drive letter it gets.
-- 🛡️ **Your files stay yours** — indexing only reads; nothing leaves your PC.
+- 🏷️ **XMP sidecars** — off unless you turn it on (**Settings → XMP sidecars**): ratings, tags, notes and characters written beside each file as `name.ext.xmp`, for Lightroom, Bridge, digiKam or darktable, kept up to date and moved with the file; one another program wrote is added to, never replaced. **Bring in from sidecars** reads the ratings, tags and notes they hold for files that have none here yet.
+- 🛡️ **Your files stay yours** — indexing only reads (sidecars, when you turn them on, are the one thing written beside them); nothing leaves your PC.
 
 ## 📸 Screenshots
 
@@ -125,7 +126,7 @@ The first start sets up the app's own Python in `.venv`; later starts open strai
 - Each file gets a quick fingerprint (its size and first and last 64 KB), so a file you move or rename keeps its ratings, tags and characters. A drive that isn't plugged in keeps its files, shown again when it's back.
 - Thumbnails are small WebP files kept by fingerprint, made in the background, newest first. Videos get a poster frame from ffmpeg.
 - While the Gallery works in the background (indexing, thumbnails, reading prompts, dates and artists), the status bar shows a bar and about how long is left.
-- The index is one SQLite file, backed up daily (the last 7 kept). Your files' own data can always be read again from them; your ratings, tags, albums and characters live in the index. This PC's library keeps it in `%LOCALAPPDATA%\Model Librarian Gallery`.
+- The index is one SQLite file, backed up daily (the last 7 kept). Your files' own data can always be read again from them; your ratings, tags, albums and characters live in the index (and in XMP sidecars too, if you turn them on). This PC's library keeps it in `%LOCALAPPDATA%\Model Librarian Gallery`.
 - Hidden and system folders, and Eagle libraries (`*.library`), are never indexed.
 </details>
 
@@ -270,6 +271,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.32.0** — XMP sidecars (off unless turned on): ratings, tags, notes and characters beside each file for other programs; bring theirs in.
 - **1.31.0** — Queue variations: a ComfyUI picture's graph back in ComfyUI's queue with new seeds, from its details.
 - **1.30.0** — Export: the selection as copies in a folder, as JPEG, PNG or WebP, smaller, with or without the prompt and workflow.
 - **1.29.0** — Pick and reject in the viewer: ↑ picks, ↓ or X rejects, and on to the next; `is:picked`, `is:rejected`.

@@ -121,10 +121,23 @@ export async function renderSettings(root, ctx) {
       h("p.note.set-lede", {}, "Bringing in a library only reads it. Its files are copied out, laid out by Eagle folder, into a new library of their own or into this one, with their tags, folders (as albums), ratings, notes, source links and colours; a file this library already has just gets the marks. Send to Eagle (in the selection's More menu) adds files to Eagle through Eagle itself."),
       field("Eagle's address", text("eagle_url", "http://localhost:41595", "Eagle address"), "Eagle has to be running for Send to Eagle."),
       field("API token", secret("eagle_token", "Eagle API token"), "Only if your Eagle asks for one (Eagle: Preferences, Developer). Kept in the Gallery's settings on this PC.")),
+    h("section.st-card.set", { "aria-label": "XMP sidecars" },
+      h("div.st-card-head", {}, h("h2", {}, "XMP sidecars"), h("button.btn.small", { type: "button", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const r = await api("/xmp/bring-in", { method: "POST" });
+          toast(r.read ? `Read ${plural(r.read, "sidecar")}: ${plural(r.rated, "rating")}, ${plural(r.tagged, "file")} tagged, ${plural(r.noted, "note")} brought in.` : "No sidecars beside the files.");
+        } catch (ex) { toast(ex.message, true); }
+        e.currentTarget.disabled = false;
+      } }, "Bring in from sidecars")),
+      h("p.note.set-lede", {}, "Lightroom, Bridge, digiKam and darktable keep ratings and keywords in a small .xmp file beside each picture. Bring in from sidecars takes the rating, tags and note from those for the files that have none here yet (it only reads them)."),
+      field("Write sidecars", h("label.check", { for: "set-xmp" }, h("input", { type: "checkbox", id: "set-xmp", checked: !!s.settings.xmp_sidecars,
+        onchange: (e) => save({ xmp_sidecars: e.target.checked }, "Sidecar setting") }), " Write ratings, tags, notes and characters beside each file"),
+        "As name.ext.xmp, kept up to date as you change them, moved with the file, and taken to the Recycle Bin with it. A sidecar another program wrote is added to, never replaced. Turned off, the sidecars stay where they are.")),
     h("section.st-card.set", { "aria-label": "The Gallery's data" },
       h("div.st-card-head", {}, h("h2", {}, "The Gallery's data")),
       field("Data folder", h("div.row", {}, h("code", {}, s.data_dir), h("button.btn.small", { type: "button", onclick: () => api("/open-data", { method: "POST" }).catch((e) => toast(e.message, true)) }, "Open")),
-        "The index, thumbnails, settings and backups. Your media is never written to, except when you move or delete files here."),
+        "The index, thumbnails, settings and backups. Your media is never written to, except when you move, edit or delete files here (and the sidecars, when they're on)."),
       field("Backups", h("div.row", {}, h("span", {}, s.last_backup ? `Last: ${s.last_backup.replace(/^library-|\.db$/g, "")}` : "None yet"),
         h("button.btn.small", { type: "button", onclick: async () => {
           try { await api("/backup", { method: "POST" }); toast("Backed up."); } catch (e) { toast(e.message, true); }

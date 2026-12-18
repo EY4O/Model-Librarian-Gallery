@@ -169,6 +169,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/file/{id}/recipe", save_recipe)
     r.add_post("/api/file/{id}/get-models", get_models)
     r.add_post("/api/file/{id}/variations", queue_variations)
+    r.add_post("/api/xmp/bring-in", xmp_bring_in)
     r.add_post("/api/export", export_start)
     r.add_get("/api/export", export_status)
     r.add_post("/api/export/stop", export_stop)
@@ -1633,6 +1634,12 @@ async def queue_variations(request):
     return web.json_response({"queued": len(ids), "ids": ids})
 
 
+async def xmp_bring_in(request):
+    """The ratings, tags and notes in the files' XMP sidecars, for files with none of their own (xmp.py)."""
+    from . import xmp
+    return web.json_response(await asyncio.to_thread(xmp.bring_in, _lib(request)))
+
+
 async def export_start(request):
     """{selection, dest, format: original|jpeg|png|webp, size: the longest side or null, keep: true|false, quality}: copies
     in a folder, in the background (GET /api/export says how it's going)."""
@@ -2164,6 +2171,8 @@ async def settings_set(request):
         except OSError as ex:
             return _err(f"Windows didn't let the Gallery start at sign-in: {ex.strerror or ex}.", 409)
     await asyncio.to_thread(lib.settings.update, b)
+    if "xmp_sidecars" in b:
+        lib.xmp.wake()
     if "tray" in b and request.app[TRAY]:
         request.app[TRAY].show(bool(lib.settings.get("tray")))
     return web.json_response({**await asyncio.to_thread(_settings_view, request), **_tray_out(request.app)})
