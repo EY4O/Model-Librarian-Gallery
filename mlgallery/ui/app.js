@@ -1858,6 +1858,8 @@ function renderDetails(info) {
       gen.push(section("Workflow", h("p.note", {}, `${g.source === "comfyui" ? "ComfyUI" : g.source}${g.nodes ? ` · ${plural(g.nodes, "node")}` : ""}`),
         h("div.row", {},
           h("button.btn.primary", { type: "button", title: "Opens it in a new tab in ComfyUI (with Model Librarian)", onclick: (e) => openInComfy(info, e.currentTarget) }, icon("play"), "Open in ComfyUI"),
+          g.source === "comfyui" ? h("button.btn", { type: "button", title: "Puts it back in ComfyUI's queue with new seeds: the pictures come in as ComfyUI saves them",
+            onclick: () => queueVariations(info) }, icon("rescan"), "Queue variations…") : null,
           h("button.btn", { type: "button", title: "Into Model Librarian's recipes", onclick: (e) => saveRecipe(info, e.currentTarget) }, icon("save"), "Save as recipe"),
           h("button.btn", { type: "button", onclick: () => copyWorkflow(info) }, icon("copy"), "Copy workflow"),
           h("a.btn", { href: `/api/file/${info.id}/workflow?download=1&t=${encodeURIComponent(TOKEN)}`, download: "" }, icon("save"), "Save as .json"))));
@@ -1917,6 +1919,27 @@ async function openInComfy(info, btn = null) {
     await api(`/file/${info.id}/open-in-comfy`, { method: "POST" });
     toast("Sent to ComfyUI: it opens in a new tab there.");
   } catch (e) { toast(e.message, true); } finally { if (btn) btn.disabled = false; }
+}
+
+// the file's graph back in ComfyUI's queue with new seeds (comfy.py): random, or the next ones after its own
+function queueVariations(info) {
+  const last = store.get("variations", {});
+  const count = h("select", { "aria-label": "How many" }, [2, 4, 8, 16].map((n) => h("option", { value: n, selected: n === (last.count || 4) }, String(n))));
+  const seeds = h("select", { "aria-label": "Seeds" }, h("option", { value: "random", selected: last.seeds !== "next" }, "New random seeds"),
+    h("option", { value: "next", selected: last.seeds === "next" }, "The next seeds (its own + 1, + 2…)"));
+  org.dialog("Queue variations", h("div", {},
+    h("label.field-row", {}, h("span", {}, "How many"), count),
+    h("label.field-row", {}, h("span", {}, "Seeds"), seeds),
+    h("p.note", {}, "The same graph, the same models and settings, with only the seeds changed, in ComfyUI's queue at the address in Settings. The pictures come into the library as ComfyUI saves them, when its output folder is one of yours.")), {
+    submitLabel: "Queue",
+    submit: async () => {
+      const body = { count: Number(count.value), seeds: seeds.value };
+      const r = await api(`/file/${info.id}/variations`, { method: "POST", body });
+      store.set("variations", body);
+      toast(`${plural(r.queued, "variation")} queued in ComfyUI.`);
+      pollSoon();
+    },
+  });
 }
 
 async function saveRecipe(info, btn) {

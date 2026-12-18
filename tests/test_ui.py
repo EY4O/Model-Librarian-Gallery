@@ -1081,6 +1081,41 @@ def test_models_in_your_library_or_missing(server):
     asyncio.run(go())
 
 
+def test_queue_variations(server):
+    """A ComfyUI picture's details, Queue variations…: 2, the next seeds; a stand-in for ComfyUI's /prompt takes them."""
+    from test_variations import fake_prompt
+    url, api = server
+    item = next(i for i in api("/files?q=has:workflow&limit=200")["items"] if i["name"].endswith(".png"))
+    was = api("/settings")["settings"].get("comfy_url") or ""
+
+    async def go():
+        runner, comfy_url, got = await fake_prompt()
+        api("/settings", {"comfy_url": comfy_url})
+        try:
+            async with page(url) as e:
+                await e.js(f"const q = document.getElementById('q'); q.value = {json.dumps(item['name'].split('.')[0].replace('_', ' '))}; q.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}})); true")
+                pick = f"[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label') === {json.dumps(item['name'])})"
+                await e.wait(pick)
+                await e.js(f"{pick}.click(); true")
+                button = "[...document.querySelectorAll('.v-panel button')].find(b => b.textContent === 'Queue variations…')"
+                await e.wait(button)
+                await e.js(f"{button}.click(); true")
+                await e.wait("document.querySelector('dialog.dialog select[aria-label=\"Seeds\"]')")
+                await e.js("""const d = document.querySelector('dialog.dialog');
+                    d.querySelector('select[aria-label="How many"]').value = '2';
+                    d.querySelector('select[aria-label="Seeds"]').value = 'next';
+                    d.querySelector('button[type=submit]').click(); true""")
+                await e.wait("document.querySelector('.toast')?.textContent === '2 variations queued in ComfyUI.'")
+                assert not await e.js("window.__errors.length")
+        finally:
+            api("/settings", {"comfy_url": was})
+            await runner.cleanup()
+        assert len(got) == 2 and got[0]["extra_data"]["extra_pnginfo"]["workflow"]["nodes"]
+        seeds = [[n["inputs"]["seed"] for n in g["prompt"].values() if isinstance(n.get("inputs", {}).get("seed"), int)] for g in got]
+        assert seeds[1][0] == seeds[0][0] + 1
+    asyncio.run(go())
+
+
 def test_rotate_in_the_viewer_and_undo(server):
     url, api = server
     png = next(i for i in api("/files?q=has:workflow&limit=200")["items"] if i["name"].endswith(".png") and i["width"] != i["height"])

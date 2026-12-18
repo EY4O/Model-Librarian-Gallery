@@ -168,6 +168,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/file/{id}/open-in-comfy", open_in_comfy)
     r.add_post("/api/file/{id}/recipe", save_recipe)
     r.add_post("/api/file/{id}/get-models", get_models)
+    r.add_post("/api/file/{id}/variations", queue_variations)
     r.add_post("/api/export", export_start)
     r.add_get("/api/export", export_status)
     r.add_post("/api/export/stop", export_stop)
@@ -1610,6 +1611,26 @@ async def save_recipe(request):
     except comfy.ComfyError as ex:
         return _err(str(ex), 422)
     return web.json_response(r)
+
+
+async def queue_variations(request):
+    """{count: 1-16, seeds: "random"|"next"}: the file's graph put back in ComfyUI's queue with new seeds."""
+    from . import comfy, metadata
+    fid, b = _fid(request), await _body(request)
+    lib = _lib(request)
+    got = await asyncio.to_thread(metadata.workflow, lib.db, fid) if fid is not None else None
+    prompt = got.get("prompt") if isinstance(got, dict) else None
+    if not isinstance(prompt, dict) or not prompt:
+        return _err("This file has no ComfyUI graph to queue again (only pictures saved by ComfyUI have one).", 422)
+    try:
+        count = int(b.get("count") or 4)
+        prompts = comfy.variations(prompt, count, "next" if b.get("seeds") == "next" else "random")
+        ids = await comfy.queue(lib.settings.get("comfy_url"), prompts, got.get("workflow"))
+    except (TypeError, ValueError):
+        return _err("How many is a number.", 422)
+    except comfy.ComfyError as ex:
+        return _err(str(ex), 502 if "ComfyUI" in str(ex) and "seed" not in str(ex) else 422)
+    return web.json_response({"queued": len(ids), "ids": ids})
 
 
 async def export_start(request):

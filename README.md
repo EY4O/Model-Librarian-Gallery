@@ -46,7 +46,7 @@ A Windows app for large libraries of AI generations, photos and illustrations: i
 - 📱 **Phone and tablet** — pair a phone or tablet by scanning a QR code and look through the library on it, anywhere over Tailscale (only your own Tailscale account's devices, with HTTPS if you like) or on your home Wi-Fi: big tiles, swipe from one picture to the next, pinch to zoom; rate, favourite, tag, albums, Swipe and the Trash, and save a picture or video to the phone's own photos. Add it to the home screen and it opens like an app. Only the devices you pair get in.
 - ♻️ **Duplicates** — exact copies, and the same picture saved twice in another format or size; **Compare** shows them side by side at full size before you choose (videos play together), and **Keep both** leaves a group alone for good.
 - 🧾 **Recipes** — turn on **Recipes** in Settings and Model Librarian's recipes are in the sidebar as cards, with a page each: the prompt, settings and every model with its strength, to copy, tag, favourite, find the pictures made with them, or open in Model Librarian's Recipes tab in ComfyUI (to download what's missing) or as a new workflow. Bring them in from pictures in the library, files dropped from Explorer, CivitAI links and recipe files, and from the Chrome extension when ComfyUI isn't running.
-- 🔗 **Model Librarian and ComfyUI** — **Open in ComfyUI** opens a file's workflow in a new ComfyUI tab, **Save as recipe** puts it in Model Librarian's recipes, and the **Gallery Info** node tags images as they're made.
+- 🔗 **Model Librarian and ComfyUI** — **Open in ComfyUI** opens a file's workflow in a new ComfyUI tab, **Queue variations** puts a ComfyUI picture's graph back in ComfyUI's queue with new seeds (2 to 16, random or the next ones), **Save as recipe** puts it in Model Librarian's recipes, and the **Gallery Info** node tags images as they're made.
 - 🦅 **Leaving Eagle** — bring an Eagle library in as plain files, laid out by its folders, into a library of its own or this one, with its tags, ratings, notes, links, colours and smart folders (Eagle's library is only read); or send any selection to Eagle.
 - 🧺 **In the tray** — turn on **Keep running in the tray** and closing the window leaves the Gallery by the clock: phones, new-download notifications and the folder watcher keep working, and its menu opens New downloads, turns Phone and tablet on or off, pauses watching and quits. It can start there when you sign in, too.
 - 🔄 **Updates when you want them** — turn on **Updates** in Settings and the portable Gallery asks GitHub once a day for a new version, then installs it at its next start.
@@ -103,7 +103,7 @@ The first start sets up the app's own Python in `.venv`; later starts open strai
 
 - **ffmpeg** — for video posters and lengths. The portable folder (downloaded or built) brings its own; otherwise the one on PATH is used, or set its path in **Settings**.
 - **Model Librarian** — found by itself in your models folder (`.sm_model_fetcher`). It links your files to the models you have (and shows the ones you never use), and receives **Save as recipe**.
-- **ComfyUI with Model Librarian 1.23 or newer** — for **Open in ComfyUI** (1.29.0 or newer to open a recipe in its Recipes tab); set ComfyUI's address in **Settings** if it isn't `http://127.0.0.1:8188`.
+- **ComfyUI with Model Librarian 1.23 or newer** — for **Open in ComfyUI** (1.29.0 or newer to open a recipe in its Recipes tab); set ComfyUI's address in **Settings** if it isn't `http://127.0.0.1:8188`. **Queue variations** needs only ComfyUI itself.
 </details>
 
 ## 🚀 Getting Started
@@ -230,7 +230,7 @@ Statistics count the files made in a range (7 days to all time): what they were 
 - Indexing only reads. Files are moved or deleted only when you ask, and everything you change is in **History** with **Undo** (Ctrl+Z).
 - A move shows what will happen first and only goes into your library folders. Across drives it copies, checks the copy's size and fingerprint, then removes the original.
 - **Delete** moves a file to the Gallery's Trash (a hidden `.mlg-trash` folder in its own library folder), from where **Put back** restores it. Emptying the Trash sends files to the Windows Recycle Bin.
-- The Gallery listens on 127.0.0.1 only, with a new token each start; other programs and web pages can't use it. It sends nothing anywhere: Open in ComfyUI talks only to the ComfyUI address you set, and Recipes only reads a CivitAI image or picture you give it a link to (public `https://` addresses only, never one on your own network).
+- The Gallery listens on 127.0.0.1 only, with a new token each start; other programs and web pages can't use it. It sends nothing anywhere: Open in ComfyUI and Queue variations talk only to the ComfyUI address you set, and Recipes only reads a CivitAI image or picture you give it a link to (public `https://` addresses only, never one on your own network).
 - **Phone and tablet** is off until you turn it on. Then the Gallery also listens on one network, on a port of its own: Tailscale's addresses (answering only your own account's devices) or the home network's address. It answers only devices you've paired and only private addresses: a request from the internet isn't answered, even if a router forwards the port. A paired device can look and organise; it can't change Settings or folders, move, rename or empty anything. Its key changes as it's used, and an old copy that turns up gets the device unpaired. Only the Gallery's own address or name is answered, and the Tailscale command is only ever the one Tailscale installs.
 - **Starting at sign-in** is off until you turn it on in Settings, In the background: it adds the Gallery to your own Windows user's sign-in list (the Run key), and turning it off takes it out again.
 - **Updates** are off until you turn them on. Checking only reads GitHub's list of releases. An update is checked against its SHA-256 before it's unpacked beside the app, and the Gallery swaps it in at its next start, while it's closed.
@@ -270,6 +270,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.31.0** — Queue variations: a ComfyUI picture's graph back in ComfyUI's queue with new seeds, from its details.
 - **1.30.0** — Export: the selection as copies in a folder, as JPEG, PNG or WebP, smaller, with or without the prompt and workflow.
 - **1.29.0** — Pick and reject in the viewer: ↑ picks, ↓ or X rejects, and on to the next; `is:picked`, `is:rejected`.
 - **1.28.0** — Stack batches (View): each batch, the same prompt and settings made minutes apart in one folder, as one tile with its count; click the count, or Show the batch in the details, for all of them.
