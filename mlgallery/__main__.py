@@ -135,6 +135,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     pkg = update.portable_root()
+    if pkg:
+        update.note_installed(pkg)  # (installed with the installer and updated since: Settings > Apps shows this version)
     try:
         pick = libraries.choose(args.library, args.data, pkg, args.local)
     except ValueError as ex:

@@ -319,3 +319,34 @@ def test_shortcut_points_at_the_launcher(tmp_path, monkeypatch):
     monkeypatch.setattr(shortcut, "HERE", os.path.join(root, "app", "mlgallery"))
     prog, args, wd = shortcut.target()
     assert prog == os.path.join(root, "Model Librarian Gallery.exe") and args == "" and wd == root
+
+
+def test_the_installers_entry_follows_the_version(monkeypatch, tmp_path):
+    """Settings > Apps shows the version an installed Gallery updated itself to: only its own entry (a stand-in for the
+    registry here: the tests never touch it)."""
+    import types
+    from mlgallery import VERSION, update as upd
+    values = {"InstallLocation": str(tmp_path / "Gallery"), "DisplayVersion": "1.0.0"}
+    opened = []
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def open_key(root, path, reserved, access):
+        opened.append(path)
+        if path != upd.UNINSTALL_KEY:
+            raise OSError("no such key")
+        return Key()
+    fake = types.SimpleNamespace(HKEY_CURRENT_USER=1, KEY_READ=1, KEY_SET_VALUE=2, REG_SZ=1, OpenKey=open_key,
+                                 QueryValueEx=lambda k, n: (values[n], 1), SetValueEx=lambda k, n, r, t, v: values.__setitem__(n, v))
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    upd.note_installed(str(tmp_path / "Other"))  # (another folder's entry: left alone)
+    assert values["DisplayVersion"] == "1.0.0"
+    upd.note_installed(str(tmp_path / "Gallery"))
+    assert values["DisplayVersion"] == VERSION and opened == [upd.UNINSTALL_KEY] * 2
+    monkeypatch.setattr(upd, "UNINSTALL_KEY", "not there")
+    upd.note_installed(str(tmp_path / "Gallery"))  # (no entry: unzipped by hand) - nothing happens

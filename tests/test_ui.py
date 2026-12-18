@@ -134,7 +134,7 @@ def test_grid_viewer_and_controls(server):
             # the View panel: Waterfall, and names under the tiles
             await e.click("#view-btn")
             await e.js("document.querySelector('.view-panel .seg button[data-v=\"waterfall\"]').click(); true")
-            await e.wait("document.querySelectorAll('.tile').length > 4")
+            await e.wait("document.querySelectorAll('.tile').length >= 3")  # (large tiles, a row a day: as few as 4 days fit, depending on the hour)
             await e.js("[...document.querySelectorAll('.view-panel .vp-row')].find(r => r.textContent.startsWith('Name')).querySelector('.switch').click(); true")
             await e.wait("document.querySelector('.tile .t-cap .c1')")
             names = await e.js("[...document.querySelectorAll('.tile .t-cap .c1')].slice(0, 3).map(c => c.textContent)")

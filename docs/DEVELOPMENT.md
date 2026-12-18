@@ -7,7 +7,7 @@ mlgallery/        the app: server, index, scanner, thumbnails, metadata, search,
                   meta/ holds Model Librarian's metadata readers (copies); ui/ is the interface (plain JS and CSS, no build step)
 tests/            pytest suites, the sample media generator and the headless Edge driver
 tools/            helper scripts: the icon, screenshots on sample media (shots.py), timings at 250k (perf.py), the portable build
-                  and its launcher (launcher.cs), releases (release.py)
+                  and its launcher (launcher.cs), the installer (build_installer.py, installer.cs), releases (release.py)
 docs/             the plan, this file, README images
 ```
 
@@ -31,6 +31,8 @@ Python 3.12 with `requirements-dev.txt`. The UI tests need Microsoft Edge; the v
 .venv/Scripts/python -m pytest -q tests
 ```
 
+The installer's test (`test_installer`) builds it and installs, starts, updates over and uninstalls it, in about two minutes: it runs only with `MLG_TEST_INSTALLER=1` and a portable zip in `dist/` (`release.py --full` makes one; an older one built on the same packages serves).
+
 | Suite | Covers |
 |---|---|
 | `test_scan` | Fingerprints, what's indexed and skipped (hidden, system, Eagle), changes, moves, missing files, offline folders, sorts, paging, day counts, the shuffle |
@@ -48,7 +50,8 @@ Python 3.12 with `requirements-dev.txt`. The UI tests need Microsoft Edge; the v
 | `test_eagle` | Reading an Eagle library (nested folders as albums, deleted items skipped), matching by bytes, what bringing it in adds (your own ratings and notes kept), copying in the files it doesn't have laid out by Eagle folder under Eagle's names (made safe for Windows, clashes, dates kept), links in the note, Eagle's colours, a copy that doesn't match left out, bringing it in as a new library through the API, Undo, Send to Eagle against a stand-in for Eagle's API; on made-up libraries only |
 | `test_colors` | Colour sets: the palette of known pictures, near-twins merged, the colour families, Eagle's palettes, colours made with the thumbnail and backfilled, a changed file's worked out again, `color:` searches and suggestions, colours in Statistics |
 | `test_comfy` | Open in ComfyUI against a stand-in for Model Librarian's route (sent, not open in a browser, too old, not running), Save as recipe into a made-up library, the Start menu shortcut (in a temp folder) with the Gallery's app id, the window's taskbar identity (pinning it pins the launcher, by the Gallery's name and icon), and the window opening where it was (maximised or not; centred when that place is off every screen) and coming to the front |
-| `test_update` | Updates against a stand-in for GitHub's API: a newer release found (or not, or GitHub unreachable), the daily check only with the switch on, installing (SHA-256 from GitHub's digest or a .sha256 file), refusals (a download that doesn't match, other packages, another version, a file outside its folder, not a zip, a checkout), the release zip, the routes; the launcher swapping in the update, and waiting while a Gallery is open (needs the C# compiler that comes with Windows); in made-up portable folders only |
+| `test_installer` | The installer, end to end (only with `MLG_TEST_INSTALLER=1`): built from the portable zip in `dist/`, installed silently into a test folder with both shortcuts (pointing at its launcher), started from its own launcher and Python (this version, able to update itself), not installed over while it runs, installed over (an update: the index stays), uninstalled (the program and its shortcuts go; the index and anything of yours in the folder stay), uninstalled with its data, a shortcut of the same name to another Gallery left alone, refusals (a folder of other things, a whole drive). Settings > Apps (the registry) and the real Start menu are left for a check by hand |
+| `test_update` | Updates against a stand-in for GitHub's API: a newer release found (or not, or GitHub unreachable), the daily check only with the switch on, installing (SHA-256 from GitHub's digest or a .sha256 file), refusals (a download that doesn't match, other packages, another version, a file outside its folder, not a zip, a checkout), the release zip, the routes; the installer's Settings > Apps entry following the version (a stand-in for the registry), the launcher swapping in the update, and waiting while a Gallery is open (needs the C# compiler that comes with Windows); in made-up portable folders only |
 | `test_libraries` | Libraries: making one (and refusals: inside an Eagle library, inside another library), which library opens (`--library`, `--data`, the Gallery kept inside one, the last one, this PC's when it's unreachable), the recent list (each library once, by its id, wherever it was opened from), re-anchoring folders after a move or a drive-letter change (with `subst`), marks kept, bringing marks from another library and its Undo, settings kept on the PC, the routes and switching, the launcher inside a library checking its locks; on made-up folders and a throwaway `MLG_HOME` only |
 | `test_edit` | Flip, rotate and crop: ComfyUI's PNG text chunks and A1111's JPEG EXIF kept, the date kept, the result matching what the viewer showed, Save as copy, Undo of each |
 | `test_edges` | The cases a bug hunt, the QA passes and the 1.23.1 audit found (a rename in capitals only, by a rescan and the watcher; metadata the index can't hold; a trashed file whose folder moved to another library folder; emptying the Trash with a drive away; moves into folders the scanner leaves out; a cross-drive move never replacing a file saved meanwhile; a file gone before the index knows; a NUL in a search; the index measured again as it grows; undo leaving out files gone from the index, a move undone after its folder left, To review per character, a library from a newer Gallery, a Statistics range in whole days): folder names Windows folds (case, trailing dots), names held by files in the Trash, a new file where a trashed one was, a cross-drive copy whose original can't go, undo that can't finish, words and filters left out of a search, values that can't be read, a character in more files than an IN list takes, requests and settings that make no sense |
@@ -93,14 +96,27 @@ Makes `%LOCALAPPDATA%\Programs\Model Librarian Gallery`: its own Python (copied 
 
 The exe is `tools/launcher.cs`, compiled with the C# compiler that comes with Windows (.NET Framework 4's `csc.exe`; no SDK to install). It starts `python\pythonw.exe app\start.pyw`, after swapping in a downloaded update (`update\app`, marked by `update\ready`) while no Gallery has the library open and none runs from the folder (`running.lock`). Kept inside a library (the folder's parent has `.mlgallery\library.json`), it opens that library. Launchers from 1.1.4 and earlier know neither: they come with the next full download. Its data stays in `%LOCALAPPDATA%\Model Librarian Gallery`, so a new build simply replaces the folder. Don't build into a OneDrive folder: it would sync all of it.
 
+## The installer
+
+```bash
+.venv/Scripts/python tools/build_installer.py [--portable dist/Model-Librarian-Gallery-<version>-portable.zip]
+```
+
+Makes `dist/Model-Librarian-Gallery-<version>-setup.exe` (about 115 MB) and its `.sha256`: the portable folder (built now, or the one given, with this checkout's `app\` and launcher put in; one built on other packages is refused) inside a program from `tools/installer.cs`, compiled like the launcher with Windows' own C# compiler. Its manifest asks for no administrator (Windows would otherwise ask, for anything called "setup").
+
+It installs for the user alone into `%LOCALAPPDATA%\Programs\Model Librarian Gallery` (or a folder they pick: an empty one, or one with the Gallery in it), where the Gallery can update itself; adds the Start menu shortcut with the Gallery's own code (`shortcut.py`, so its app id groups a pinned icon with the window), a desktop one if asked, and the entry in Settings > Apps (`HKCU\...\Uninstall\Model Librarian Gallery`), then starts it. Run over an installed Gallery, it replaces it (once it's closed: `running.lock`), keeping the data. `uninstall.exe` beside it (Settings > Apps runs it) removes the program, its shortcuts (only ones pointing into its folder) and its entry, by a copy of itself in `%TEMP%` so the folder can go; the index, thumbnails and settings stay unless asked. The Gallery keeps the entry's version up to date as it updates itself (`update.note_installed`).
+
+`setup.exe /S` and `uninstall.exe /S` run silently (exit code 1 and the reason on stderr when they can't); `--dir=`, `--desktop-shortcut`, `--no-launch`; for the tests `--start-menu=`, `--desktop=`, `--data=`, `--no-registry`; `--snapshot=PNG` draws the window into a picture (off the screen) to check its layout.
+
 ## Releasing
 
 1. Bump `VERSION` in `mlgallery/__init__.py`.
 2. Commit and push to `main`. The commit message becomes the release notes.
-3. `.venv/Scripts/python tools/release.py --full --publish` makes the GitHub release `v<version>` with three files:
+3. `.venv/Scripts/python tools/release.py --full --publish` makes the GitHub release `v<version>` with five files:
    - `mlgallery-<version>.zip`, the portable folder's `app\`, which Galleries with **Updates** on download;
    - its `.sha256`;
-   - `Model-Librarian-Gallery-<version>-portable.zip`, the whole folder, for a first install.
+   - `Model-Librarian-Gallery-<version>-setup.exe` and its `.sha256`, the installer, for a first install;
+   - `Model-Librarian-Gallery-<version>-portable.zip`, the whole folder, for those who'd rather not install.
 
    Without `--publish`, the files are only made in `dist/`.
 4. Build your own portable folder again (or let it update itself).

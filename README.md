@@ -68,15 +68,21 @@ A Windows app for large libraries of AI generations, photos and illustrations: i
 
 ## 📦 Installation
 
-### Option 1: **Download the portable folder** (Recommended)
+### Option 1: **Run the installer** (Recommended)
 
-1. From the [latest release](https://github.com/EY4O/Model-Librarian-Gallery/releases/latest), download **Model-Librarian-Gallery-&lt;version&gt;-portable.zip** (about 100 MB; it brings its own Python and ffmpeg).
+1. From the [latest release](https://github.com/EY4O/Model-Librarian-Gallery/releases/latest), download **Model-Librarian-Gallery-&lt;version&gt;-setup.exe** (about 115 MB; it brings its own Python and ffmpeg).
+2. Run it. The program isn't signed yet, so Windows SmartScreen may warn you the first time: choose **More info → Run anyway**.
+3. Choose **Install**. It installs for you alone, without asking for an administrator, into `%LOCALAPPDATA%\Programs\Model Librarian Gallery`; adds the Gallery to the Start menu (and the desktop, if you tick it) and to **Settings → Apps**; and starts it.
+
+To keep it up to date, turn on **Settings → Updates**; running a newer installer over it works too (close the Gallery first). To remove it, use **Settings → Apps → Model Librarian Gallery → Uninstall**: your index, thumbnails and settings stay unless you tick the box, and your pictures and libraries are never touched.
+
+### Option 2: **Download the portable folder**
+
+1. From the [latest release](https://github.com/EY4O/Model-Librarian-Gallery/releases/latest), download **Model-Librarian-Gallery-&lt;version&gt;-portable.zip**.
 2. Unzip it somewhere outside OneDrive, such as `%LOCALAPPDATA%\Programs`.
-3. Start **Model Librarian Gallery.exe** in the unzipped folder. The program isn't signed yet, so Windows SmartScreen may warn you the first time: choose **More info → Run anyway**.
+3. Start **Model Librarian Gallery.exe** in the unzipped folder, then use **Settings → Add the Gallery to the Start menu**. To keep it up to date, turn on **Settings → Updates**.
 
-Then use **Settings → Add the Gallery to the Start menu**, or right-click its taskbar button and choose **Pin to taskbar**. To keep it up to date, turn on **Settings → Updates**.
-
-### Option 2: **Build the portable folder**
+### Option 3: **Build the portable folder**
 
 Build it once from a checkout. It copies a standalone Python 3.12 and ffmpeg from your PC; only the app's packages are fetched, if uv doesn't have them yet:
 
@@ -88,7 +94,7 @@ uv run --python 3.12 --no-project tools/build_portable.py
 
 It lands in `%LOCALAPPDATA%\Programs\Model Librarian Gallery`. Start **Model Librarian Gallery.exe** there, then use **Settings → Add the Gallery to the Start menu**. To keep it up to date, turn on **Settings → Updates**.
 
-### Option 3: **Run from the checkout**
+### Option 4: **Run from the checkout**
 
 Needs [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches the right Python by itself:
 
@@ -272,6 +278,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.35.0** — An installer: one download that installs the Gallery for you (no administrator), in the Start menu and Settings → Apps, with an uninstaller.
 - **1.34.0** — Import from a camera card: copied by day taken into a library folder, checked, what's there already skipped.
 - **1.33.0** — Video scrubbing on the tiles, a frame back or on with `,` and `.`, and Save this frame (a PNG with the video's workflow).
 - **1.32.0** — XMP sidecars (off unless turned on): ratings, tags, notes and characters beside each file for other programs; bring theirs in.

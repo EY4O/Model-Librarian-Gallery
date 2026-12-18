@@ -6,7 +6,8 @@
                                         Gallery with Updates on downloads; the same bytes for the same code
   dist/mlgallery-<version>.zip.sha256   its SHA-256 (the Gallery also takes GitHub's own digest of the asset)
   --full     also dist/Model-Librarian-Gallery-<version>-portable.zip: the whole folder (about 270 MB), for a first
-             install and for a release that needs other packages (the Gallery won't update itself across those)
+             install and for a release that needs other packages (the Gallery won't update itself across those);
+             and dist/Model-Librarian-Gallery-<version>-setup.exe (and .sha256), the installer made from it
   --publish  creates the release v<version> on GitHub with gh and attaches the files (the tree must be clean,
              HEAD pushed to origin/main, and the tag new). Its notes are HEAD's commit message.
 """
@@ -26,6 +27,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
+import build_installer  # noqa: E402
 import build_portable  # noqa: E402
 from mlgallery import VERSION  # noqa: E402
 
@@ -100,6 +102,8 @@ def main():
     if a.full:
         files.append(full_zip())
         print("made", files[-1])
+        setup = build_installer.main(["--portable", files[-1], "--out", DIST])
+        files += [setup, setup + ".sha256"]
     if a.publish:
         publish(files)
         print(f"released v{VERSION}")

@@ -51,6 +51,26 @@ def portable_root() -> str | None:
     return None
 
 
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Model Librarian Gallery"
+
+
+def note_installed(root: str) -> None:
+    """The installer's entry in Settings > Apps (tools/installer.cs) follows the version this folder updated itself to:
+    only that entry, and only when it's this folder's."""
+    if os.name != "nt":
+        return
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+            where = winreg.QueryValueEx(k, "InstallLocation")[0]
+            if os.path.normcase(os.path.abspath(where)) != os.path.normcase(os.path.abspath(root)):
+                return
+            if winreg.QueryValueEx(k, "DisplayVersion")[0] != VERSION:
+                winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, VERSION)
+    except OSError:
+        pass  # (not installed with the installer: a portable folder unzipped by hand)
+
+
 def _requirements(path: str) -> list[str] | None:
     try:
         with open(path, encoding="utf-8") as f:
