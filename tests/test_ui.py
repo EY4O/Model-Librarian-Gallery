@@ -5,6 +5,7 @@ Set MLG_SHOTS=<folder> to also save screenshots there (how the README's are made
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -808,18 +809,32 @@ def test_organising(server):
 
 def test_delete_in_the_viewer_and_select_all(server):
     url, api = server
-    total = api("/files")["total"]
 
     async def go():
         async with page(url) as e:
+            wait = e.wait
+
+            async def told(expr, timeout=30):  # (when it times out: what the screen showed, to tell why)
+                try:
+                    await wait(expr, timeout)
+                except TimeoutError as ex:
+                    seen = await e.js("JSON.stringify({pos: document.getElementById('v-pos')?.textContent, name: document.getElementById('v-name')?.textContent,"
+                                      " viewer: !document.getElementById('viewer').hidden, toast: document.querySelector('.toast')?.textContent,"
+                                      " count: document.getElementById('count')?.textContent, errors: window.__errors})")
+                    raise TimeoutError(f"{ex}; the screen: {seen}") from None
+            e.wait = told
             await e.wait("document.querySelectorAll('.tile').length > 4")
             # Delete in the viewer: the file on screen goes, the next one is shown, and a second Delete takes that one
             await e.click(".tile")
             await e.wait("!document.getElementById('viewer').hidden")
             first = await e.js("document.getElementById('v-name').textContent")
+            # (the count the viewer shows, not one from before: a change an earlier test left, the watcher seeing it late,
+            # can move the library's total meanwhile)
+            await e.wait("/ of \\d+$/.test(document.getElementById('v-pos').textContent)")
+            shown = int((await e.js("document.getElementById('v-pos').textContent")).rsplit(" of ", 1)[1].replace(",", ""))
             await e.key("Delete")
             await e.wait(f"document.getElementById('v-name').textContent !== {json.dumps(first)}"
-                         f" && document.getElementById('v-pos').textContent.endsWith('of {total - 1}')")
+                         f" && document.getElementById('v-pos').textContent.endsWith('of {shown - 1:,}')")
             second = await e.js("document.getElementById('v-name').textContent")
             await e.key("Delete")
             await e.wait(f"document.getElementById('v-name').textContent !== {json.dumps(second)}")
@@ -906,6 +921,43 @@ def test_grouping_the_grid(server):
             await e.wait("/^(Today|Yesterday|\\w)/.test(document.querySelector('#sizer .day .day-link')?.textContent || '')")
             assert not await e.js("window.__errors.length")
     asyncio.run(go())
+
+
+def test_stack_batches(server, sample_dir, tmp_path):
+    """A batch of three (one sample picture saved three times, seconds apart, in a folder of its own: the same
+    prompt and settings) is one tile with Stack batches on; its badge shows all three."""
+    url, api = server
+    src = os.path.join(sample_dir, sorted(n for n in os.listdir(sample_dir) if n.endswith(".png"))[0])
+    run = tmp_path / "run"
+    run.mkdir()
+    t = time.time() - 600
+    for k in range(3):
+        shutil.copy2(src, run / f"run_{k}.png")
+        os.utime(run / f"run_{k}.png", (t + 20 * k, t + 20 * k))
+    fid = api("/folders", {"path": str(run)})["folder"]["id"]
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline and not any(i.get("stack") == 3 for i in api(f"/files?stack=1&folder={fid}")["items"]):
+            time.sleep(0.3)
+        stacked = api(f"/files?stack=1&folder={fid}")
+        assert stacked["total"] == 1 and stacked["items"][0]["stack"] == 3
+
+        async def go():
+            async with page(url) as e:
+                await e.wait("document.querySelector('.tile')")
+                await e.click("#view-btn")
+                await e.wait("document.querySelector('.view-panel button.switch[aria-label^=\"A batch\"]')")
+                await e.click(".view-panel button.switch[aria-label^=\"A batch\"]")
+                await e.wait("document.querySelector('.tile .t-stack')")
+                assert await e.js("document.querySelector('.tile .t-stack').textContent") == "3"
+                await e.js("document.querySelector('.tile .t-stack').click(); true")
+                await e.wait("document.getElementById('count').textContent.startsWith('3 ')")
+                assert await e.js("[...document.querySelectorAll('#chips .chip .v')].map(v => v.textContent).join()") == "a batch of 3"
+                assert not await e.js("document.querySelector('.tile .t-stack')")  # (a search: nothing stacked)
+                assert not await e.js("window.__errors.length")
+        asyncio.run(go())
+    finally:
+        urllib.request.urlopen(urllib.request.Request(f"{api.base}/api/folders/{fid}", headers={"X-MLG-Token": api.token}, method="DELETE"))
 
 
 def test_find_similar(server):

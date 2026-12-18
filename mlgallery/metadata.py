@@ -322,12 +322,14 @@ class MetaReader:
                 rows = c.execute("SELECT f.id, f.rel, f.kind, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
                                  " WHERE f.meta=0 AND f.missing=0 AND d.online=1 ORDER BY f.mtime DESC LIMIT 32").fetchall()
             if not rows:
-                if busy:  # (all read: what made them is in the index now, so it's measured again if it has grown a lot)
-                    busy = False
+                if busy:  # (all read: what made them is in the index now, so it's measured again if it has grown a lot,
+                    busy = False  # and the batches are worked out again)
                     try:
                         self.db.analyze_if_grown()
                     except Exception:
                         pass
+                    from . import stacks
+                    stacks.soon(self.db)
                 self._wake.wait(5)
                 self._wake.clear()
                 continue

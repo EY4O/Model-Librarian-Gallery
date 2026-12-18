@@ -289,6 +289,15 @@ MIGRATIONS = [
     """
     ALTER TABLE files ADD COLUMN look BLOB;  -- 48 bytes: L, a, b of each cell (thumbs.look)
     """,
+    # 18: stacks: the files of a batch of two or more (stacks.py), each with the batch's first file (the tile shown)
+    """
+    CREATE TABLE stacks (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        top INTEGER NOT NULL,           -- the batch's first file
+        n INTEGER NOT NULL              -- how many the batch holds
+    );
+    CREATE INDEX stacks_top ON stacks (top);
+    """,
 ]
 CACHE = 256  # cached query results kept (each tied to the index as it was)
 

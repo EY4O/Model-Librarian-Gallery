@@ -136,6 +136,9 @@ def main():
         timed("a character's page", lambda: lib.character(1), runs=2)
         timed("To review", lambda: lib.review_queue(None), runs=2)
         timed("Duplicates", lib.duplicates, runs=1)
+        from mlgallery import stacks
+        timed("Stacks worked out again (in the background, after indexing)", lambda: stacks.rebuild(lib.db), runs=1)
+        timed("the first page, Stack batches on", lambda: lib.files(0, 300, stacked=True))
         some = lib.files(0, 1)["items"][0]["id"]
         timed("Find similar (similar:<id>, the first page)", lambda: lib.files(0, 300, q=f"similar:{some}"))
         timed("select a whole search (lora:lora_001)", lambda: lib.resolve({"view": {"q": "lora:lora_001"}}))

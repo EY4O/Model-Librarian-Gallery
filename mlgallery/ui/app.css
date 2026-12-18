@@ -160,6 +160,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 }
 .tile .badge svg { width: 11px; height: 11px; fill: currentColor; stroke: none; }
 .tile .badge.live { letter-spacing: .06em; font-size: 10px; padding: 2px 7px; }
+/* a stack: a batch as one tile, with how many it holds (click: all of them); the tile looks like a little pile */
+.tile .t-stack { position: absolute; left: 6px; bottom: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px 2px 6px;
+  border-radius: 999px; background: rgba(18, 17, 16, .78); color: #fff; font: 600 11px/1.4 inherit; cursor: pointer; backdrop-filter: blur(4px); }
+.tile .t-stack:hover { background: var(--accent); }
+.tile .t-stack svg { width: 12px; height: 12px; }
+.tile.stacked:not(.capped) { box-shadow: 3px 3px 0 -1px var(--bg), 3px 3px 0 0 rgba(255, 255, 255, .22), 6px 6px 0 -1px var(--bg), 6px 6px 0 0 rgba(255, 255, 255, .12); }
 .tile video.t-hover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--t-fast) ease; pointer-events: none; }
 .tile video.t-hover.on { opacity: 1; }
 .tile .name {
@@ -900,7 +906,7 @@ select option { background: #2e2c29; color: var(--text); }
 .tile.capped::before { inset: 0 0 var(--cap) 0; border-radius: var(--radius); }
 .tile.capped:hover img, .tile.capped:focus-visible img { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tile.capped.picked img { outline: 2px solid var(--accent); outline-offset: -2px; }
-.tile.capped .badge, .tile.capped .t-rating { bottom: calc(var(--cap) + 7px); }
+.tile.capped .badge, .tile.capped .t-rating, .tile.capped .t-stack { bottom: calc(var(--cap) + 7px); }
 .tile.capped .t-fam { bottom: var(--cap); left: 6px; right: 6px; border-radius: 2px; }
 .tile.capped .name { bottom: var(--cap); border-radius: 0 0 var(--radius) var(--radius); }
 .tile .t-cap {

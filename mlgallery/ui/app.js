@@ -36,6 +36,7 @@ const state = {
   sort: store.get("sort", "newest"), kind: store.get("kind", ""), tile: store.get("tile", 176),
   layout: store.get("layout", "waterfall"), quality: store.get("quality", "speed"), show: { ...SHOW, ...store.get("show", {}) }, shapes: null,
   group: store.get("group", "day"),        // the grid's headings: each day, or each checkpoint, LoRA, character or folder
+  stack: store.get("stack", false),        // Stack batches: a batch as one tile (stacks.py), while there's no search
   chips: [], text: "",                     // the search: filter chips, and the words typed
   total: 0, groups: [], pages: new Map(), loading: new Map(), gen: 0, focus: -1, maxId: 0, selUpto: 0, stale: false,
 };
@@ -89,6 +90,14 @@ function findSimilar(item) {
   state.chips.push({ key: "similar", value: String(item.id), label: item.name });
   searchChanged();
   if (!["newest", "oldest"].includes(sortFor())) toast("Sorted by date, the most alike come first.");
+}
+
+// a stack's badge, or Show the batch: every file of the batch this one was made in
+function showBatch(id, n) {
+  if (!$("viewer").hidden) closeViewer();
+  clearSearch();
+  state.chips.push({ key: "stack", value: String(id), label: n ? `a batch of ${n}` : "its batch" });
+  searchChanged();
 }
 
 function removeChips(test) {
@@ -993,10 +1002,15 @@ const NO_GROUP = { model: "No checkpoint", lora: "No LoRA", character: "No one",
 const GROUP_CHIP = { model: "model", lora: "lora", character: "character" };  // a heading's click: only that group
 const grouping = () => (state.group !== "day" && GROUP_NAMES[state.group] && !["trash", "recent"].includes(state.view) ? state.group : null);
 
+// Stack batches is on, and this view is one it works in: a folder or everything, with no search (in a search every
+// file of a batch that matches is shown; an album may hold only some of one)
+const stacking = () => state.stack && has("ai") && ["all", "folder"].includes(state.view) && !queryString();
+
 function query(path, offset) {
   const q = new URLSearchParams(offset == null ? {} : { offset, limit: PAGE });
   q.set("sort", sortFor());
   if (grouping()) q.set("group", grouping());
+  if (stacking()) q.set("stack", "1");
   if (state.view === "random") q.set("seed", state.seed);
   if (state.folder) q.set("folder", state.folder);
   if (state.kind) q.set("kind", state.kind);
@@ -1104,6 +1118,11 @@ function tileFor(item, had = null) {
     else img.src = src;
     el.append(img);
   }
+  if (item.stack) {
+    el.append(h("span.t-stack", { role: "button", title: `A batch of ${item.stack}: show them all`, "aria-label": `A batch of ${item.stack}: show them all`,
+      onclick: (e) => { e.stopPropagation(); showBatch(item.id, item.stack); } }, icon("copy"), String(item.stack)));
+    el.classList.add("stacked");
+  }
   if (item.kind === "video") el.append(h("span.badge", {}, icon("play"), fmtDur(item.duration)));
   else if (item.motion) el.append(h("span.badge.live", { title: "A Live Photo" }, "LIVE"));
   if (item.kind === "video" ? playable(item) : item.motion) hoverPlay(el, item);
@@ -1130,7 +1149,7 @@ function tileFacts(item) {
     item.rating ? plural(item.rating, "star") : "", item.favorite ? "favourite" : "", item.model || ""].filter(Boolean).join(", ");
 }
 
-const tileKey = (item) => `${item.id}:${item.v}:${item.thumb}:${item.rating}:${item.favorite}:${isSelected(item) ? 1 : 0}:${thumbSize()}`;
+const tileKey = (item) => `${item.id}:${item.v}:${item.thumb}:${item.rating}:${item.favorite}:${isSelected(item) ? 1 : 0}:${thumbSize()}:${item.stack || 0}`;
 
 // Quality: thumbnails as sharp as the tile (made as they're asked for); Speed: the ones made ahead
 function thumbSize() {
@@ -1151,7 +1170,8 @@ function infoLine(item, ext) {
 // ---------------------------------------------------------------- the selection
 const isSelected = (item) => state.selAll || state.sel.has(item.id);
 const selCount = () => (state.selAll ? state.total : state.sel.size);
-const selection = () => (state.selAll ? { view: { sort: sortFor(), folder: state.folder, kind: state.kind, q: viewQuery(), seed: state.seed, upto: state.selUpto || undefined } } : [...state.sel]);
+const selection = () => (state.selAll ? { view: { sort: sortFor(), folder: state.folder, kind: state.kind, q: viewQuery(), seed: state.seed, upto: state.selUpto || undefined,
+  stacked: stacking() || undefined } } : [...state.sel]);
 
 function tileClick(e, i) {
   if (e.shiftKey && state.anchor >= 0) return rangeSel(state.anchor, i);
@@ -1837,6 +1857,10 @@ function renderDetails(info) {
   const parts = [h("header.v-head", {}, h("h2.v-fname", {}, info.name),
     h("p.v-sub", {}, [info.width && info.height ? `${info.width} × ${info.height}` : "", info.kind === "video" ? fmtDur(info.duration) : "", fmtSize(info.size), ext, fmtDate(info.taken || info.mtime)]
       .filter(Boolean).join(" · ")), swatches(info))];
+  if (info.stack && state.view !== "trash") {
+    parts.push(section("Batch", h("p.note", {}, `One of ${info.stack.n} made together (the same prompt and settings).`),
+      h("div.row", {}, h("button.btn", { type: "button", onclick: () => showBatch(info.id, info.stack.n) }, icon("copy"), "Show the batch"))));
+  }
   parts.push(section("Note", noteEditor(info)));
   parts.push(section("Tags", tagEditor(info)));
   parts.push(section("Albums", albumEditor(info)));
@@ -2656,6 +2680,8 @@ function viewPanel(anchor) {
     h("div.menu-sep"),
     fixedSort ? null : row("Sort by", sortBy, dir),
     ["trash", "recent"].includes(state.view) ? null : row("Group by", groupBy),
+    has("ai") ? row("Stack batches", sw(state.stack, (v) => { state.stack = v; store.set("stack", v); reload(true); },
+      "A batch (the same prompt and settings, made minutes apart) as one tile, in a folder or everything, while there's no search")) : null,
     row("Show", seg(Object.entries({ "": "All", image: "Images", video: "Videos" }), state.kind, (v) => {
       state.kind = v; store.set("kind", v); renderToolbar(); reload(true);
     })),

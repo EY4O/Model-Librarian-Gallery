@@ -310,7 +310,7 @@ class Library:
                     pass
 
     # ---------------------------------------------------------------- what's there
-    def _from(self, folder: int | None, kind: str | None, q: str = "", sort: str = "newest") -> tuple[str, list]:
+    def _from(self, folder: int | None, kind: str | None, q: str = "", sort: str = "newest", stacked: bool = False) -> tuple[str, list]:
         """FROM ... WHERE ... for a view: a folder or everything, a kind, a search, Recently viewed, the Trash.
         Every condition is on files itself or an indexed lookup, so counting and paging stay quick."""
         # (a Live Photo in the Trash is one item there: its video, in the Trash with it, isn't listed)
@@ -328,6 +328,8 @@ class Library:
         sw, sa = search.build(q, self.db)
         where += sw
         args += sa
+        if stacked and sort not in ("viewed", "trashed"):  # (Stack batches: a batch's first file stands for it)
+            where.append("NOT EXISTS (SELECT 1 FROM stacks s WHERE s.file_id=f.id AND s.top<>s.file_id)")
         joins = " JOIN views v ON v.file_id=f.id" if sort == "viewed" else ""
         return (f"files f{joins} WHERE {' AND '.join(where)}", args)
 
@@ -372,20 +374,21 @@ class Library:
             return ids, groups
         return self.db.cached(("grouped", group, order, frm, tuple(args), tuple(order_args)), run)
 
-    def groups(self, group: str, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0) -> list[dict]:
+    def groups(self, group: str, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0,
+               stacked: bool = False) -> list[dict]:
         """The headings of the grid grouped by `group` (GROUPS), with how many files each holds, in the grid's order."""
         if group not in GROUPS:
             return []
         sort = sort if sort in SORTS and sort not in ("viewed", "trashed") else "newest"
-        frm, args = self._from(folder, kind, q, sort)
+        frm, args = self._from(folder, kind, q, sort, stacked)
         order, order_args = self._order(sort, q, seed)
         return self._grouped(group, order, frm, args, order_args)[1]
 
     def files(self, offset: int = 0, limit: int = 200, sort: str = "newest", folder: int | None = None, kind: str | None = None,
-              seed: int = 0, q: str = "", group: str | None = None) -> dict:
+              seed: int = 0, q: str = "", group: str | None = None, stacked: bool = False) -> dict:
         sort = sort if sort in SORTS else "newest"
         group = group if group in GROUPS and sort not in ("viewed", "trashed") else None
-        frm, args = self._from(folder, kind, q, sort)
+        frm, args = self._from(folder, kind, q, sort, stacked)
         order, order_args = self._order(sort, q, seed)
         limit = max(1, min(1000, int(limit)))
         if group:  # (a slice of the grouped order, worked out once)
@@ -406,6 +409,8 @@ class Library:
                 loras.setdefault(r[0], []).append((r[1], r[2]))
             # its main colour (colors.py), what the tile shows while the thumbnail is on its way
             tones = dict(c.execute(f"SELECT file_id, hex FROM colors WHERE rank=0 AND file_id IN ({marks})", ids).fetchall()) if ids else {}
+            # Stack batches: a batch's first file says how many it stands for
+            stack_n = dict(c.execute(f"SELECT file_id, n FROM stacks WHERE top=file_id AND file_id IN ({marks})", ids).fetchall()) if ids and stacked else {}
         at = {r["id"]: dict(r) for r in rows}
         resolve = self.db.cached(("family-resolver",), lambda: families.Resolver(self.models))
         for i, it in at.items():
@@ -418,17 +423,19 @@ class Library:
                 it.update(lora=name, lora_strength=strength, loras=n)
             if tones.get(i):
                 it["tone"] = tones[i]
+            if stack_n.get(i):
+                it["stack"] = stack_n[i]
         with self.db.read() as c:
             newest = c.execute("SELECT MAX(id) FROM files").fetchone()[0] or 0  # what "Select all" covers: files up to this one
         return {"total": total, "offset": offset, "items": [at[i] for i in ids if i in at], "max_id": newest}
 
     def shapes(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0,
-               group: str | None = None) -> list[int]:
+               group: str | None = None, stacked: bool = False) -> list[int]:
         """Each file's height for a width of 100 (33 to 300; 100 when not known), in the grid's order: what the
         Waterfall layout needs to place every tile without fetching every page."""
         sort = sort if sort in SORTS else "newest"
         group = group if group in GROUPS and sort not in ("viewed", "trashed") else None
-        frm, args = self._from(folder, kind, q, sort)
+        frm, args = self._from(folder, kind, q, sort, stacked)
         order, order_args = self._order(sort, q, seed)
         shape = lambda w, h: min(300, max(33, round(h * 100 / w))) if w and h else 100  # noqa: E731
         if group:
@@ -467,12 +474,13 @@ class Library:
             if not c.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id=?", (*args, int(item_id))).rowcount:
                 raise KeyError(item_id)
 
-    def days(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", group: str | None = None) -> list[dict]:
+    def days(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", group: str | None = None,
+             stacked: bool = False) -> list[dict]:
         """How many files each day holds, in the grid's order, so it can put a heading over each day
         without fetching every page. Only for the date sorts, and not while the grid is grouped otherwise (groups())."""
         if sort not in ("newest", "oldest") or group in GROUPS or search.similar_to(q) is not None:
             return []  # (a similar: search is listed most alike first: no days)
-        frm, args = self._from(folder, kind, q, sort)
+        frm, args = self._from(folder, kind, q, sort, stacked)
 
         def run():
             with self.db.read() as c:
@@ -513,6 +521,8 @@ class Library:
                 "SELECT ch.id, ch.name, fc.state, fc.source FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id"
                 " WHERE fc.file_id=? AND fc.state <> 'rejected' ORDER BY ch.name COLLATE NOCASE", (fid,))]
             out["credit"] = credits.of_file(c, fid)
+            st = c.execute("SELECT top, n FROM stacks WHERE file_id=?", (fid,)).fetchone()
+            out["stack"] = {"top": st[0], "n": st[1]} if st else None  # the batch it was made in (stacks.py)
         for u in uses:  # in your models folder or not (None: can't tell)
             u["have"] = self.models.have(u["kind"], u["name"], u["file"])
         out.update(generation=gen, uses=uses, tags=tags, marks_source=src["source"] if src else None)
@@ -1251,7 +1261,8 @@ class Library:
         if isinstance(sel, dict) and isinstance(sel.get("view"), dict):
             v = sel["view"]
             sort = v.get("sort") if v.get("sort") in SORTS else "newest"
-            frm, args = self._from(int(v["folder"]) if str(v.get("folder", "")).isdigit() else None, v.get("kind") or None, str(v.get("q") or "")[:2000], sort)
+            frm, args = self._from(int(v["folder"]) if str(v.get("folder", "")).isdigit() else None, v.get("kind") or None, str(v.get("q") or "")[:2000], sort,
+                                   bool(v.get("stacked")))
             order_args = [int(v.get("seed") or 0) % 4294967291] if sort == "random" else []
             if str(v.get("upto", "")).isdigit():
                 frm += " AND f.id <= ?"
@@ -1528,6 +1539,8 @@ class Library:
             try:
                 if self.thumbs.pending() or self.meta.pending():
                     continue
+                from . import stacks
+                stacks.rebuild(self.db)  # (batches: after new files, moves and deletes)
                 stats.overview(self, 30, self.models, fresh=True)
                 self.characters()
                 self.duplicates()

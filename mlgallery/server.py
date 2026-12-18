@@ -777,7 +777,7 @@ async def scan_all(request):
 def _view(q) -> dict:
     """The view's filters from the query: the same for the files and their day headings."""
     return {"sort": q.get("sort", "newest"), "folder": int(q["folder"]) if q.get("folder", "").isdigit() else None,
-            "kind": q.get("kind") or None, "q": q.get("q", "")[:2000], "group": q.get("group") or None}
+            "kind": q.get("kind") or None, "q": q.get("q", "")[:2000], "group": q.get("group") or None, "stacked": q.get("stack") == "1"}
 
 
 async def files(request):
@@ -1232,7 +1232,7 @@ async def sort_queue(request):
     q = request.query
     try:
         return web.json_response(await asyncio.to_thread(_lib(request).sort_queue, seed=int(q.get("seed", 0)), limit=int(q.get("limit", 40)),
-                                                             **{k: v for k, v in _view(q).items() if k != "group"}))  # (Swipe goes in the view's own order)
+                                                             **{k: v for k, v in _view(q).items() if k not in ("group", "stacked")}))  # (Swipe: every file, in the view's own order)
     except ValueError:
         return _err("bad seed or limit")
 

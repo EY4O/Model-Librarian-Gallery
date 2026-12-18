@@ -37,7 +37,7 @@ TOKEN = re.compile(r'(-?)(?:(\w+):)?(?:"([^"]*)"?|(\S+))')
 KEYS = {"model", "lora", "tag", "rating", "is", "has", "no", "sampler", "scheduler", "seed", "steps", "neg", "vae", "ext",
         "cfg", "size", "after", "before", "on", "character", "review", "album", "date", "strength", "color", "colour", "artist", "site", "path",
         "name", "note", "url", "prompt", "negative", "dir", "width", "height", "filesize", "duration", "shape", "created", "modified", "imported",
-        "similar"}
+        "similar", "stack"}
 
 
 def _token(m) -> tuple[str | None, str] | None:
@@ -558,6 +558,13 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
                 where.append("0")
         elif key == "neg":
             neg_words.append(v)
+        elif key == "stack":  # stack:<id>: the batch that file is in (stacks.py), or the file alone
+            vid = v.strip().lstrip("#")
+            if vid.isdigit():
+                where.append("f.id IN (SELECT file_id FROM stacks WHERE top=(SELECT COALESCE((SELECT top FROM stacks WHERE file_id=?), ?)) UNION SELECT ?)")
+                args += [int(vid)] * 3
+            else:
+                where.append("0")
         elif key == "similar":  # similar:<id>: the pictures that look most like it (similar.py)
             from . import similar
             found = similar.ids_arg(db, v) if db is not None else None
