@@ -59,13 +59,15 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
   };
   const fetchMore = () => {
     const at = view;
-    loading ||= api(`/sort?${params()}`).then((d) => {
+    if (loading) return loading;
+    const p = api(`/sort?${params()}`).then((d) => {
       if (at !== view) return;
       reviewed = d.reviewed;
       const have = new Set(queue.map((i) => i.id));
       queue.push(...d.items.filter((i) => !have.has(i.id) && !decided.has(i.id)));
       left = Math.max(queue.length, d.left);  // (each swipe is saved before the next fetch: the server's count is right)
-    }).catch((e) => toast(e.message, true)).finally(() => { loading = null; });
+    }).catch((e) => toast(e.message, true)).finally(() => { if (loading === p) loading = null; });  // (not a newer set's fetch)
+    loading = p;
     return loading;
   };
 
@@ -242,6 +244,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     if (lingering) stopLingering();  // (another set of pictures: the rating shown wasn't given)
     view = v;
     title = t;
+    loading = null;  // (a fetch for the set before is no answer for this one)
     queue = []; left = 0; done = 0; reviewed = 0;
     decided = new Set();
     history = [];  // (what was done before stays in History)

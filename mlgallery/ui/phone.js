@@ -98,6 +98,7 @@ new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) loadMor
 async function refresh() {
   if (S.page !== "grid") return S.page === "browse" ? openBrowse() : null;
   const run = ++S.run, y = window.scrollY;
+  S.loading = null;  // (a fetch for more that this refresh outdates never clears it itself: scrolling for more would stop for good)
   try {
     const d = await api(`/files?${params(0, Math.min(Math.max(S.items.length, PAGE), 1000))}`);  // (the most the server sends at once: the rest come as you scroll)
     if (run !== S.run) return;
@@ -148,7 +149,7 @@ function withDays(items, before = null) {
 // ---------------------------------------------------------------- tiles: a tap opens, a long press selects
 function tile(it) {
   const el = h("button.p-tile" + (S.sel.has(it.id) || S.selAll ? ".sel" : ""), { type: "button", "aria-label": it.name },
-    h("img", { src: media("thumb", it.id), alt: "", loading: "lazy", draggable: false, onerror: (e) => e.target.replaceWith(h("span.p-ph", {}, it.name)) }),
+    h("img", { src: media("thumb", it.id) + (it.v ? `&v=${it.v}` : ""), alt: "", loading: "lazy", draggable: false, onerror: (e) => e.target.replaceWith(h("span.p-ph", {}, it.name)) }),
     it.kind === "video" ? h("span.p-badge", {}, icon("play")) : null,
     it.favorite ? h("span.p-fav", {}, icon("heart")) : null,
     h("span.p-check", {}, icon("check")));
@@ -530,7 +531,7 @@ async function details(it) {
           if (name == null || name === (info.credit?.artist?.name || "")) return;
           try { await api(`/file/${it.id}/credit`, { method: "POST", body: { artist: name } }); again(); } catch (e) { toast(e.message, true); }
         } }, "Change")),
-      info.credit?.url ? h("p.pv-meta", {}, h("a", { href: info.credit.url, target: "_blank", rel: "noopener noreferrer" }, info.credit.site_name || info.credit.url)) : null,
+      /^https?:\/\//i.test(info.credit?.url || "") ? h("p.pv-meta", {}, h("a", { href: info.credit.url, target: "_blank", rel: "noopener noreferrer" }, info.credit.site_name || info.credit.url)) : null,
       h("h3", {}, "Note"),
       h("div.pv-line", {}, h("p.pv-text" + (info.note?.note ? "" : ".dim"), {}, info.note?.note || "None"),
         h("button.pv-add", { type: "button", onclick: async () => {

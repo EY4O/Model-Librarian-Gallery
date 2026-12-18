@@ -298,3 +298,204 @@ def test_a_statistics_range_is_whole_days():
     t = time.localtime(stats._midnight(0))
     assert (t.tm_hour, t.tm_min, t.tm_sec) == (0, 0, 0) and stats._midnight(0) <= time.time() < stats._midnight(0) + 86400 + 3600
     assert round((stats._midnight(0) - stats._midnight(6)) / 86400) == 6
+
+
+# ---------------------------------------------------------------- an audit (1.23.1)
+def _rows(lib):
+    with lib.db.read() as c:
+        return sorted((r["rel"], r["missing"]) for r in c.execute("SELECT rel, missing FROM files"))
+
+
+@pytest.mark.parametrize("how", ["rescan", "watcher"])
+def test_a_rename_only_in_capitals_keeps_the_record(lib, tmp_path, how):
+    root = tmp_path / "m"
+    image(root / "sub" / "photo.png", (40, 40), seed=1)
+    image(root / "sub" / "other.png", (40, 40), seed=2)
+    f = lib.add_folder(str(root))
+    scan.scan_folder(lib.db, f)
+    ids = {r["name"]: r["id"] for r in lib.files()["items"]}
+    lib.mark(ids["photo.png"], rating=5)
+
+    def update(rels):
+        if how == "rescan":
+            scan.scan_folder(lib.db, f)
+        else:  # what the watcher hands on: the old name and the new one
+            scan.index_files(lib.db, f, rels)
+
+    os.rename(root / "sub" / "photo.png", root / "sub" / "Photo.png")  # renamed in Explorer
+    update(["sub/photo.png", "sub/Photo.png"])
+    assert _rows(lib) == [("sub/Photo.png", 0), ("sub/other.png", 0)]
+    assert lib.info(ids["photo.png"])["rating"] == 5
+    os.rename(root / "sub", root / "Sub")  # and its folder
+    update(["sub/Photo.png", "sub/other.png", "Sub/Photo.png", "Sub/other.png"])
+    assert _rows(lib) == [("Sub/Photo.png", 0), ("Sub/other.png", 0)]
+    assert lib.files()["total"] == 2 and lib.info(ids["photo.png"])["rating"] == 5
+    scan.scan_folder(lib.db, f)  # and the next start finds nothing new
+    assert _rows(lib) == [("Sub/Photo.png", 0), ("Sub/other.png", 0)]
+
+
+def test_a_record_left_by_an_earlier_case_rename_is_marked_missing(lib, tmp_path):
+    root = tmp_path / "m"
+    image(root / "Photo.png", (40, 40), seed=1)
+    f = lib.add_folder(str(root))
+    scan.scan_folder(lib.db, f)
+    with lib.db.write() as c:  # what 1.23.0 and before left: a second record under the old capitals
+        c.execute("INSERT INTO files (folder_id, rel, name, ext, kind, size, mtime, fp, first_seen, last_seen)"
+                  " SELECT folder_id, 'photo.png', 'photo.png', ext, kind, size, mtime, fp, first_seen, last_seen FROM files")
+    scan.scan_folder(lib.db, f)
+    assert _rows(lib) == [("Photo.png", 0), ("photo.png", 1)] and lib.files()["total"] == 1
+
+
+def test_metadata_the_index_cant_hold_doesnt_stop_the_reader(lib, tmp_path):
+    import json
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    root = tmp_path / "m"
+    root.mkdir()
+    cases = {  # writers that put a list or an object where text goes
+        "swarm_list_prompt": {"sui_image_params": {"prompt": ["a cat", "a hat"], "model": "x.safetensors"}},
+        "swarm_dict_model": {"sui_image_params": {"prompt": "a", "model": {"x": 1}}},
+        "swarm_vae_list": {"sui_image_params": {"prompt": "a", "vae": ["v"]}},
+        "fooocus_dict_prompt": {"Prompt": {"x": 1}, "Base Model": "m.safetensors"},
+    }
+    for i, (n, data) in enumerate(cases.items()):
+        m = PngInfo()
+        m.add_text("parameters", json.dumps(data))
+        Image.new("RGB", (32, 32), (i, 0, 0)).save(root / f"{n}.png", pnginfo=m)
+        os.utime(root / f"{n}.png", (time.time() - 100 + i,) * 2)
+    image(root / "older.png", (32, 32), seed=9)  # read after them, newest first
+    os.utime(root / "older.png", (time.time() - 1000,) * 2)
+    f = lib.add_folder(str(root))
+    scan.scan_folder(lib.db, f)
+    lib.meta.start()
+    try:
+        deadline = time.time() + 20
+        while lib.meta.pending() and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        lib.meta.stop()
+    assert lib.meta.pending() == 0
+    with lib.db.read() as c:
+        meta = dict(c.execute("SELECT name, meta FROM files").fetchall())
+    assert all(v != 0 for v in meta.values())  # each one read (or marked unreadable), the older one too
+    assert q(lib, "hat") == ["swarm_list_prompt.png"]  # a prompt in parts is kept, joined
+
+
+def _pngs(root):
+    return sorted(os.path.relpath(os.path.join(dp, f), root).replace("\\", "/") for dp, _, fs in os.walk(root) for f in fs if f.endswith(".png"))
+
+
+def test_a_file_in_the_trash_stays_with_its_trash_when_its_folder_moves_away(lib, tmp_path):
+    from mlgallery import folders
+    a, b = tmp_path / "A", tmp_path / "B"
+    image(a / "sub" / "x0.png", seed=1)
+    image(a / "sub" / "x1.png", seed=2)
+    b.mkdir()
+    fa, fb = lib.add_folder(str(a))["id"], lib.add_folder(str(b))["id"]
+    rescan(lib)
+    ids = {r["name"]: r["id"] for r in lib.files()["items"]}
+    assert fileops.trash(lib.db, [ids["x0.png"]])["trashed"] == 1
+    folders.move(lib.db, fa, "sub", fb, "")  # into the other library folder
+    assert rel(lib, ids["x1.png"]) == {"folder_id": fb, "rel": "sub/x1.png", "missing": 0}
+    assert rel(lib, ids["x0.png"])["folder_id"] == fa  # still A's: its file is in A's .mlg-trash
+    r = fileops.restore(lib.db, [ids["x0.png"]])
+    assert r["restored"] == 1 and r["failed"] == []
+    assert (a / "sub" / "x0.png").exists() and rel(lib, ids["x0.png"]) == {"folder_id": fa, "rel": "sub/x0.png", "missing": 0}
+
+
+def test_emptying_the_trash_leaves_a_drive_thats_not_there(lib, tmp_path, monkeypatch):
+    import send2trash
+    a, b, fa, fb, ids = setup(lib, tmp_path)
+    fileops.trash(lib.db, [ids["f0.png"], ids["f1.png"]])
+    with lib.db.write() as c:
+        c.execute("UPDATE folders SET online=0 WHERE id=?", (fa,))  # unplugged
+    monkeypatch.setattr(send2trash, "send2trash", lambda p: os.remove(p))  # (never this PC's Recycle Bin)
+    r = fileops.empty(lib.db)
+    assert r["emptied"] == 0 and len(r["failed"]) == 2
+    with lib.db.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM files WHERE missing=2").fetchone()[0] == 2  # still in the Trash, to empty when it's back
+    assert len([p for p in _pngs(a) if p.startswith(".mlg-trash/")]) == 2
+
+
+@pytest.mark.parametrize("name", ["$stash", "Old.library", "@eaDir", "__pycache__", "a/.hidden"])
+def test_nothing_is_moved_into_a_folder_the_gallery_leaves_out(lib, tmp_path, name):
+    a, b, fa, fb, ids = setup(lib, tmp_path)
+    with pytest.raises(fileops.OpError):
+        fileops.move(lib.db, [ids["f0.png"]], fa, name)
+    assert (a / "f0.png").exists()
+
+
+@pytest.mark.parametrize("name", ["Art.library", "@eadir", "System Volume Information"])
+def test_no_folder_is_made_that_the_gallery_would_leave_out(name):
+    from mlgallery import folders
+    with pytest.raises(fileops.OpError):
+        folders.check_name(name)
+
+
+def test_a_cross_drive_move_never_replaces_a_file_saved_there_meanwhile(lib, tmp_path, monkeypatch):
+    import shutil
+    a, b, fa, fb, ids = setup(lib, tmp_path)
+    monkeypatch.setattr(fileops, "_same_drive", lambda x, y: False)  # (a copy, as onto another drive)
+    real = shutil.copy2
+
+    def copy_while_comfy_saves(src, dst, **kw):
+        out = real(src, dst, **kw)
+        with open(b / "f0.png", "wb") as fh:  # a new generation, under the name the move picked
+            fh.write(b"new picture")
+        return out
+    monkeypatch.setattr(fileops.shutil, "copy2", copy_while_comfy_saves)
+    r = fileops.move(lib.db, [ids["f0.png"]], fb, "")
+    assert (b / "f0.png").read_bytes() == b"new picture" and (a / "f0.png").exists()  # both kept
+    assert not (b / "f0.png.mlg-part").exists() and r["moved"] == 0
+
+
+def test_a_file_gone_before_the_index_knows_isnt_tried_again_and_again(lib, tmp_path):
+    p = image(tmp_path / "m" / "gone.png", seed=1)
+    f = lib.add_folder(str(tmp_path / "m"))
+    scan.scan_folder(lib.db, f)
+    os.remove(p)  # deleted while the Gallery was closed: no rescan yet
+    v0 = lib.db.version
+    lib.thumbs.start()
+    try:
+        time.sleep(1.5)
+    finally:
+        lib.thumbs.stop()
+    assert lib.db.version - v0 <= 2  # (it spun before: hundreds of writes, each making every cached count stale)
+
+
+def test_a_nul_in_a_search_is_just_left_out(lib, tmp_path):
+    a, b, fa, fb, ids = setup(lib, tmp_path)
+    assert q(lib, "f0\x00") == ["f0.png"]
+
+
+def test_a_folder_too_big_for_the_trash_isnt_half_deleted(lib, tmp_path, monkeypatch):
+    from mlgallery import folders
+    image(tmp_path / "A" / "big" / "x0.png", seed=1)
+    image(tmp_path / "A" / "big" / "x1.png", seed=2)
+    lib.add_folder(str(tmp_path / "A"))
+    rescan(lib)
+    monkeypatch.setattr(fileops, "MAX_ITEMS", 1)
+    with pytest.raises(fileops.OpError):
+        folders.delete(lib.db, lib.folders()[0]["id"], "big")
+    assert len(_pngs(tmp_path / "A" / "big")) == 2
+
+
+def test_the_index_is_measured_again_once_it_has_grown(lib, tmp_path):
+    with lib.db.read() as c:
+        before = {r[0]: r[1] for r in c.execute("SELECT tbl, stat FROM sqlite_stat1 WHERE tbl IN ('files', 'uses')")}
+    assert before.get("files", "0").split()[0] == "0"  # (a new library: measured while empty)
+    root = tmp_path / "m"
+    for i in range(12):
+        image(root / f"x{i}.png", (16, 16), seed=i)
+    scan.scan_folder(lib.db, lib.add_folder(str(root)))
+    assert lib.db.analyze_if_grown(at_least=10)
+    with lib.db.read() as c:
+        assert c.execute("SELECT MAX(CAST(stat AS INTEGER)) FROM sqlite_stat1 WHERE tbl='files'").fetchone()[0] == 12
+    assert not lib.db.analyze_if_grown(at_least=10)  # (measured: not again until it grows by a quarter)
+
+
+def test_grid_pages_and_statistics_use_the_per_file_indexes_whatever_the_figures_say(lib):
+    # the plans a library measured while empty got: a scan of every LoRA use for each file
+    with lib.db.read() as c:
+        page = " ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN SELECT file_id, name, strength FROM uses WHERE +kind='lora' AND file_id IN (1,2,3)"))
+    assert "uses_file" in page or "file_id" in page

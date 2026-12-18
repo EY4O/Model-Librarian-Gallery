@@ -24,8 +24,13 @@ export async function undo(opId) {
   refreshAll();
 }
 
-// Ctrl+Z: the latest thing that can be undone
-export async function undoLast() {
+// Ctrl+Z: the latest thing that can be undone (one at a time: two quick presses undo two steps, not the same one twice)
+let undoing = Promise.resolve();
+export function undoLast() {
+  undoing = undoing.then(undoLatest, undoLatest);
+  return undoing;
+}
+async function undoLatest() {
   const { ops } = await api("/ops").catch(() => ({ ops: [] }));
   const last = ops.find((o) => o.undoable && !stuck.has(o.id));
   if (!last) return toast("Nothing to undo.");
@@ -261,7 +266,8 @@ export async function emptyTrash(selection, count) {
     { ok: selection ? "Empty these" : "Empty the Trash", danger: true })) return;
   try {
     const r = await api("/ops/empty", { method: "POST", body: selection ? { selection } : {} });
-    done(null, `${plural(r.emptied, "file")}${r.backups ? ` and ${plural(r.backups, "kept original")}` : ""} sent to the Recycle Bin.`);
+    const kept = r.failed?.length ? ` ${plural(r.failed.length, "file")} stayed in the Trash (${r.failed[0].error}).` : "";
+    done(null, `${plural(r.emptied, "file")}${r.backups ? ` and ${plural(r.backups, "kept original")}` : ""} sent to the Recycle Bin.${kept}`);
   } catch (e) { toast(e.message, true); }
 }
 

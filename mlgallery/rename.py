@@ -28,7 +28,7 @@ def _fields(c, ids: list[int]) -> dict[int, dict]:
         f"SELECT f.id, f.name, f.rel, f.folder_id, f.shot, f.missing, f.motion, d.path AS root, a.name AS artist, g.model, g.seed"
         f" FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN artists a ON a.id=f.artist_id LEFT JOIN generations g ON g.file_id=f.id"
         f" WHERE f.id IN ({marks})", ids)}
-    for r in c.execute(f"SELECT file_id, name FROM uses WHERE kind='lora' AND file_id IN ({marks}) ORDER BY rowid", ids):
+    for r in c.execute(f"SELECT file_id, name FROM uses WHERE +kind='lora' AND file_id IN ({marks}) ORDER BY rowid", ids):
         out.get(r[0], {}).setdefault("lora", r[1])
     return out
 

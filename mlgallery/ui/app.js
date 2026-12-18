@@ -773,6 +773,9 @@ async function tidyAlbums() {
 
 const PAGES = new Set(["stats", "characters", "character", "review", "artists", "artist", "downloads", "recipes", "recipe", "duplicates", "history", "settings"]); // screens of their own, instead of the grid
 const isPage = () => PAGES.has(state.view);
+const PAGE_LABELS = { stats: "Statistics", characters: "Characters", character: "Character", review: "To review", artists: "Artists", artist: "Artist",
+  downloads: "New downloads", recipes: "Recipes", recipe: "Recipe", duplicates: "Duplicates", history: "History", settings: "Settings" };
+let pageRoot = null;  // (the container the page on show draws into: see selectView)
 const pageCtx = { open: (chips) => openFromStats(chips), show: (view, id) => selectView(view, id), refresh: () => loadCharacters(),
   counts: () => pollSoon(), folders: () => state.folders };
 
@@ -798,25 +801,30 @@ function selectView(view, arg = null, sub = null) {
   if (!page) return reload(true);
   $("empty").hidden = true;
   $("stats").scrollTop = 0;
-  if (view === "stats") renderStats($("stats"), pageCtx);
-  else if (view === "characters") renderCharacters($("stats"), pageCtx);
-  else if (view === "character") renderCharacter($("stats"), arg, pageCtx);
-  else if (view === "review") renderReview($("stats"), pageCtx);
-  else if (view === "artists") renderArtists($("stats"), pageCtx);
-  else if (view === "artist") renderArtist($("stats"), arg, pageCtx);
-  else if (view === "downloads") renderDownloads($("stats"), pageCtx);
-  else if (view === "recipes") renderRecipes($("stats"), pageCtx);
-  else if (view === "recipe") renderRecipe($("stats"), arg, pageCtx);
-  else if (view === "duplicates") org.renderDuplicates($("stats"));
-  else if (view === "history") org.renderHistory($("stats"));
-  else if (view === "settings") renderSettings($("stats"), settingsCtx);
+  // each page draws into a container of its own: one still loading when you've gone on to another page draws
+  // into a container no longer shown, never over the page you're on
+  pageRoot = h("div.page-root");
+  $("stats").replaceChildren(pageRoot);
+  $("stats").setAttribute("aria-label", PAGE_LABELS[view] || "Page");
+  if (view === "stats") renderStats(pageRoot, pageCtx);
+  else if (view === "characters") renderCharacters(pageRoot, pageCtx);
+  else if (view === "character") renderCharacter(pageRoot, arg, pageCtx);
+  else if (view === "review") renderReview(pageRoot, pageCtx);
+  else if (view === "artists") renderArtists(pageRoot, pageCtx);
+  else if (view === "artist") renderArtist(pageRoot, arg, pageCtx);
+  else if (view === "downloads") renderDownloads(pageRoot, pageCtx);
+  else if (view === "recipes") renderRecipes(pageRoot, pageCtx);
+  else if (view === "recipe") renderRecipe(pageRoot, arg, pageCtx);
+  else if (view === "duplicates") org.renderDuplicates(pageRoot);
+  else if (view === "history") org.renderHistory(pageRoot);
+  else if (view === "settings") renderSettings(pageRoot, settingsCtx);
 }
 
 const settingsCtx = {
   setKinds: (kinds) => applyKinds(kinds),
-  addFolder: async () => { await addFolder(); if (state.view === "settings") renderSettings($("stats"), settingsCtx); },
+  addFolder: async () => { await addFolder(); if (state.view === "settings") renderSettings(pageRoot, settingsCtx); },
   rescan: (f) => rescan(f),
-  removeFolder: async (f) => { await removeFolder(f); renderSettings($("stats"), settingsCtx); },
+  removeFolder: async (f) => { await removeFolder(f); renderSettings(pageRoot, settingsCtx); },
 };
 
 async function loadCharacters() {
@@ -1050,7 +1058,7 @@ function tileFor(item, had = null) {
   } else {
     // the same thumbnail as the tile drawn before this one (its marks or the selection changed): it moves over, already
     // shown, so nothing flashes; else a new one fades in over the picture's main colour (app.css)
-    const src = media("thumb", item.id) + thumbSize();
+    const src = media("thumb", item.id) + thumbSize() + (item.v ? `&v=${item.v}` : "");  // (v: an edited picture's new thumbnail, not the cached one)
     const again = had?.getAttribute("src") === src;
     const img = again ? had : h("img", { alt: "", decoding: "async", draggable: false });
     if (item.tone && !again) el.style.setProperty("--tone", item.tone);
@@ -1086,7 +1094,7 @@ function tileFacts(item) {
     item.rating ? plural(item.rating, "star") : "", item.favorite ? "favourite" : "", item.model || ""].filter(Boolean).join(", ");
 }
 
-const tileKey = (item) => `${item.id}:${item.thumb}:${item.rating}:${item.favorite}:${isSelected(item) ? 1 : 0}:${thumbSize()}`;
+const tileKey = (item) => `${item.id}:${item.v}:${item.thumb}:${item.rating}:${item.favorite}:${isSelected(item) ? 1 : 0}:${thumbSize()}`;
 
 // Quality: thumbnails as sharp as the tile (made as they're asked for); Speed: the ones made ahead
 function thumbSize() {
@@ -1269,9 +1277,9 @@ async function bulkAlbumOut() {
 org.onChange(async () => {
   await Promise.all([loadFolders(), loadAlbums(), loadCharacters()]);
   if (!isPage()) await reload(false);
-  else if (state.view === "history") org.renderHistory($("stats"));
-  else if (state.view === "downloads") renderDownloads($("stats"), pageCtx);  // (filed, or a filing undone)
-  else if (state.view === "artists") renderArtists($("stats"), pageCtx);  // (one deleted, or brought back)
+  else if (state.view === "history") org.renderHistory(pageRoot);
+  else if (state.view === "downloads") renderDownloads(pageRoot, pageCtx);  // (filed, or a filing undone)
+  else if (state.view === "artists") renderArtists(pageRoot, pageCtx);  // (one deleted, or brought back)
   pollSoon();
   if (!$("viewer").hidden) refreshViewer();
 });
@@ -1413,9 +1421,31 @@ function clearGrid() {
   heads.clear();
 }
 
+// where a file is in the list now (in the pages fetched): -1 if it isn't in them
+function indexOfId(id) {
+  for (const [p, items] of state.pages) {
+    const k = items.findIndex((it) => it.id === id);
+    if (k >= 0) return p * PAGE + k;
+  }
+  return -1;
+}
+
+// the first tile at the top of the grid, and how far up it's cut off: kept where it is when files arrive above it
+function topTile() {
+  if (scroller.scrollTop <= 0) return null;  // (at the top, the new ones are what you want to see)
+  const L = layout(), top = scroller.scrollTop - sizer.offsetTop;
+  let keep = null;
+  for (const [i, el] of tiles) if (el.offsetTop + el.offsetHeight > top && (keep === null || i < keep)) keep = i;
+  const it = keep !== null ? itemAt(keep) : null;
+  return it ? { id: it.id, i: keep, off: place(keep, L).top - top } : null;
+}
+
 function reload(toTop = false) {
   if (toTop) clearSel(); // a new view, search, sort or kind: the bar never acts on files the grid no longer shows
   const hadFocus = !toTop && document.activeElement?.classList.contains("tile");
+  // (a refresh as ComfyUI saves new files: the picture at the top stays at the top, and Shift+click's anchor stays on its file)
+  const keepAt = toTop ? null : topTile();
+  const anchorId = !toTop && state.anchor >= 0 ? itemAt(state.anchor)?.id ?? null : null;
   state.gen++;
   state.shownPages = toTop ? null : state.pages;
   state.pages = new Map();
@@ -1424,12 +1454,19 @@ function reload(toTop = false) {
   renderToolbar();
   state.stale = false;
   const gen = state.gen;
-  return Promise.all([loadPage(0), loadDays(), loadShapes()]).then(() => {
-    if (gen === state.gen) state.shownPages = null;
+  const near = keepAt ? [loadPage(Math.floor(keepAt.i / PAGE)), loadPage(Math.floor(keepAt.i / PAGE) + 1)] : [];
+  return Promise.all([loadPage(0), loadDays(), loadShapes(), ...near]).then(() => {
+    if (gen !== state.gen) return;  // (a newer refresh is on its way)
+    state.shownPages = null;
     // a refresh keeps the tiles on screen until the new list is in (no blank flash); draw swaps the ones that changed
     for (const el of heads.values()) el.remove();
     heads.clear();
     showCount();
+    if (keepAt) {
+      const ni = indexOfId(keepAt.id);
+      if (ni >= 0 && ni !== keepAt.i) scroller.scrollTop = place(ni, layout()).top + sizer.offsetTop - keepAt.off;
+    }
+    if (anchorId !== null) state.anchor = indexOfId(anchorId);
     draw();
     if (hadFocus && state.focus >= 0) focusTile(Math.min(state.focus, state.total - 1)); // a refresh doesn't lose your place
   });
@@ -1567,8 +1604,9 @@ function clearSearch() {
 // ---------------------------------------------------------------- marks: rating and favourite
 function updateItem(id, patch) {
   for (const pages of [state.pages, state.shownPages]) for (const items of pages?.values() || []) for (const it of items) if (it.id === id) Object.assign(it, patch);
+  if (shown?.id === id) Object.assign(shown, patch);
   draw();
-  if (viewing >= 0 && itemAt(viewing)?.id === id) renderMarks(itemAt(viewing));
+  if (viewing >= 0 && shown?.id === id) renderMarks(shown);
 }
 
 async function rate(item, n) {
@@ -2161,15 +2199,17 @@ function viewerKey(e) {
 }
 
 async function refreshViewer() {
-  if (shown) {
-    for (const [p, items] of state.pages) {
-      const k = items.findIndex((it) => it.id === shown.id);
-      if (k >= 0) { viewing = p * PAGE + k; break; }
-    }
-    $("v-pos").textContent = `${(viewing + 1).toLocaleString()} of ${state.total.toLocaleString()}`;
+  if (!shown) return;
+  let found = null;
+  for (const [p, items] of state.pages) {
+    const k = items.findIndex((it) => it.id === shown.id);
+    if (k >= 0) { viewing = p * PAGE + k; found = items[k]; break; }
   }
-  const item = itemAt(viewing);
-  if (item) loadDetails(item);
+  if (found) shown = found;
+  // (moved out of this view, say: the picture on show stays the one its details and keys are about, never the file
+  // that took its place in the list)
+  $("v-pos").textContent = `${(viewing + 1).toLocaleString()} of ${state.total.toLocaleString()}`;
+  loadDetails(shown);
 }
 
 function tagEditor(info) {
@@ -2495,7 +2535,7 @@ $("v-play").onclick = () => slideshow(!slides);
 $("v-panel").addEventListener("focusin", () => { if (slides) slideshow(false); });  // (the next picture would wipe what you're typing)
 $("v-play").oncontextmenu = (e) => { e.preventDefault(); paceMenu(e.currentTarget); };
 $("v-media").addEventListener("dragstart", (e) => {
-  const it = itemAt(viewing);
+  const it = shown;
   if (!it || vz.crop || $("v-media").classList.contains("pannable")) { e.preventDefault(); return; }  // (zoomed in: a drag pans)
   dragOutFiles(e, [it.id], 1, it);
 });
@@ -2633,7 +2673,7 @@ new ResizeObserver(() => draw()).observe(scroller);
 $("v-close").onclick = closeViewer;
 $("v-prev").onclick = () => step(-1);
 $("v-next").onclick = () => step(1);
-$("v-fav").onclick = () => favourite(itemAt(viewing));
+$("v-fav").onclick = () => favourite(shown);
 $("v-details").onclick = () => setDetails($("viewer").classList.contains("no-details"));
 function showHelp() {
   if (document.querySelector("dialog.help")) return;
@@ -2697,7 +2737,7 @@ document.addEventListener("keydown", (e) => {
   if ($("viewer").hidden && !inField && !isPage()) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); selectAll(); return; }
     if (e.key === "Escape" && selCount()) { e.preventDefault(); clearSel(); return; }
-    if (e.key === "Delete" && state.view !== "trash") {
+    if (e.key === "Delete" && state.view !== "trash" && !inSide) {  // (Delete on a sidebar row is that row's, not the grid's selection)
       const one = !selCount() && e.target.classList?.contains("tile") ? itemAt(Number(e.target.dataset.i)) : null;
       if (selCount()) { e.preventDefault(); org.trashFiles(selection()).then((r) => r && clearSel()); return; }
       if (one) { e.preventDefault(); org.trashFiles([one.id]); return; }
@@ -2719,6 +2759,7 @@ document.addEventListener("keydown", (e) => {
   if (inField || e.ctrlKey || e.altKey || e.metaKey) return;
   if (inSide && !$("viewer").hidden && e.key !== "Escape") return;  // (the viewer's keys only from the viewer)
   if ($("viewer").hidden) {
+    if (isPage()) return;  // (a page of its own scrolls with the arrows; the grid behind it is hidden)
     if (gridKey(e)) e.preventDefault();
     else if (e.key === "ArrowDown" || e.key === "ArrowRight") { if (state.total && !e.target.classList?.contains("tile")) { e.preventDefault(); focusTile(Math.max(0, state.focus)); } }
     return;
@@ -2728,11 +2769,12 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowRight") step(1);
   else if (e.key === "ArrowLeft") step(-1);
   else if (e.key.toLowerCase() === "i") setDetails($("viewer").classList.contains("no-details"));
-  else if (/^[0-5]$/.test(e.key)) rate(itemAt(viewing), Number(e.key));
-  else if (e.key.toLowerCase() === "f") favourite(itemAt(viewing));
+  else if (/^[0-5]$/.test(e.key)) rate(shown, Number(e.key));  // (the picture on show, whatever the list did meanwhile)
+  else if (e.key.toLowerCase() === "f") favourite(shown);
   else if (e.key === " ") { // a video plays or pauses
     const vid = $("v-media").querySelector("video");
-    if (vid && e.target.tagName !== "VIDEO") { e.preventDefault(); if (vid.paused) vid.play(); else vid.pause(); }
+    const onButton = e.target.closest?.("button, a, [role=button], summary");  // (Space on a focused button presses it)
+    if (vid && e.target.tagName !== "VIDEO" && !onButton) { e.preventDefault(); if (vid.paused) vid.play(); else vid.pause(); }
   }
 });
 

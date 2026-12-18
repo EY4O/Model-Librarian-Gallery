@@ -107,7 +107,7 @@ export async function renderArtist(root, id, ctx) {
     recent = await api(`/files?limit=24&q=${encodeURIComponent(`artist:"${a.name.replaceAll('"', "")}"`)}`);
   } catch (e) {
     toast(e.message, true);
-    ctx.show("artists");
+    if (root.isConnected) ctx.show("artists");  // (not if you've gone on to another page meanwhile)
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const filter = (more = []) => ctx.open([{ key: "artist", value: a.name }, ...more]);

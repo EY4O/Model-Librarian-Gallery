@@ -256,6 +256,16 @@ def test_bring_it_in_as_a_new_library(lib, tmp_path):
     assert scan.scan_folder(new.db, new.folders()[0])["unchanged"] == 5
 
 
+def long_paths() -> bool:
+    """Are Windows' long paths (past 260 characters) switched on for this PC?"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as k:
+            return bool(winreg.QueryValueEx(k, "LongPathsEnabled")[0])
+    except OSError:
+        return False
+
+
 def test_awkward_folders_and_names(lib, tmp_path):
     """What a QA pass found: blank and odd folder names, two folders differing only in case, long names, a nameless item,
     an old record still holding a name. Every copy ends up indexed, in a folder the Gallery reads, with its marks."""
@@ -268,22 +278,25 @@ def test_awkward_folders_and_names(lib, tmp_path):
     os.remove(media / "Art" / "kept.png")
     scan.scan_folder(lib.db, f)
     long_name = "L" * 178 + ". tail"
-    eag = make_eagle(tmp_path / "eagle", [
+    # (a path past 260 characters needs Windows' long paths switched on; where they're off, that one item is left out)
+    longs = len(str(media / ("L" * 178) / "e.png")) < 260 or long_paths()
+    eag = make_eagle(tmp_path / "eagle", [x for x in [
         {"id": "C1", "file": "a.png", "seed": 21, "folders": ["blank"], "tags": ["t"]},
         {"id": "C2", "file": "b.png", "seed": 22, "folders": ["cash"]},
         {"id": "C3", "file": "c.png", "seed": 23, "folders": ["lib"]},
         {"id": "C4", "file": "d.png", "seed": 24, "folders": ["art"], "eagle_name": "kept"},
-        {"id": "C5", "file": "e.png", "seed": 25, "folders": ["long"]},
+        {"id": "C5", "file": "e.png", "seed": 25, "folders": ["long"]} if longs else None,
         {"id": "C6", "file": "f.png", "seed": 26, "eagle_name": ""},
-    ], [{"id": "blank", "name": "  ", "children": []}, {"id": "cash", "name": "$ cash", "children": []},
+    ] if x], [{"id": "blank", "name": "  ", "children": []}, {"id": "cash", "name": "$ cash", "children": []},
         {"id": "lib", "name": "refs.library", "children": []}, {"id": "art", "name": "art", "children": []},
         {"id": "long", "name": long_name, "children": []}])
     plan = eagle.plan_import(lib.db, str(eag))
-    assert eagle.copy_in(lib.db, plan, f["id"], "") == 6 and plan["failed"] == []
+    n = 6 if longs else 5
+    assert eagle.copy_in(lib.db, plan, f["id"], "") == n and plan["failed"] == []
     r = eagle.apply_import(lib.db, plan)  # a blank folder name used to stop it here, after copying
-    assert r["files"] == 6
+    assert r["files"] == n
     got = sorted(x["rel"] for x in (dict(row) for row in lib.db.connect().execute("SELECT rel FROM files WHERE missing=0")))
-    assert got == sorted(["Folder/a.png", "_$ cash/b.png", "refs_library/c.png", "Art/kept (2).png", f"{'L' * 178}/e.png", "Unfiled/f.png"])
+    assert got == sorted(["Folder/a.png", "_$ cash/b.png", "refs_library/c.png", "Art/kept (2).png", "Unfiled/f.png"] + ([f"{'L' * 178}/e.png"] if longs else []))
     # a rescan finds every copy where the index says it is: nothing missing, nothing new
     counts = scan.scan_folder(lib.db, lib.folders()[0])
     assert counts["missing"] == 0 and counts["added"] == 0

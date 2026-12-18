@@ -80,10 +80,12 @@ def gallery_info(text: dict, graph) -> dict | None:
     return None
 
 
-def _name(ref: dict | None) -> str | None:
-    if not ref:
+def _name(ref) -> str | None:
+    if isinstance(ref, str):  # (some writers give a model as its name alone)
+        ref = {"name": ref}
+    if not isinstance(ref, dict):
         return None
-    name = ref.get("name") or ref.get("file")
+    name = _text(ref.get("name")) or _text(ref.get("file"))
     return re.sub(r"\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$", "", str(name).replace("\\", "/").split("/")[-1], flags=re.I) if name else None
 
 
@@ -100,22 +102,31 @@ def parse(path: str, kind: str) -> dict | None:
     comfy = rec.get("comfy") or {}
     s = rec.get("settings") or {}
     uses = []
+    # (every value below is made a string or a number: a writer that puts a list or an object where text goes
+    # mustn't stop the file being stored)
     m = rec.get("model")
-    if m and _name(m):
-        uses.append({"kind": m.get("type") or "checkpoint", "name": _name(m), "file": m.get("file"), "hash": m.get("hash")})
-    if rec.get("vae") and _name(rec["vae"]):
-        uses.append({"kind": "vae", "name": _name(rec["vae"]), "file": rec["vae"].get("file"), "hash": rec["vae"].get("hash")})
-    for l in rec.get("loras") or []:
-        if _name(l):
-            uses.append({"kind": "lora", "name": _name(l), "file": l.get("file"), "hash": l.get("hash"),
+    m = m if isinstance(m, dict) else {"name": m} if isinstance(m, str) else None
+    if _name(m):
+        uses.append({"kind": _text(m.get("type")) or "checkpoint", "name": _name(m), "file": _text(m.get("file")), "hash": _text(m.get("hash"))})
+    vae = rec.get("vae")
+    vae = vae if isinstance(vae, dict) else {"name": vae} if isinstance(vae, str) else None
+    if _name(vae):
+        uses.append({"kind": "vae", "name": _name(vae), "file": _text(vae.get("file")), "hash": _text(vae.get("hash"))})
+    loras = rec.get("loras")
+    for l in loras if isinstance(loras, list) else []:
+        if isinstance(l, dict) and _name(l):
+            uses.append({"kind": "lora", "name": _name(l), "file": _text(l.get("file")), "hash": _text(l.get("hash")),
                          "strength": _num(l.get("weight")), "clip": _num(l.get("clip_weight"))})
+    comfy = comfy if isinstance(comfy, dict) else {}
+    s = s if isinstance(s, dict) else {}
+    prompt = rec.get("prompt") if isinstance(rec.get("prompt"), dict) else {}
     graph = comfy.get("prompt")
     wf = comfy.get("workflow")
     nodes = len(wf.get("nodes") or []) if isinstance(wf, dict) else len(graph) if isinstance(graph, dict) else None
     return {
-        "source": rec.get("format") or None,
-        "positive": (rec.get("prompt") or {}).get("positive") or "",
-        "negative": (rec.get("prompt") or {}).get("negative") or "",
+        "source": _text(rec.get("format")),
+        "positive": _text(prompt.get("positive")) or "",
+        "negative": _text(prompt.get("negative")) or "",
         "seed": _int(s.get("seed")), "steps": _int(s.get("steps")), "cfg": _num(s.get("cfg")),
         "sampler": _str(s.get("sampler") or s.get("sampler_raw")), "scheduler": _str(s.get("scheduler")),
         "width": _int(s.get("width")), "height": _int(s.get("height")), "denoise": _num(s.get("denoise")),
@@ -141,6 +152,15 @@ def _int(v):
 
 def _str(v):
     return str(v)[:200] if v not in (None, "") else None
+
+
+def _text(v) -> str | None:
+    """Text as text; a list of texts joined (a prompt in parts); anything else (an object, a number in a name) None."""
+    if isinstance(v, str):
+        return v or None
+    if isinstance(v, list) and all(isinstance(x, str) for x in v):
+        return ", ".join(x for x in v if x) or None
+    return None
 
 
 # ---------------------------------------------------------------- the index
@@ -283,25 +303,40 @@ class MetaReader:
             ok = True
         except Exception:  # a file we can't read: marked, not fatal
             got, ok = None, False
+        if ok:
+            try:
+                with self.db.write() as c:
+                    return store(c, row["id"], got)
+            except Exception:  # what was read couldn't be stored: marked like a file we can't read (rolled back whole)
+                pass
         with self.db.write() as c:
-            if ok:
-                return store(c, row["id"], got)
             c.execute("UPDATE files SET meta=-1 WHERE id=?", (row["id"],))
             refresh_search(c, row["id"])  # unreadable, but still found by its name
             self.failed += 1
             return -1
 
     def _work(self) -> None:
+        busy = False
         while not self._stop.is_set():
             with self.db.read() as c:
                 rows = c.execute("SELECT f.id, f.rel, f.kind, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
                                  " WHERE f.meta=0 AND f.missing=0 AND d.online=1 ORDER BY f.mtime DESC LIMIT 32").fetchall()
             if not rows:
+                if busy:  # (all read: what made them is in the index now, so it's measured again if it has grown a lot)
+                    busy = False
+                    try:
+                        self.db.analyze_if_grown()
+                    except Exception:
+                        pass
                 self._wake.wait(5)
                 self._wake.clear()
                 continue
+            busy = True
             for r in rows:
                 if self._stop.is_set():
                     return
-                self.read_one(r)
+                try:
+                    self.read_one(r)
+                except Exception:  # (the database busy, say): this file waits for the next pass, the reader goes on
+                    self._stop.wait(1)
                 self.read += 1

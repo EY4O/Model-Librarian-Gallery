@@ -115,7 +115,11 @@ def _move_file(src: str, dst: str) -> None:
     if os.path.getsize(tmp) != size or scan.fingerprint(tmp, size) != scan.fingerprint(src, size):
         os.remove(tmp)
         raise OpError(f"the copy of {os.path.basename(src)} didn't match: the original was left where it is")
-    os.replace(tmp, dst)
+    try:
+        os.rename(tmp, dst)  # (never over a file: one saved there during the copy, a new generation say, stays)
+    except FileExistsError:
+        os.remove(tmp)
+        raise OpError(f"{os.path.basename(dst)} appeared in {os.path.dirname(dst)} during the copy: the original was left where it is")
     try:
         os.remove(src)
     except OSError:
@@ -223,7 +227,11 @@ def _clean_sub(sub: str) -> str:
         if p in ("..",) or ":" in p or p.startswith("."):
             raise OpError("A folder name can't go up (..), name a drive, or start with a dot.")
     # Windows drops trailing dots and spaces from folder names: the index must store what the disk has
-    return "/".join(q for q in (p.rstrip(". ") for p in parts) if q)
+    out = [q for q in (p.rstrip(". ") for p in parts) if q]
+    left_out = next((q for q in out if scan.skip_dir(q, True)), None)
+    if left_out:  # (the files would be moved, then lost from the index at the next scan)
+        raise OpError(f"The Gallery leaves folders like {left_out} out (hidden, system and Eagle library folders): pick another name.")
+    return "/".join(out)
 
 
 def move(db, ids, dest_folder: int, sub: str = "") -> dict:
@@ -402,13 +410,16 @@ def empty(db, ids=None) -> dict:
     from send2trash import send2trash
     with db.read() as c:
         if ids is None:
-            rows = c.execute("SELECT f.id, f.trash_rel, f.motion, d.path AS root FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=2").fetchall()
+            rows = c.execute("SELECT f.id, f.trash_rel, f.motion, d.path AS root, d.online FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=2").fetchall()
         else:
             rows = [r for r, _ in _with_motion(c, [r for r in (_row(c, int(i)) for i in list(ids)[:MAX_ITEMS]) if r and r["missing"] == 2])
                     if r["missing"] == 2]
     gone, failed = [], []
     for r in rows:
         p = _full(r["root"], r["trash_rel"])
+        if not r["online"] or not os.path.isdir(r["root"]):  # its drive isn't there: it stays in the Trash till it is
+            failed.append({"id": r["id"], "error": f"{r['root']} isn't connected"})
+            continue
         try:
             if os.path.exists(p):
                 send2trash(p)

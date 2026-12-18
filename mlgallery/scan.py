@@ -100,14 +100,47 @@ def overlapping(existing: list[str], path: str) -> str | None:
     return None
 
 
-def _there(root: str, rel: str, skip_eagle: bool) -> bool:
+def exists_exact(root: str, rel: str, cache: dict | None = None) -> bool:
+    """Is this file there under this very name, capitals and all? Windows finds `photo.png` when it's `Photo.png` now
+    (renamed in Explorer): that's the old name gone, not still there. `cache` (folder -> names) saves listing a big
+    folder again for every file in it."""
+    full = os.path.join(root, *rel.split("/"))
+    if not os.path.isfile(full):
+        return False
+    d = root
+    for part in rel.split("/"):
+        names = cache.get(d) if cache is not None else None
+        if names is None:
+            try:
+                names = set(os.listdir(d))
+            except OSError:
+                return False
+            if cache is not None:
+                cache[d] = names
+        if part not in names:
+            return False
+        d = os.path.join(d, part)
+    return True
+
+
+def _there(root: str, rel: str, skip_eagle: bool, cache: dict | None = None) -> bool:
     """Is this file there now, where a walk would find it? (One the walk missed because it came back while the walk went
-    on, from the Trash say, is; one in a folder the walk leaves out, an Eagle library or the portable Gallery, isn't.)"""
+    on, from the Trash say, is; one in a folder the walk leaves out, an Eagle library or the portable Gallery, isn't;
+    nor is one whose name now has other capitals.)"""
     parts = rel.split("/")
     for k in range(1, len(parts)):
         if skip_dir(parts[k - 1], skip_eagle) or os.path.isfile(os.path.join(root, *parts[:k], APP_EXE)):
             return False
-    return os.path.isfile(os.path.join(root, *parts))
+    return exists_exact(root, rel, cache)
+
+
+def _recased(root: str, rel: str, candidates: list | None, cache: dict) -> dict | None:
+    """The record of a file renamed only in its capitals (photo.png -> Photo.png, or a folder sub -> Sub), found at
+    `rel` now: one with the same name but for case that isn't there under its own any more. (Not one in the Trash.)"""
+    for r in candidates or ():
+        if r["rel"] != rel and r["missing"] != 2 and not exists_exact(root, r["rel"], cache):
+            return r
+    return None
 
 
 def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, stop=None) -> dict:
@@ -124,6 +157,10 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
 
     with db.read() as c:
         known = {r["rel"]: r for r in c.execute("SELECT id, rel, size, mtime, missing FROM files WHERE folder_id=?", (fid,))}
+    folded: dict[str, list] = {}  # (for a file renamed only in its capitals)
+    for r in known.values():
+        folded.setdefault(r["rel"].casefold(), []).append(r)
+    names: dict = {}  # folder -> the names in it, as listed once
     seen: set[str] = set()
     empty: set[str] = set()
     touched: list[int] = []
@@ -136,7 +173,10 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
         counts["seen"] += 1
         try:
             st = entry.stat()
-            _visit(db, fid, full, rel, st.st_size, st.st_mtime, known.get(rel), now, touched, pending, counts)
+            old = known.get(rel)
+            if old is None and (old := _recased(root, rel, folded.get(rel.casefold()), names)):
+                pending.append(("recase", (fid, rel, old["id"])))
+            _visit(db, fid, full, rel, st.st_size, st.st_mtime, old, now, touched, pending, counts, names)
         except OSError:
             counts["errors"] += 1
         if len(touched) + len(pending) >= BATCH:
@@ -147,7 +187,7 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
 
     stopped = bool(stop and stop())
     # (the files it didn't find, looked for on the disk once more first, outside the write lock: a folder of thousands deleted takes a while)
-    back = set() if stopped else {r["id"] for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and _there(root, rel, skip_eagle)}
+    back = set() if stopped else {r["id"] for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and _there(root, rel, skip_eagle, names)}
     with db.write() as c:
         if not stopped:  # only a full walk can say a file is gone
             gone = [r["id"] for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and r["id"] not in back]
@@ -172,7 +212,7 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
     return counts
 
 
-def _visit(db, fid, full, rel, size, mtime, old, now, touched, pending, counts) -> None:
+def _visit(db, fid, full, rel, size, mtime, old, now, touched, pending, counts, names=None) -> None:
     """One file found on disk: unchanged, changed, moved here from elsewhere, or new."""
     if old and old["size"] == size and abs(old["mtime"] - mtime) < 1e-6:
         counts["unchanged"] += 1
@@ -192,7 +232,7 @@ def _visit(db, fid, full, rel, size, mtime, old, now, touched, pending, counts) 
         pending.append(("change", (size, mtime, fp, w, h, now, old["id"])))
         counts["changed"] += 1
         return
-    moved = _moved_from(db, fp, size, pending)
+    moved = _moved_from(db, fp, size, pending, names)
     if moved:
         pending.append(("move", (fid, rel, name, ext, size, mtime, now, moved)))
         counts["moved"] += 1
@@ -229,6 +269,12 @@ def _flush(db, now, touched: list, pending: list) -> None:
                                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (folder_id, rel) DO NOTHING", args)
                 if cur.rowcount:  # findable by its name at once; reading its metadata fills in the rest
                     c.execute("INSERT INTO search (rowid, name, prompt, negative, models, tags) VALUES (?,?,'','','','')", (cur.lastrowid, search_name(args[2])))
+            elif op == "recase":  # the same file, its name (or a folder's) now with other capitals
+                fid, rel, oid = args
+                if c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel=? AND id<>?", (fid, rel, oid)).fetchone():
+                    continue
+                c.execute("UPDATE files SET rel=?, name=? WHERE id=?", (rel, rel.rsplit("/", 1)[-1], oid))
+                refresh_search(c, oid)
             elif op == "change":
                 c.execute("UPDATE files SET size=?, mtime=?, fp=?, width=?, height=?, last_seen=?, missing=0, thumb=0, meta=0, phash=NULL, colors=0,"
                           " dated=0, credited=0, trashed=NULL, trash_rel=NULL WHERE id=?", args)
@@ -268,28 +314,38 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True) -
     for i in range(0, len(rels), 500):
         part = rels[i:i + 500]
         with db.read() as c:
-            known = {r["rel"]: r for r in c.execute(f"SELECT id, rel, size, mtime, missing FROM files WHERE folder_id=? AND rel IN ({','.join('?' * len(part))})",
-                                                     (fid, *part))}
+            rows = c.execute(f"SELECT id, rel, size, mtime, missing FROM files WHERE folder_id=? AND rel COLLATE NOCASE IN ({','.join('?' * len(part))})",
+                             (fid, *part)).fetchall()
+        known = {r["rel"]: r for r in rows}
+        folded: dict[str, list] = {}
+        for r in rows:
+            folded.setdefault(r["rel"].casefold(), []).append(r)
+        names: dict = {}
         gone = []
         for rel in part:
             full = os.path.join(root, *rel.split("/"))
             try:
                 st = os.stat(full)
+                if not exists_exact(root, rel, names):  # (there only with other capitals: this name is gone)
+                    raise FileNotFoundError(full)
             except OSError:
                 if rel in known and known[rel]["missing"] in (0, PAIRED):
                     gone.append((known[rel]["id"], rel))
                 continue
             counts["seen"] += 1
             try:
-                _visit(db, fid, full, rel, st.st_size, st.st_mtime, known.get(rel), now, touched, pending, counts)
+                old = known.get(rel)
+                if old is None and (old := _recased(root, rel, folded.get(rel.casefold()), names)):
+                    pending.append(("recase", (fid, rel, old["id"])))
+                _visit(db, fid, full, rel, st.st_size, st.st_mtime, old, now, touched, pending, counts, names)
             except OSError:
                 counts["errors"] += 1
         _flush(db, now, touched, pending)
         if gone:
             with db.write() as c:  # still gone, and not put in the Trash meanwhile (its move is what we saw)
                 for g, rel in gone:
-                    if not os.path.exists(os.path.join(root, *rel.split("/"))):
-                        n = c.execute(f"UPDATE files SET missing=1 WHERE id=? AND missing IN (0, {PAIRED})", (g,)).rowcount
+                    if not exists_exact(root, rel):  # (and still at that name: not one just given other capitals)
+                        n = c.execute(f"UPDATE files SET missing=1 WHERE id=? AND rel=? AND missing IN (0, {PAIRED})", (g, rel)).rowcount
                         counts["missing"] += n
     with db.write() as c:
         pair_live(c, fid)
@@ -298,7 +354,7 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True) -
     return counts
 
 
-def _moved_from(db, fp: str, size: int, pending: list) -> int | None:
+def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None) -> int | None:
     """A known file with this fingerprint that isn't where it was any more (moved or renamed): its id."""
     claimed = {args[-1] for op, args in pending if op == "move"}
     with db.read() as c:
@@ -307,7 +363,7 @@ def _moved_from(db, fp: str, size: int, pending: list) -> int | None:
     for r in rows:
         if r["id"] in claimed or r["missing"] in (2, PAIRED):  # in the Trash, or a Live Photo's video: still there, not moved
             continue
-        if r["missing"] or not os.path.exists(os.path.join(r["path"], r["rel"])):
+        if r["missing"] or not exists_exact(r["path"], r["rel"], names):
             return r["id"]
     return None
 

@@ -167,7 +167,7 @@ def _terms(words: list[str]) -> tuple[list[str], list[str]]:
     want, out = [], []
     for w in words:
         neg = w.startswith("-") and len(w) > 1
-        w = (w[1:] if neg else w).replace('"', "").strip()
+        w = (w[1:] if neg else w).replace('"', "").replace("\x00", "").strip()  # (a NUL ends FTS5's string early)
         if w:
             (out if neg else want).append(f'"{w}"' + ("" if " " in w else "*"))
     return want, out

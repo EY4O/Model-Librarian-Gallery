@@ -66,9 +66,10 @@ export async function renderSettings(root, ctx) {
       await api("/settings", { method: "POST", body: { [key]: v } });
       s.settings[key] = v;
       if (!REDRAW.has(key)) return saved(input);
-      const to = document.activeElement?.id, top = root.scrollTop;  // (where the focus went on to: still there once drawn again)
+      const scroller = root.closest(".stats") || root;  // (the page scrolls, not its container)
+      const to = document.activeElement?.id, top = scroller.scrollTop;  // (where the focus went on to: still there once drawn again)
       await renderSettings(root, ctx);
-      root.scrollTop = top;
+      scroller.scrollTop = top;
       if (to) document.getElementById(to)?.focus({ preventScroll: true });
       const again = document.getElementById(input.id);
       if (again) saved(again);

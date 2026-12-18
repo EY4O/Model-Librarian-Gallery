@@ -128,7 +128,7 @@ def _file_matches(c, rule, file_id: int, memo: dict | None = None) -> bool:
     kind, value = rule["kind"], rule["value"]
     if kind == "lora":
         v = norm(value)
-        return bool(v) and any(v in norm(r[0]) for r in c.execute("SELECT name FROM uses WHERE file_id=? AND kind='lora'", (file_id,)))
+        return bool(v) and any(v in norm(r[0]) for r in c.execute("SELECT name FROM uses WHERE file_id=? AND +kind='lora'", (file_id,)))
     if kind == "word":
         own = _own_name(c, rule, memo)
         q = _fts_phrase(c, rule, own)

@@ -1,6 +1,6 @@
 """How fast the Gallery's queries are on a big library: a made-up index of N files (no image files on disk).
 
-    python tools/perf.py [--files 250000] [--data DIR]
+    python tools/perf.py [--files 250000] [--data DIR] [--unmeasured]
 
 Builds the index straight into SQLite (files, generations, models, prompt parts, tags, marks, characters,
 fingerprints), then times what each screen asks for. The plan's target: under 200 ms for search and filters.
@@ -30,7 +30,7 @@ CKPTS = [f"model_{i:02d}" for i in range(40)]
 LORAS = [f"lora_{i:03d}" for i in range(300)]
 
 
-def build(lib: Library, n: int, seed: int = 1) -> None:
+def build(lib: Library, n: int, seed: int = 1, measure: bool = True) -> None:
     rnd = random.Random(seed)
     now = time.time()
     with lib.db.write() as c:
@@ -71,7 +71,8 @@ def build(lib: Library, n: int, seed: int = 1) -> None:
             cid = c.execute("INSERT INTO characters (name, created) VALUES (?, ?)", (f"Character {k}", now)).lastrowid
             c.execute("INSERT INTO character_rules (character_id, kind, value, strength) VALUES (?, 'lora', ?, 'strong')", (cid, LORAS[k]))
             c.execute("INSERT INTO character_rules (character_id, kind, value, strength) VALUES (?, 'tag', ?, 'weak')", (cid, STYLES[k % len(STYLES)]))
-        c.execute("ANALYZE")
+        if measure:
+            c.execute("ANALYZE")
     print()
 
 
@@ -99,6 +100,8 @@ def main():
     ap.add_argument("--files", type=int, default=250_000)
     ap.add_argument("--data")
     ap.add_argument("--keep", action="store_true", help="keep the made-up index afterwards")
+    ap.add_argument("--unmeasured", action="store_true",
+                    help="leave the index as a new library has it, measured (ANALYZE) while empty, as before the Gallery measures it again")
     a = ap.parse_args()
     data = a.data or tempfile.mkdtemp(prefix="mlg-perf-")
     try:
@@ -106,7 +109,7 @@ def main():
         lib = LIB = Library(data)
         t = time.time()
         print(f"Building a made-up library of {a.files:,} files in {data}")
-        build(lib, a.files)
+        build(lib, a.files, measure=not a.unmeasured)
         with lib.db.write() as c:
             t2 = time.time()
             for (cid,) in c.execute("SELECT id FROM characters").fetchall():

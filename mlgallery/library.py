@@ -66,7 +66,8 @@ def dupes_key(ids) -> str:
 
 TRASHED_MOTION = "SELECT motion FROM files WHERE missing=2 AND motion IS NOT NULL"  # Live Photo videos in the Trash with their photo
 ITEM = ("f.id, f.name, f.rel, f.ext, f.kind, f.width, f.height, f.size, f.mtime, f.taken, f.shot, f.motion, f.duration, f.thumb, f.folder_id, f.meta,"
-        " COALESCE(m.rating, 0) AS rating, COALESCE(m.favorite, 0) AS favorite")
+        " COALESCE(m.rating, 0) AS rating, COALESCE(m.favorite, 0) AS favorite,"
+        " substr(f.fp, 1, 8) AS v")  # (v: which picture it is now, for the thumbnail's address: a rotated or cropped one gets a new one)
 RECENT = 500  # how many files Recently viewed keeps
 DAY = "date(f.shot, 'unixepoch', 'localtime')"  # the day it was taken, else modified
 
@@ -280,6 +281,11 @@ class Library:
             self.scanning = None
             self.thumbs.nudge()
             self.meta.nudge()
+            if not self._queue:  # (every folder looked through: the index measured again if it has grown a lot)
+                try:
+                    self.db.analyze_if_grown()
+                except Exception:
+                    pass
 
     # ---------------------------------------------------------------- what's there
     def _from(self, folder: int | None, kind: str | None, q: str = "", sort: str = "newest") -> tuple[str, list]:
@@ -329,7 +335,7 @@ class Library:
             # what made each one, for the tile: its model (and that model's family colour) and main LoRA
             models = dict(c.execute(f"SELECT file_id, model FROM generations WHERE file_id IN ({marks})", ids).fetchall()) if ids else {}
             loras: dict[int, list] = {}
-            for r in (c.execute(f"SELECT file_id, name, strength FROM uses WHERE kind='lora' AND file_id IN ({marks}) ORDER BY rowid", ids) if ids else []):
+            for r in (c.execute(f"SELECT file_id, name, strength FROM uses WHERE +kind='lora' AND file_id IN ({marks}) ORDER BY rowid", ids) if ids else []):
                 loras.setdefault(r[0], []).append((r[1], r[2]))
             # its main colour (colors.py), what the tile shows while the thumbnail is on its way
             tones = dict(c.execute(f"SELECT file_id, hex FROM colors WHERE rank=0 AND file_id IN ({marks})", ids).fetchall()) if ids else {}
@@ -826,15 +832,15 @@ class Library:
             counted = f"{files} AND fc.state IN ('auto','confirmed')"
             out["loras"] = [dict(r) for r in c.execute(
                 f"SELECT u.name, COUNT(DISTINCT u.file_id) n, AVG(u.strength) avg, MIN(u.strength) lo, MAX(u.strength) hi {counted.replace('FROM file_characters fc', 'FROM file_characters fc JOIN uses u ON u.file_id=fc.file_id', 1)}"
-                f" AND u.kind='lora' GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT 8", (cid,))]
+                f" AND +u.kind='lora' GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT 8", (cid,))]
             # the strengths of the character's own LoRA (the ones its rules name), for the histogram
             own = [chars.norm(r["value"]) for r in out["rules"] if r["kind"] == "lora"]
             out["strengths"] = [r[1] for r in c.execute(
                 f"SELECT u.name, u.strength {counted.replace('FROM file_characters fc', 'FROM file_characters fc JOIN uses u ON u.file_id=fc.file_id', 1)}"
-                f" AND u.kind='lora' AND u.strength IS NOT NULL", (cid,)) if any(v in chars.norm(r[0]) for v in own)]
+                f" AND +u.kind='lora' AND u.strength IS NOT NULL", (cid,)) if any(v in chars.norm(r[0]) for v in own)]
             out["models"] = [dict(r) for r in c.execute(
                 f"SELECT u.name, COUNT(DISTINCT u.file_id) n {counted.replace('FROM file_characters fc', 'FROM file_characters fc JOIN uses u ON u.file_id=fc.file_id', 1)}"
-                f" AND u.kind IN ('checkpoint','unet') GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT 6", (cid,))]
+                f" AND +u.kind IN ('checkpoint','unet') GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT 6", (cid,))]
             resolve = self.db.cached(("family-resolver",), lambda: families.Resolver(self.models))
             for m in out["models"]:
                 m["family"] = resolve.family(m["name"])

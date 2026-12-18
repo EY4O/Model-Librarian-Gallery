@@ -187,7 +187,7 @@ function allText(r) {
 export async function renderRecipe(root, id, ctx) {
   root.setAttribute("aria-busy", "true");
   let r, sum;
-  try { ({ recipe: r, summary: sum } = await api(`/recipes/${id}`)); } catch (e) { toast(e.message, true); ctx.show("recipes"); return; } finally { root.removeAttribute("aria-busy"); }
+  try { ({ recipe: r, summary: sum } = await api(`/recipes/${id}`)); } catch (e) { toast(e.message, true); if (root.isConnected) ctx.show("recipes"); return; } finally { root.removeAttribute("aria-busy"); }
   const again = () => renderRecipe(root, id, ctx);
   const patch = async (body, what) => {
     try { await api(`/recipes/${id}`, { method: "POST", body }); if (what) toast(what); again(); } catch (e) { toast(e.message, true); }

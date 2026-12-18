@@ -378,6 +378,28 @@ class Database:
                     c.execute("ROLLBACK")
                 raise
 
+    def analyze_if_grown(self, *, at_least: int = 500, by: float = 0.25) -> bool:
+        """Measure the index again (ANALYZE) once it has grown or shrunk by a quarter since it was last measured.
+        SQLite picks each query's plan from these figures; a library measured while empty (a new one: its migrations
+        measure it then) gets plans that scan a whole table per file: minutes for Statistics, +0.1-0.5 s on every
+        grid page at 250k. A full ANALYZE takes about half a second at 250k files. -> whether it ran."""
+        grown = False
+        with self.read() as c:
+            for table in ("files", "uses"):  # (the files after a scan; what made them as their metadata is read)
+                n = c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                try:  # (the rows counted, as a full index has them: a partial index counts only its own)
+                    r = c.execute("SELECT MAX(CAST(stat AS INTEGER)) FROM sqlite_stat1 WHERE tbl=?", (table,)).fetchone()
+                except sqlite3.OperationalError:  # (never measured)
+                    r = None
+                had = int(r[0] or 0) if r else 0
+                if n >= at_least and (not had or abs(n - had) > had * by):
+                    grown = True
+        if not grown:
+            return False
+        with self.write() as c:
+            c.execute("ANALYZE")
+        return True
+
     @contextmanager
     def write(self):
         """A write transaction on a fresh connection, one at a time."""

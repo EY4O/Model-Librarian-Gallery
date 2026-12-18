@@ -16,6 +16,7 @@ import time
 
 BG = (27, 28, 33)  # transparent parts are shown on the grid's own colour
 MAX_RATIO = 4      # a very long image is cropped to 4:1 around its middle, not shrunk to a sliver
+ABSENT_WAIT = 300  # seconds before a file that wasn't there is tried again (a rescan marks it missing meanwhile)
 VIEW_PX = 3840     # the long side of what the viewer shows for a picture the window can't show itself
 NOT_IN_BROWSER = (".heic", ".heif", ".tif", ".tiff")  # pictures Edge WebView2 can't show: the viewer gets display()
 
@@ -175,6 +176,7 @@ class Thumbnails:
     def __init__(self, db, thumb_dir: str, settings):
         self.db, self.dir, self.settings = db, thumb_dir, settings
         self._claimed: set[int] = set()
+        self._absent: dict[int, float] = {}  # files that weren't there when tried -> when to try again
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -270,6 +272,7 @@ class Thumbnails:
                              (file_id,)).fetchone()
 
     def _record(self, results: list[tuple[int, int]]) -> None:
+        results = [r for r in results if r[0] != 0]  # (0: the file wasn't there; nothing to write, and a write makes every cached count stale)
         if not results:
             return
         with self.db.write() as c:
@@ -305,11 +308,14 @@ class Thumbnails:
 
     def _next(self, limit: int = 16) -> list:
         with self._lock:
+            now = time.time()
+            for i in [i for i, until in self._absent.items() if until <= now]:
+                del self._absent[i]
             with self.db.read() as c:
                 rows = c.execute("SELECT f.id, f.rel, f.kind, f.fp, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
                                  " WHERE f.thumb=0 AND f.missing=0 AND d.online=1 AND f.fp IS NOT NULL ORDER BY f.mtime DESC LIMIT ?",
-                                 (limit + len(self._claimed),)).fetchall()
-            mine = [r for r in rows if r["id"] not in self._claimed][:limit]
+                                 (limit + len(self._claimed) + len(self._absent),)).fetchall()
+            mine = [r for r in rows if r["id"] not in self._claimed and r["id"] not in self._absent][:limit]
             self._claimed.update(r["id"] for r in mine)
             return mine
 
@@ -324,7 +330,11 @@ class Thumbnails:
             for r in rows:
                 if self._stop.is_set():
                     break
-                results.append((self.make(r), r["id"]))
+                state = self.make(r)
+                if state == 0:  # not there (deleted while the Gallery was closed, say): left till a scan says it's gone, not tried again at once
+                    with self._lock:
+                        self._absent[r["id"]] = time.time() + ABSENT_WAIT
+                results.append((state, r["id"]))
                 if len(results) >= 8:
                     self._record(results)
                     results = []

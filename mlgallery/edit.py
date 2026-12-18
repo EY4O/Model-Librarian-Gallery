@@ -124,11 +124,19 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
     if copy:
         parent = "/".join(r["rel"].split("/")[:-1])
         stem, ext = os.path.splitext(r["name"])
-        with db.read() as c:
-            name = fileops._free_name(os.path.dirname(src), f"{stem} (edited){ext}", set(), fileops._held(c, r["folder_id"], parent))
-        dest = os.path.join(os.path.dirname(src), name)
-        _save(im, info, fmt, dest + ".mlg-edit")
-        os.replace(dest + ".mlg-edit", dest)
+        tried: set = set()  # (_free_name adds each name it gives)
+        for _ in range(20):  # (a name taken while it was saved, by a new generation say: the next free one, never over it)
+            with db.read() as c:
+                name = fileops._free_name(os.path.dirname(src), f"{stem} (edited){ext}", tried, fileops._held(c, r["folder_id"], parent))
+            dest = os.path.join(os.path.dirname(src), name)
+            _save(im, info, fmt, dest + ".mlg-edit")
+            try:
+                os.rename(dest + ".mlg-edit", dest)
+                break
+            except FileExistsError:
+                os.remove(dest + ".mlg-edit")
+        else:
+            raise OpError("No free name for the edited copy.")
         os.utime(dest, (st.st_atime, st.st_mtime))  # beside the original in the grid
         rel = f"{parent}/{name}" if parent else name
         scan.index_files(db, folder, [rel])

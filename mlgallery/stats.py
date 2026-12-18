@@ -58,13 +58,13 @@ def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = 
         model_files = {r[0]: r[1] for r in c.execute("SELECT name, MIN(file) FROM uses WHERE kind IN ('checkpoint', 'unet') GROUP BY name")}
         uses = f"FROM uses u JOIN files f ON f.id=u.file_id JOIN folders d ON d.id=f.folder_id WHERE {scope}"
         out["checkpoints"] = [dict(r) for r in c.execute(
-            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, MAX(f.shot) last {uses} AND u.kind IN ('checkpoint', 'unet')"
+            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, MAX(f.shot) last {uses} AND +u.kind IN ('checkpoint', 'unet')"
             f" GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT ?", (*a, TOP))]
         out["loras"] = [dict(r) for r in c.execute(
-            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, AVG(u.strength) strength, MAX(f.shot) last {uses} AND u.kind='lora'"
+            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, AVG(u.strength) strength, MAX(f.shot) last {uses} AND +u.kind='lora'"
             f" GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT ?", (*a, TOP))]
-        out["models_used"] = c.execute(f"SELECT COUNT(DISTINCT lower(u.name)) {uses} AND u.kind IN ('checkpoint', 'unet')", a).fetchone()[0]
-        out["loras_used"] = c.execute(f"SELECT COUNT(DISTINCT lower(u.name)) {uses} AND u.kind='lora'", a).fetchone()[0]
+        out["models_used"] = c.execute(f"SELECT COUNT(DISTINCT lower(u.name)) {uses} AND +u.kind IN ('checkpoint', 'unet')", a).fetchone()[0]
+        out["loras_used"] = c.execute(f"SELECT COUNT(DISTINCT lower(u.name)) {uses} AND +u.kind='lora'", a).fetchone()[0]
         out["characters"] = [dict(r) for r in c.execute(
             "SELECT ch.id, ch.name, COUNT(*) n FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id JOIN files f ON f.id=fc.file_id"
             f" JOIN folders d ON d.id=f.folder_id WHERE fc.state IN ('auto','confirmed') AND {scope}"

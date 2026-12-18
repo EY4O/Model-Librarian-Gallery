@@ -83,7 +83,7 @@ export async function renderCharacter(root, id, ctx, again = null) {
     recent = await api(`/files?limit=24&q=${encodeURIComponent(`character:"${c.name.replaceAll('"', "")}"`)}`);
   } catch (e) {
     toast(e.message, true);
-    ctx.show("characters");
+    if (root.isConnected) ctx.show("characters");  // (not if you've gone on to another page meanwhile)
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const filter = () => ctx.open([{ key: "character", value: c.name }]);

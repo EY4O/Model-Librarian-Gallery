@@ -33,6 +33,8 @@ def check_name(name, what: str = "folder") -> str:
         raise OpError(f'A {what} name can\'t have any of \\ / : * ? " < > | in it.')
     if what == "folder" and n.startswith((".", "$")):
         raise OpError("A folder name can't start with a dot or a $: the Gallery leaves those folders out.")
+    if what == "folder" and scan.skip_dir(n, True):
+        raise OpError(f"The Gallery leaves folders like {n} out (system and Eagle library folders): pick another name.")
     if n.split(".")[0].casefold() in RESERVED:
         raise OpError(f"Windows keeps the name {n} for itself.")
     if len(n) > 200:
@@ -183,7 +185,10 @@ def _shift(db, fid: int, rel: str, to_fid: int, to: str) -> None:
     n = len(rel) + 1  # (substr from here: "/" and what's after it)
     with db.write() as c:
         recredit = ", credited=0"  # (its artist is looked for again: a folder's name may say who made it)
-        c.execute(f"UPDATE files SET folder_id=?, rel=? || substr(rel, ?){recredit} WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'",
+        # a file in the Trash stays in its own library folder's .mlg-trash: into another library folder it doesn't follow
+        # (put back, it goes where it was), or its record would point at a Trash it isn't in
+        trashed = "" if fid == to_fid else " AND missing<>2"
+        c.execute(f"UPDATE files SET folder_id=?, rel=? || substr(rel, ?){recredit} WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'{trashed}",
                   (to_fid, to, n, fid, _like(rel)))
         moved = [r[0] for r in c.execute("SELECT rel FROM dirs WHERE folder_id=? AND (rel=? COLLATE NOCASE OR rel LIKE ? ESCAPE '\\')", (fid, rel, _like(rel)))]
         c.executemany("DELETE FROM dirs WHERE folder_id=? AND rel=?", [(fid, r) for r in moved])
@@ -200,6 +205,9 @@ def delete(db, fid: int, rel: str) -> dict:
         rel = _existing(d, rel)
         ids = [r[0] for r in c.execute(f"SELECT id FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\' AND missing IN (0, {scan.PAIRED})",
                                        (d["id"], _like(rel)))]
+    if len(ids) > fileops.MAX_ITEMS:  # (the Trash takes so many at once: half a folder gone would be worse than none)
+        raise OpError(f"{_leaf(rel)} holds {len(ids):,} files, more than the {fileops.MAX_ITEMS:,} the Trash takes at once:"
+                      " delete the folders inside it first.")
     t = fileops.trash(db, ids) if ids else {"op": None, "trashed": 0, "failed": []}
     items = []
     if t["op"]:  # (one History step for it all: the Trash's own goes into this one)

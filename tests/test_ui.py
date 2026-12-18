@@ -75,6 +75,7 @@ def test_grid_viewer_and_controls(server):
             await e.wait("!document.getElementById('viewer').hidden && document.querySelector('#v-media img, #v-media video')")
             assert await e.js("document.getElementById('v-panel').getBoundingClientRect().width") == 380
             assert "1 of" in (await e.js("document.getElementById('v-pos').textContent"))
+            await e.wait("document.querySelector('.v-panel dl')")  # (the details come a moment after the picture)
             assert "object" not in await e.js("document.querySelector('.v-panel dl').textContent")
             path = await e.js("document.querySelector('.v-panel .path').textContent")
             assert os.path.isfile(path)
@@ -294,19 +295,25 @@ def test_search_marks_tags_and_details(server):
             first = next(i for i in api("/files?q=has:workflow")["items"])
             await e.js(f"const q = document.getElementById('q'); q.value = {json.dumps(first['name'].split('.')[0].replace('_', ' '))}; q.dispatchEvent(new KeyboardEvent('keydown', {{key: 'Enter', bubbles: true}})); true")
             await e.wait("document.getElementById('count').textContent === '1 match'")
-            await e.wait("document.querySelector('.tile')")
+            await e.wait(f"document.querySelector('.tile')?.getAttribute('aria-label') === {json.dumps(first['name'])}")  # (the search's tile, not one left from before)
             await e.click(".tile")
+            await e.wait(f"document.getElementById('v-name').textContent === {json.dumps(first['name'])}")
             await e.wait("document.querySelector('.v-panel .models')")
             panel = await e.js("document.getElementById('v-panel').textContent")
             info = api(f"/file/{first['id']}/info")
             assert info["generation"]["positive"] in panel and "Copy workflow" in panel and "Seed" in panel
             assert "NaN" not in panel and "object" not in panel
             # rating and favourite from the keyboard, shown on the tile too
-            await e.key("4")
-            await e.wait("document.querySelectorAll('#v-stars .star.on').length === 4")
+            # (a rating the file doesn't have yet: the same number again would clear one its workflow gave it)
+            stars = 3 if info["rating"] == 4 else 4
+            await e.key(str(stars))
+            await e.wait(f"document.querySelectorAll('#v-stars .star.on').length === {stars}")
+            if info["favorite"]:  # (F turns it on: off first, if its workflow had it on)
+                await e.key("f")
+                await e.wait("document.getElementById('v-fav').getAttribute('aria-pressed') === 'false'")
             await e.key("f")
             await e.wait("document.getElementById('v-fav').getAttribute('aria-pressed') === 'true'")
-            assert api(f"/file/{first['id']}/info")["rating"] == 4
+            assert api(f"/file/{first['id']}/info")["rating"] == stars
             # a tag, added in the panel
             await e.js("const t = document.querySelector('input.tag-input'); t.value = 'ui-test'; t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
             await e.wait("[...document.querySelectorAll('.tags .chip')].some(c => c.textContent.includes('ui-test'))")
