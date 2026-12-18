@@ -923,6 +923,37 @@ def test_grouping_the_grid(server):
     asyncio.run(go())
 
 
+def test_export(server, tmp_path):
+    """Two picked tiles, More, Export…: as JPEG at 512 px into a folder; the toast says so and the copies are there."""
+    url, api = server
+    dest = tmp_path / "exported"
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelectorAll('.tile').length > 4")
+            for i in (0, 1):
+                await e.js(f"document.querySelector('.tile[data-i=\"{i}\"] .t-pick').click(); true")
+            await e.wait("!document.getElementById('selbar').hidden && document.querySelector('.sel-n').textContent.startsWith('2')")
+            await e.click('#selbar button[aria-label="More"]')
+            await e.wait("[...document.querySelectorAll('.menu-item')].some(b => b.textContent.includes('Export'))")
+            await e.js("[...document.querySelectorAll('.menu-item')].find(b => b.textContent.includes('Export')).click(); true")
+            await e.wait("document.querySelector('dialog.dialog select[aria-label=\"Format\"]')")
+            await e.js(f"""const d = document.querySelector('dialog.dialog');
+                d.querySelector('input[aria-label="Folder"]').value = {json.dumps(str(dest))};
+                const f = d.querySelector('select[aria-label="Format"]'); f.value = 'jpeg'; f.dispatchEvent(new Event('change'));
+                d.querySelector('select[aria-label="Size"]').value = '512';
+                d.querySelector('button[type=submit]').click(); true""")
+            await e.wait("document.querySelector('.toast')?.textContent.startsWith('Exported 2 files')", timeout=60)
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+    made = sorted(os.listdir(dest))
+    assert len(made) == 2 and all(n.endswith(".jpg") for n in made)
+    from PIL import Image
+    for n in made:
+        with Image.open(dest / n) as im:
+            assert max(im.size) <= 512
+
+
 def test_culling_in_the_viewer(server):
     """Up picks and moves on, Down rejects and moves on, U clears; the tiles show it, and is:rejected finds them."""
     url, api = server

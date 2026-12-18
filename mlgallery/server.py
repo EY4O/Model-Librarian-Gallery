@@ -41,6 +41,7 @@ QUIT = web.AppKey("quit", object)
 RELAUNCH = web.AppKey("relaunch", object)
 DAILY = web.AppKey("daily", object)
 DEVICES = web.AppKey("devices", remote.Devices)
+EXPORT = web.AppKey("export", object)  # the export running (export.Job), one at a time
 REMOTE = web.AppKey("remote", dict)        # Phone and tablet: {runner: the server's, for its sites to join; sites: those listening; mode, ts, https...}
 WHO = web.RequestKey("tailnet", dict) if hasattr(web, "RequestKey") else "tailnet"  # a device over Tailscale: its account and name
 DRAG = web.AppKey("drag_files", object)   # the window's own file drag (out to Explorer, the desktop, ComfyUI); None in a browser
@@ -59,6 +60,8 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     app[LIB], app[TOKEN], app[PICK], app[QUIT], app[RELAUNCH] = lib, token, pick_folder, quit, relaunch
     app[UPDATER] = Updater(lib.home, lib.settings)
     app[DEVICES] = remote.Devices(lib.settings)
+    from . import export as _export
+    app[EXPORT] = _export.Job()
     app[REMOTE] = {"runner": None, "sites": [], "mode": None, "ts": None, "https": False, "https_error": None, "renew": None,
                    "watch": None, "hosts": set(), "lock": asyncio.Lock(), "boot": None, "why": None}  # (filled in as it runs)
     app.on_cleanup.append(_remote_cleanup)
@@ -165,6 +168,9 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/file/{id}/open-in-comfy", open_in_comfy)
     r.add_post("/api/file/{id}/recipe", save_recipe)
     r.add_post("/api/file/{id}/get-models", get_models)
+    r.add_post("/api/export", export_start)
+    r.add_get("/api/export", export_status)
+    r.add_post("/api/export/stop", export_stop)
     r.add_get("/api/recipes", recipes_list)
     r.add_post("/api/recipes/import", recipes_import)
     r.add_post("/api/recipes/from-files", recipes_from_files)
@@ -1604,6 +1610,34 @@ async def save_recipe(request):
     except comfy.ComfyError as ex:
         return _err(str(ex), 422)
     return web.json_response(r)
+
+
+async def export_start(request):
+    """{selection, dest, format: original|jpeg|png|webp, size: the longest side or null, keep: true|false, quality}: copies
+    in a folder, in the background (GET /api/export says how it's going)."""
+    from . import export, fileops
+    b = await _body(request)
+    lib = _lib(request)
+    try:
+        ids = await asyncio.to_thread(lib.resolve, b.get("selection"))
+        files = await asyncio.to_thread(lib.export_files, ids)
+        size = b.get("size")
+        st = request.app[EXPORT].start(files, str(b.get("dest") or "").strip().strip('"'), str(b.get("format") or "original"),
+                                       int(size) if size not in (None, "", 0, "0") else None, bool(b.get("keep", True)), int(b.get("quality") or 92))
+    except (export.ExportError, fileops.OpError) as ex:
+        return _err(str(ex), 422)
+    except (TypeError, ValueError):
+        return _err("The size and quality are numbers.", 422)
+    return web.json_response(st)
+
+
+async def export_status(request):
+    return web.json_response(request.app[EXPORT].status())
+
+
+async def export_stop(request):
+    request.app[EXPORT].stop()
+    return web.json_response(request.app[EXPORT].status())
 
 
 async def get_models(request):

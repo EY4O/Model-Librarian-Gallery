@@ -1237,6 +1237,7 @@ function selChanged() {
     null, { label: "Clear the rating", icon: "remove", hint: "0", onclick: () => bulk("rate", 0) }]) }, icon("star"), "Rate");
   const moreBtn = h("button.icon-btn", { type: "button", "aria-haspopup": "menu", "aria-label": "More", title: "More", onclick: (e) => menu(e.currentTarget, [
     { label: "Move…", icon: "move", onclick: () => org.moveDialog(sel, n, state.folders, { at: state.folder, after: clearSel }) },
+    { label: "Export…", icon: "save", onclick: () => org.exportDialog(sel, n) },
     { label: "Send to Eagle…", icon: "send", onclick: () => org.sendToEagle(sel, n) },
     lib.recipes != null ? { label: n > 1 ? "Save as recipes" : "Save as recipe", icon: "save", onclick: () => saveAsRecipes(sel, n, pageCtx) } : null,
     has("illustrations") ? { label: "Set the artist…", icon: "person", onclick: () => org.artistDialog(sel, n) } : null,
@@ -1317,6 +1318,7 @@ function tileMenu(e, item) {
     { label: "Tag…", icon: "tag", onclick: () => org.tagDialog(sel, n) },
     { label: "Add to an album…", icon: "album", onclick: () => org.albumDialog(sel, n) },
     { label: "Move…", icon: "move", onclick: () => org.moveDialog(sel, n, state.folders, { at: state.folder, after: clearSel }) },
+    { label: "Export…", icon: "save", onclick: () => org.exportDialog(sel, n) },
     null,
     { label: "Delete", icon: "trash", hint: "Del", danger: true, onclick: async () => { if (await org.trashFiles(sel)) clearSel(); } },
   ];

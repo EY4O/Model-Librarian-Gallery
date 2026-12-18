@@ -1,7 +1,7 @@
 // Model Librarian Gallery: organising - the dialogs for tags, albums and moves, the Duplicates and History
 // pages, and Undo. A selection is a list of file ids, or a whole view ({view: {...}}).
 
-import { api, ask, baseName, emptyArt, midName, fmtDate, fmtDur, fmtSize, h, holdFocus, icon, media, plural, showToast, stars, toast } from "./util.js";
+import { api, ask, baseName, emptyArt, midName, fmtDate, fmtDur, fmtSize, h, holdFocus, icon, media, plural, showToast, stars, store, toast } from "./util.js";
 import { preview } from "./characters.js";
 
 let refreshAll = () => {};
@@ -59,6 +59,68 @@ export function dialog(title, body, { submit, submitLabel = "OK", danger = false
 }
 
 const what = (n) => (n === 1 ? "this file" : `these ${n.toLocaleString()} files`);
+
+// ---------------------------------------------------------------- export
+// copies in a folder you pick: as they are, or smaller and/or in another format, with what made them kept or taken out
+// (export.py); in the background, a toast saying how far it's got
+export function exportDialog(selection, count) {
+  const last = store.get("export", {});
+  const dest = h("input", { type: "text", value: last.dest || "", placeholder: "E:\\Exports", "aria-label": "Folder", spellcheck: false });
+  const choose = h("button.btn", { type: "button", onclick: async () => {
+    try {
+      const p = (await api("/folders/pick", { method: "POST" })).path;
+      if (p) dest.value = p;
+    } catch (e) { if (e.status !== 501) toast(e.message, true); else dest.focus(); }
+  } }, "Choose…");
+  const sel = (label, value, opts) => h("select", { "aria-label": label }, opts.map(([v, t]) => h("option", { value: v, selected: String(v) === String(value) }, t)));
+  const format = sel("Format", last.format || "original", [["original", "As it is"], ["jpeg", "JPEG"], ["png", "PNG"], ["webp", "WebP"]]);
+  const size = sel("Size", last.size || "", [["", "Full size"], [4096, "4096 px, the longest side"], [2048, "2048 px"], [1600, "1600 px"], [1024, "1024 px"], [512, "512 px"]]);
+  const quality = sel("Quality", last.quality || 92, [[98, "Best (98)"], [92, "High (92)"], [85, "Good (85)"], [75, "Smaller (75)"]]);
+  const keep = sel("What made it", last.keep === false ? "0" : "1", [["1", "Keep it (prompt, workflow, EXIF)"], ["0", "Take it out"]]);
+  const qRow = h("label.field-row", {}, h("span", {}, "Quality"), quality);
+  const note = h("p.note", {});
+  const paint = () => {
+    qRow.hidden = !["jpeg", "webp"].includes(format.value);
+    note.textContent = format.value === "original" && !size.value && keep.value === "1" ? "Copied byte for byte. Videos are always copied as they are."
+      : format.value === "jpeg" && keep.value === "1" ? "A JPEG holds 64 KB of metadata: a workflow larger than that is left out (WebP and PNG keep it)."
+      : "Videos and animated pictures are copied as they are. Names already in the folder get a number: nothing there is replaced.";
+  };
+  [format, size, keep].forEach((x) => { x.onchange = paint; });
+  paint();
+  dialog(`Export ${what(count)}`, h("div", {},
+    h("label.field-row", {}, h("span", {}, "To"), h("div.row", {}, dest, choose)),
+    h("label.field-row", {}, h("span", {}, "Format"), format),
+    h("label.field-row", {}, h("span", {}, "Size"), size), qRow,
+    h("label.field-row", {}, h("span", {}, "What made it"), keep), note), {
+    submitLabel: "Export",
+    submit: async () => {
+      const body = { selection, dest: dest.value.trim(), format: format.value, size: size.value ? Number(size.value) : null,
+        quality: Number(quality.value), keep: keep.value === "1" };
+      const st = await api("/export", { method: "POST", body });
+      store.set("export", { dest: body.dest, format: body.format, size: body.size || "", quality: body.quality, keep: body.keep });
+      follow(st);
+    },
+  });
+}
+
+function follow(st) {
+  const text = h("span", {}, "");
+  const stop = h("button.btn.small", { type: "button", onclick: () => api("/export/stop", { method: "POST" }).catch(() => {}) }, "Stop");
+  const t = showToast(h("div.toast", { role: "status" }, text, stop), 3600_000);
+  const tick = async () => {
+    try { st = await api("/export"); } catch { /* the next one */ }
+    if (st.state === "running") {
+      text.textContent = `Exporting ${st.done.toLocaleString()} of ${plural(st.total, "file")}…`;
+      return setTimeout(tick, 400);
+    }
+    t?.remove?.();
+    const failed = st.failed?.length ? ` ${plural(st.failed.length, "file")} couldn't be: ${st.failed[0].name}, ${st.failed[0].error}.` : "";
+    const lost = st.lost ? ` In ${plural(st.lost, "file")} not all of what made it fit (a large workflow in a JPEG).` : "";
+    toast(`${st.state === "stopped" ? "Stopped: " : ""}Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${failed}${lost}`, !!st.failed?.length);
+  };
+  text.textContent = `Exporting ${plural(st.total, "file")}…`;
+  setTimeout(tick, 300);
+}
 
 // ---------------------------------------------------------------- tags and albums
 export function tagDialog(selection, count) {

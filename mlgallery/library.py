@@ -1246,6 +1246,16 @@ class Library:
                 c.execute("INSERT OR REPLACE INTO views (file_id, at) VALUES (?, ?)", (int(file_id), time.time()))
                 c.execute("DELETE FROM views WHERE file_id NOT IN (SELECT file_id FROM views ORDER BY at DESC LIMIT ?)", (RECENT,))
 
+    def export_files(self, ids: list[int]) -> list[dict]:
+        """The files to export (export.py), in the order given: where each is, its kind and name (not ones in the Trash)."""
+        out = []
+        with self.db.read() as c:
+            for part in chars._chunks([int(i) for i in ids]):
+                at = {r[0]: r for r in c.execute(f"SELECT f.id, f.rel, f.kind, f.name, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
+                                                 f" WHERE f.missing=0 AND f.id IN ({','.join('?' * len(part))})", part)}
+                out += [{"id": i, "path": os.path.join(at[i][4], *at[i][1].split("/")), "kind": at[i][2], "name": at[i][3]} for i in part if i in at]
+        return out
+
     def file_path(self, file_id: int) -> str | None:
         """Where the file is now (in the Trash: its place in .mlg-trash)."""
         with self.db.read() as c:
