@@ -329,6 +329,13 @@ a.btn { text-decoration: none; }
 .models { display: flex; flex-direction: column; gap: 8px; }
 .model { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .model .link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* in your models folder (a tick), or not (Missing: a click looks for it on CivitAI) */
+.model .have { flex: none; display: inline-flex; align-items: center; color: #7fd18b; }
+.model .have svg { width: 14px; height: 14px; }
+.model .have.no { border: 1px solid #6b3b36; background: #3a2421; color: #ffb4a8; border-radius: 5px; padding: 1px 6px; font: 600 10.5px/1.4 inherit; cursor: pointer; }
+.model .have.no:hover { background: #4a2c28; }
+.model.missing .link { opacity: .8; }
+.get-models { margin-top: 10px; }
 .kind { flex: none; width: 40px; text-align: center; padding: 2px 0; border-radius: 5px; font-size: 10px; font-weight: 700; letter-spacing: .4px; background: #373532; color: #aab1ff; }
 .kind.lora { background: #2a2335; color: #e3b8ff; }
 .kind.vae { background: #1f2a2a; color: #9fe8df; }

@@ -1785,11 +1785,18 @@ function renderDetails(info) {
         key ? filterLink(key, String(v), typeof v === "number" ? fmtNum(v) : v) : h("span.v", {}, typeof v === "number" ? fmtNum(v) : v))))));
     }
     if (info.uses.length) {
-      gen.push(section("Models", h("div.models", {}, info.uses.map((u) => h("div.model", {},
+      const missing = info.uses.filter((u) => u.have === false);
+      gen.push(section("Models", h("div.models", {}, info.uses.map((u) => h("div.model" + (u.have === false ? ".missing" : ""), {},
         h("span.kind." + u.kind, {}, KIND[u.kind] || u.kind.toUpperCase()),
         filterLink(u.kind === "lora" ? "lora" : u.kind === "vae" ? "vae" : "model", u.name),
+        u.have === true ? h("span.have", { title: "In your models folder", "aria-label": "In your models folder" }, icon("check"))
+          : u.have === false ? h("button.have.no", { type: "button", title: `Not in your models folder: look for "${u.name}" on CivitAI`,
+            onclick: () => api("/open-url", { method: "POST", body: { url: `https://civitai.com/search/models?query=${encodeURIComponent(u.name)}` } }).catch((e) => toast(e.message, true)) }, "Missing") : null,
         u.kind === "lora" && u.strength != null ? h("span.strength", { title: u.clip != null && u.clip !== u.strength ? `model ${fmtNum(u.strength)} · clip ${fmtNum(u.clip)}` : `strength ${fmtNum(u.strength)}` },
-          h("span.bar", {}, h("span", { style: { width: `${Math.max(4, Math.min(100, Math.abs(u.strength) * 100))}%` } })), fmtNum(u.strength)) : null)))));
+          h("span.bar", {}, h("span", { style: { width: `${Math.max(4, Math.min(100, Math.abs(u.strength) * 100))}%` } })), fmtNum(u.strength)) : null))),
+        missing.length && state.view !== "trash" ? h("div.row.get-models", {},
+          h("button.btn", { type: "button", title: "Saves it as a recipe and opens it in Model Librarian's Recipes tab in ComfyUI, which offers to download what's missing",
+            onclick: (e) => getModels(info, e.currentTarget) }, icon("save"), missing.length === 1 ? "Get it with Model Librarian" : `Get the ${missing.length} missing with Model Librarian`)) : null));
     }
     if (g.has_workflow && state.view === "trash") {
       gen.push(section("Workflow", h("p.note", {}, "Put it back from the Trash to open its workflow in ComfyUI or save it as a recipe.")));
@@ -1859,6 +1866,14 @@ async function saveRecipe(info, btn) {
   try {
     const r = await api(`/file/${info.id}/recipe`, { method: "POST", body: {} });
     toast(`Saved as the recipe "${r.title}": it's in Model Librarian's Recipes tab.`);
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+}
+
+async function getModels(info, btn) {
+  btn.disabled = true;
+  try {
+    const r = await api(`/file/${info.id}/get-models`, { method: "POST", body: {} });
+    toast(`Opened in Model Librarian's Recipes tab in ComfyUI (saved as the recipe "${r.recipe.title}"): download what's missing there.`);
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 }
 

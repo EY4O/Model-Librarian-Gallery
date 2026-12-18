@@ -164,6 +164,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/duplicates/unkeep", duplicates_unkeep)
     r.add_post("/api/file/{id}/open-in-comfy", open_in_comfy)
     r.add_post("/api/file/{id}/recipe", save_recipe)
+    r.add_post("/api/file/{id}/get-models", get_models)
     r.add_get("/api/recipes", recipes_list)
     r.add_post("/api/recipes/import", recipes_import)
     r.add_post("/api/recipes/from-files", recipes_from_files)
@@ -1603,6 +1604,31 @@ async def save_recipe(request):
     except comfy.ComfyError as ex:
         return _err(str(ex), 422)
     return web.json_response(r)
+
+
+async def get_models(request):
+    """The models a file was made with that aren't in your models folder: it's saved as a recipe in Model Librarian's
+    recipes, then opened in its Recipes tab in ComfyUI, which offers to download what's missing."""
+    from . import comfy, recipes
+    fid = _fid(request)
+    lib = _lib(request)
+    info = await asyncio.to_thread(lib.info, fid) if fid is not None else None
+    path = await asyncio.to_thread(lib.file_path, fid) if info else None
+    if not path or not os.path.isfile(path):
+        return _err("not found", 404)
+    d = lib.models.data_dir()
+    try:
+        from .thumbs import find_ffmpeg
+        saved = await asyncio.to_thread(comfy.save_recipe, d, path, info["kind"], info["name"], None, find_ffmpeg(lib.settings.get("ffmpeg")))
+        r = await asyncio.to_thread(recipes.get, d, saved["id"])
+        tp = recipes.thumb_path(d, saved["id"])
+        thumb = await asyncio.to_thread(_read_bytes, tp) if tp else None
+        out = await comfy.open_recipe(lib.settings.get("comfy_url"), r, thumb)
+    except comfy.ComfyError as ex:
+        return _err(str(ex), 502 if "ComfyUI" in str(ex) else 422)
+    except recipes.RecipeError as ex:
+        return _err(str(ex), 422)
+    return web.json_response({**out, "recipe": saved})
 
 
 # ---------------------------------------------------------------- Recipes: Model Librarian's (recipes.py), while they're on

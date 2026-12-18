@@ -908,6 +908,38 @@ def test_grouping_the_grid(server):
     asyncio.run(go())
 
 
+def test_models_in_your_library_or_missing(server):
+    """The tick and Missing come from Model Librarian's listing (none in the tests): its answer is stood in for here
+    (the first model had, the others not), the server's side is test_have's."""
+    url, api = server
+    items = api("/files?limit=6")["items"]
+    i = next(n for n, it in enumerate(items) if it.get("loras"))
+    stand_in = """const real = window.fetch; window.fetch = async (u, o) => {
+        const r = await real(u, o);
+        if (!(typeof u === "string" && /^\\/api\\/file\\/[0-9]+\\/info$/.test(u))) return r;
+        const info = await r.json();
+        info.uses.forEach((x, n) => { x.have = n === 0; });
+        return new Response(JSON.stringify(info), { status: 200, headers: { "Content-Type": "application/json" } });
+    };"""
+
+    async def go():
+        async with Edge(url, init=stand_in) as e:
+            await e.wait(f"document.querySelector('.tile[data-i=\"{i}\"]')")
+            await e.click(f'.tile[data-i="{i}"]')
+            await e.wait("document.querySelector('.v-panel .models')")
+            html = await e.js("document.querySelector('.v-panel .models').outerHTML")
+            assert await e.js("document.querySelectorAll('.v-panel .model .have svg').length") == 1, html[:600]
+            missing = await e.js("document.querySelectorAll('.v-panel .model.missing .have.no').length")
+            assert missing >= 1
+            label = await e.js("document.querySelector('.v-panel .get-models button').textContent")
+            assert label == ("Get it with Model Librarian" if missing == 1 else f"Get the {missing} missing with Model Librarian")
+            # Get it: here there's no Model Librarian, and it says so
+            await e.js("document.querySelector('.v-panel .get-models button').click(); true")
+            await e.wait("document.querySelector('.toast.err')?.textContent.includes('Model Librarian')")
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+
+
 def test_rotate_in_the_viewer_and_undo(server):
     url, api = server
     png = next(i for i in api("/files?q=has:workflow&limit=200")["items"] if i["name"].endswith(".png") and i["width"] != i["height"])

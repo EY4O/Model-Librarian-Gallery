@@ -502,6 +502,8 @@ class Library:
                 "SELECT ch.id, ch.name, fc.state, fc.source FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id"
                 " WHERE fc.file_id=? AND fc.state <> 'rejected' ORDER BY ch.name COLLATE NOCASE", (fid,))]
             out["credit"] = credits.of_file(c, fid)
+        for u in uses:  # in your models folder or not (None: can't tell)
+            u["have"] = self.models.have(u["kind"], u["name"], u["file"])
         out.update(generation=gen, uses=uses, tags=tags, marks_source=src["source"] if src else None)
         return out
 

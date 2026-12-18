@@ -83,9 +83,28 @@ class ModelLibrary:
         self.settings = settings
         self._lock = threading.Lock()
         self._cache: tuple[float, str | None, dict] | None = None
+        self._have: tuple[dict, dict] | None = None  # (a listing, the names in it by kind)
 
     def data_dir(self) -> str | None:
         return find(self.settings.get("ml_data"))
+
+    def have(self, kind: str, name: str | None, file: str | None = None) -> bool | None:
+        """Whether a checkpoint (or diffusion model) or LoRA a file was made with is in your models folder, by its file
+        name (without folders or extension, capitals aside). None when that can't be told: no Model Librarian here,
+        or a kind it doesn't list (a VAE)."""
+        group = "checkpoint" if kind in ("checkpoint", "unet") else "lora" if kind == "lora" else None
+        if not group:
+            return None
+        have = self.models()
+        if not have.get("data_dir"):
+            return None
+        idx = self._have[1] if self._have and self._have[0] is have else None
+        if idx is None:  # (made once for each listing)
+            idx = {"checkpoint": set(), "lora": set()}
+            for m in have["models"]:
+                idx["checkpoint" if m["kind"] in ("checkpoint", "unet") else "lora"].add(m["name"].casefold())
+            self._have = (have, idx)
+        return any(stem(x).casefold() in idx[group] for x in (file, name) if x)
 
     def models(self) -> dict:
         """{data_dir, root, models: [{kind, name, file, size, last_used}]} (cached for a while)."""
