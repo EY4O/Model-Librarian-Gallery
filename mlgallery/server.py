@@ -170,6 +170,8 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/file/{id}/get-models", get_models)
     r.add_post("/api/file/{id}/variations", queue_variations)
     r.add_post("/api/xmp/bring-in", xmp_bring_in)
+    r.add_get("/api/file/{id}/strip", video_strip)
+    r.add_post("/api/file/{id}/frame", save_frame)
     r.add_post("/api/export", export_start)
     r.add_get("/api/export", export_status)
     r.add_post("/api/export/stop", export_stop)
@@ -1632,6 +1634,30 @@ async def queue_variations(request):
     except comfy.ComfyError as ex:
         return _err(str(ex), 502 if "ComfyUI" in str(ex) and "seed" not in str(ex) else 422)
     return web.json_response({"queued": len(ids), "ids": ids})
+
+
+async def video_strip(request):
+    """A video's frames side by side, for scrubbing on its tile (frames.py); 404 without ffmpeg or a length."""
+    from . import frames
+    fid = _fid(request)
+    if fid is None:
+        return _err("bad id")
+    path = await asyncio.to_thread(frames.strip, _lib(request), fid)
+    if not path:
+        return web.Response(status=404)
+    return web.FileResponse(path, headers={"Cache-Control": "max-age=86400", "Content-Type": "image/webp", "X-Frames": str(frames.STRIP)})
+
+
+async def save_frame(request):
+    """{at: seconds}: that frame of the video, as a PNG beside it."""
+    from . import fileops, frames
+    fid, b = _fid(request), await _body(request)
+    if fid is None:
+        return _err("bad id")
+    try:
+        return web.json_response(await asyncio.to_thread(frames.save_frame, _lib(request), fid, b.get("at")))
+    except fileops.OpError as ex:
+        return _err(str(ex), 422)
 
 
 async def xmp_bring_in(request):

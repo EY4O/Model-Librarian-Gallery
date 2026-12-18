@@ -1081,6 +1081,56 @@ def test_models_in_your_library_or_missing(server):
     asyncio.run(go())
 
 
+def test_video_scrubbing(server, tmp_path):
+    """A video's tile: moving across it shows the frame under the pointer from its strip; the viewer offers Save this
+    frame. ffmpeg and ffprobe are stand-ins (none on the test PC): the clip isn't a real video."""
+    url, api = server
+    fake = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_ffmpeg.py")
+    b = tmp_path / "bin"
+    b.mkdir()
+    for name in ("ffmpeg.cmd", "ffprobe.cmd"):
+        (b / name).write_text(f'@"{sys.executable}" "{fake}" %*\n', encoding="utf-8")
+    was = api("/settings")["settings"].get("ffmpeg") or ""
+    d = tmp_path / "vid"
+    d.mkdir()
+    (d / "scrubme.mp4").write_bytes(b"\0\0\0\x18ftypmp42" + os.urandom(4000))
+    api("/settings", {"ffmpeg": str(b / "ffmpeg.cmd")})
+    fid = api("/folders", {"path": str(d)})["folder"]["id"]
+    try:
+        for _ in range(300):
+            items = api(f"/files?folder={fid}")["items"]
+            if items and items[0].get("duration"):
+                break
+            time.sleep(0.1)
+        assert items[0]["duration"] == 3.0
+
+        async def go():
+            async with page(url) as e:
+                await e.js("const q = document.getElementById('q'); q.value = 'scrubme'; q.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
+                tile = "[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label') === 'scrubme.mp4')"
+                await e.wait(tile)
+                r = await e.js(f"(() => {{ const r = {tile}.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }})()")
+                y = r[1] + r[3] / 2
+                for f in (0.05, 0.3, 0.95):
+                    await e.call("Input.dispatchMouseEvent", type="mouseMoved", x=r[0] + r[2] * f, y=y)
+                await e.wait(f"{tile}.querySelector('.t-strip.on')")
+                pos = await e.js(f"{tile}.querySelector('.t-strip').style.backgroundPosition")
+                assert pos.startswith("100%"), pos  # (the last of 12 frames, near the right edge)
+                assert abs(float((await e.js(f"{tile}.querySelector('.t-scrub').style.width")).rstrip("%")) - 95) < 1  # (how far in)
+                await e.call("Input.dispatchMouseEvent", type="mouseMoved", x=r[0] + r[2] * 0.55, y=y)
+                await e.wait(f"{tile}.querySelector('.t-strip').style.backgroundPosition.startsWith('54.5')")  # (frame 6 of 0-11)
+                await e.call("Input.dispatchMouseEvent", type="mouseMoved", x=2, y=2)  # (away: gone)
+                await e.wait(f"!{tile}.querySelector('.t-strip')")
+                await e.js(f"{tile}.click(); true")
+                await e.wait("!document.getElementById('viewer').hidden")
+                assert not await e.js("document.getElementById('v-frame').hidden")  # (a video: Save this frame offered)
+                await e.key("Escape")
+        asyncio.run(go())
+    finally:
+        api("/settings", {"ffmpeg": was})
+        urllib.request.urlopen(urllib.request.Request(f"{api.base}/api/folders/{fid}", headers={"X-MLG-Token": api.token}, method="DELETE"))
+
+
 def test_xmp_sidecars(server, sample_dir, tmp_path):
     """Settings, Write sidecars: a rated file gets its name.ext.xmp within seconds; off again, nothing more is written."""
     url, api = server

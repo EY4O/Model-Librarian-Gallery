@@ -140,7 +140,7 @@ def find_ffmpeg(configured: str = "") -> str | None:
 
 def video_probe(ffmpeg: str, path: str) -> dict:
     """Width, height and duration from ffprobe (next to ffmpeg), or {} without it."""
-    probe = os.path.join(os.path.dirname(ffmpeg), "ffprobe" + (".exe" if os.name == "nt" else ""))
+    probe = os.path.join(os.path.dirname(ffmpeg), "ffprobe" + (os.path.splitext(ffmpeg)[1] or (".exe" if os.name == "nt" else "")))  # (its own kind: ffmpeg.exe, ffprobe.exe)
     if not os.path.isfile(probe):
         probe = shutil.which("ffprobe")
     if not probe:

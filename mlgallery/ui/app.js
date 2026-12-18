@@ -1125,7 +1125,8 @@ function tileFor(item, had = null) {
   }
   if (item.kind === "video") el.append(h("span.badge", {}, icon("play"), fmtDur(item.duration)));
   else if (item.motion) el.append(h("span.badge.live", { title: "A Live Photo" }, "LIVE"));
-  if (item.kind === "video" ? playable(item) : item.motion) hoverPlay(el, item);
+  if (item.kind === "video" && item.duration) scrub(el, item);
+  else if (item.kind === "video" ? playable(item) : item.motion) hoverPlay(el, item);
   if (item.model) peek(el, item);
   const sh = state.show;
   const ext = (item.name.split(".").pop() || "").toUpperCase();
@@ -1731,6 +1732,7 @@ function renderMarks(item) {
   $("v-reject").setAttribute("aria-pressed", String(item.flag === -1));
 }
 $("v-pick").onclick = () => flag(shown, 1);
+$("v-frame").onclick = () => saveFrame(shown);
 $("v-reject").onclick = () => flag(shown, -1);
 
 // ---------------------------------------------------------------- the viewer
@@ -1761,6 +1763,7 @@ function openViewer(i) {
   el.addEventListener("error", () => $("v-media").replaceChildren(h("div.v-broken", {}, h("p", {}, `This ${item.kind === "video" ? "video" : "picture"} can't be shown.`),
     h("p.note", {}, item.size ? "It may be damaged, or only partly saved." : "The file is empty (0 bytes)."))));
   $("v-media").replaceChildren(el);
+  $("v-frame").hidden = !(item.kind === "video" && playable(item) && state.view !== "trash");
   $("v-media").onmouseenter = $("v-media").onmouseleave = null;
   if (item.kind === "video" && !playable(item)) {
     $("v-media").append(h("p.v-unplayable", {}, `${(item.ext || "").replace(".", "").toUpperCase()} videos can't play here: Show in Explorer, then open it in its own app.`));
@@ -2104,6 +2107,68 @@ function peek(el, item) {
     }, 600);
   });
   el.addEventListener("mouseleave", () => { clearTimeout(timer); el.querySelector(".name .n3")?.remove(); });
+}
+
+// a video: paused, a frame back or on (, and .), and the frame it's on saved as a PNG beside it (frames.py)
+const FRAME = 1 / 30;
+function frameStep(d) {
+  const v = $("v-media").querySelector("video");
+  if (!v) return;
+  v.pause();
+  v.currentTime = Math.max(0, Math.min((v.duration || Infinity) - 0.001, v.currentTime + d * FRAME));
+}
+
+async function saveFrame(item) {
+  const v = $("v-media").querySelector("video");
+  if (!v || !item) return;
+  v.pause();
+  const at = v.currentTime;
+  $("v-frame").disabled = true;
+  try {
+    const r = await api(`/file/${item.id}/frame`, { method: "POST", body: { at } });
+    org.done(r, `Saved the frame at ${at.toFixed(2)} s as ${r.name}.`);
+  } catch (e) { toast(e.message, true); } finally { $("v-frame").disabled = false; }
+}
+
+// a video's tile: moving across it shows the frame under the pointer (a strip of STRIP frames, made once by ffmpeg:
+// frames.py), with a line for how far in; held still a moment, it plays from there
+const STRIP = 12;  // (frames.STRIP)
+function scrub(el, item) {
+  let strip = null, failed = false, playTimer = null, at = 0;
+  const play = () => {
+    if (!playable(item) || el.querySelector("video.t-hover")) return;
+    const v = h("video.t-hover", { src: media("file", item.id), autoplay: true, loop: true, playsinline: true });
+    v.muted = true;
+    v.addEventListener("loadedmetadata", () => { if (at && v.duration) v.currentTime = at * v.duration; }, { once: true });
+    v.addEventListener("playing", () => { v.classList.add("on"); strip?.classList.remove("on"); }, { once: true });
+    v.addEventListener("error", () => v.remove(), { once: true });
+    const below = strip || el.querySelector("img");
+    if (below) below.after(v); else el.prepend(v);
+  };
+  el.addEventListener("mouseenter", () => { clearTimeout(playTimer); playTimer = setTimeout(play, 250); });
+  el.addEventListener("mousemove", (e) => {
+    const r = el.getBoundingClientRect();
+    const f = Math.max(0, Math.min(0.999, (e.clientX - r.left) / r.width));
+    if (failed || Math.abs(f - at) < 0.002) return;
+    at = f;
+    el.querySelector("video.t-hover")?.remove();  // (scrubbing, not playing)
+    clearTimeout(playTimer);
+    playTimer = setTimeout(play, 600);
+    if (!strip) {
+      strip = h("div.t-strip", {}, h("span.t-scrub"));
+      const img = new Image();
+      img.onload = () => { if (strip) { strip.style.backgroundImage = `url("${img.src}")`; strip.classList.add("on"); } };
+      img.onerror = () => { failed = true; strip?.remove(); strip = null; };  // (no ffmpeg, or no length yet: it just plays)
+      img.src = `/api/file/${item.id}/strip?t=${encodeURIComponent(TOKEN)}`;
+      const img0 = el.querySelector("img");
+      if (img0) img0.after(strip); else el.prepend(strip);
+    }
+    const k = Math.min(STRIP - 1, Math.floor(f * STRIP));
+    strip.style.backgroundPosition = `${(k / (STRIP - 1)) * 100}% 0`;
+    strip.firstChild.style.width = `${f * 100}%`;
+    strip.classList.toggle("on", !!strip.style.backgroundImage);
+  });
+  el.addEventListener("mouseleave", () => { clearTimeout(playTimer); at = 0; strip?.remove(); strip = null; el.querySelector("video.t-hover")?.remove(); });
 }
 
 function hoverPlay(el, item) {
@@ -2830,7 +2895,7 @@ function showHelp() {
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
     ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
-    ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
+    ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], [", .", "a video: a frame back, on"], ["Shift+S", "a video: save this frame"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
     ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← →", "the next picture"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["0", "fit them all"], ["Esc", "back"]]],
     ["Swipe", [["A or ←", "delete (to the Trash)"], ["D or →", "keep"], ["W or ↑", "favourite and keep"], ["1 – 5", "rate and keep"], ["Z", "take the last one back"]]],
     ["To review", [["Y / N", "yes, it's them / no"], ["← →", "next card"]]]];
@@ -2927,6 +2992,8 @@ document.addEventListener("keydown", (e) => {
   else if (e.key.toLowerCase() === "i") setDetails($("viewer").classList.contains("no-details"));
   else if (/^[0-5]$/.test(e.key)) rate(shown, Number(e.key));  // (the picture on show, whatever the list did meanwhile)
   else if (e.key.toLowerCase() === "f") favourite(shown);
+  else if (e.key === "S" && e.shiftKey && !$("v-frame").hidden) saveFrame(shown);
+  else if ((e.key === "," || e.key === ".") && $("v-media").querySelector("video")) { e.preventDefault(); frameStep(e.key === "." ? 1 : -1); }
   else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && state.view !== "trash") findSimilar(shown);
   else if (e.key === "ArrowUp" && !e.ctrlKey && !e.altKey && state.view !== "trash") { e.preventDefault(); flag(shown, 1); }
   else if ((e.key === "ArrowDown" || e.key.toLowerCase() === "x") && !e.ctrlKey && !e.metaKey && !e.altKey && state.view !== "trash") { e.preventDefault(); flag(shown, -1); }

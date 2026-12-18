@@ -168,6 +168,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .tile.stacked:not(.capped) { box-shadow: 3px 3px 0 -1px var(--bg), 3px 3px 0 0 rgba(255, 255, 255, .22), 6px 6px 0 -1px var(--bg), 6px 6px 0 0 rgba(255, 255, 255, .12); }
 .tile video.t-hover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity var(--t-fast) ease; pointer-events: none; }
 .tile video.t-hover.on { opacity: 1; }
+.tile .t-strip { position: absolute; inset: 0; background-repeat: no-repeat; background-size: 1200% 100%; opacity: 0; pointer-events: none; }  /* (12 frames: frames.STRIP) */
+.tile .t-strip.on { opacity: 1; }
+.tile .t-strip .t-scrub { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); }
 .tile .name {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 9px 7px; font-size: 11.5px; color: #fff;
   background: linear-gradient(transparent, rgba(8, 9, 12, .82)); opacity: 0; transition: opacity var(--t-fast) ease;
