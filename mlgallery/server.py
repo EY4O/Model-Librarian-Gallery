@@ -98,6 +98,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/scan", scan_all)
     r.add_get("/api/files", files)
     r.add_get("/api/days", days)
+    r.add_get("/api/groups", groups)
     r.add_post("/api/file/{id}/reveal", reveal)
     r.add_post("/api/folders/{fid}/reveal", reveal_folder)
     r.add_post("/api/file/{id}/edit", file_edit)
@@ -775,7 +776,7 @@ async def scan_all(request):
 def _view(q) -> dict:
     """The view's filters from the query: the same for the files and their day headings."""
     return {"sort": q.get("sort", "newest"), "folder": int(q["folder"]) if q.get("folder", "").isdigit() else None,
-            "kind": q.get("kind") or None, "q": q.get("q", "")[:2000]}
+            "kind": q.get("kind") or None, "q": q.get("q", "")[:2000], "group": q.get("group") or None}
 
 
 async def files(request):
@@ -813,6 +814,13 @@ album_look = _look("album", "aid")
 
 async def days(request):
     return web.json_response({"days": await asyncio.to_thread(_lib(request).days, **_view(request.query))})
+
+
+async def groups(request):
+    """?group=model|lora|character|folder and the view's filters: the grid's headings when it's grouped so."""
+    q = request.query
+    v = _view(q)
+    return web.json_response({"groups": await asyncio.to_thread(_lib(request).groups, v.pop("group") or "", seed=int(q.get("seed", 0) or 0), **v)})
 
 
 def _fid(request) -> int | None:
@@ -1222,7 +1230,8 @@ async def open_url(request):
 async def sort_queue(request):
     q = request.query
     try:
-        return web.json_response(await asyncio.to_thread(_lib(request).sort_queue, seed=int(q.get("seed", 0)), limit=int(q.get("limit", 40)), **_view(q)))
+        return web.json_response(await asyncio.to_thread(_lib(request).sort_queue, seed=int(q.get("seed", 0)), limit=int(q.get("limit", 40)),
+                                                             **{k: v for k, v in _view(q).items() if k != "group"}))  # (Swipe goes in the view's own order)
     except ValueError:
         return _err("bad seed or limit")
 

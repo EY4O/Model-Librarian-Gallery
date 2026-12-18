@@ -127,6 +127,9 @@ def main():
             r = timed(f"search  {q}", lambda q=q: lib.files(0, 300, q=q))
             print(f"            {r['total']:,} found")
         timed("search days for  lora:lora_007", lambda: lib.days("newest", q="lora:lora_007"))
+        for g in ("model", "lora", "character", "folder"):
+            timed(f"grouped by {g} (its headings; pages are then slices)", lambda g=g: lib.groups(g))
+        timed("a page grouped by LoRA, deep in the library", lambda: lib.files(min(200_000, a.files - 300), 300, group="lora"))
         timed("Statistics, 30 days", lambda: stats.overview(lib, 30), runs=2)
         timed("Statistics, all time", lambda: stats.overview(lib, None), runs=2)
         timed("Characters list", lib.characters, runs=2)

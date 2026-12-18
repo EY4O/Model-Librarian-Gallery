@@ -881,6 +881,33 @@ def test_compare_and_survey(server):
     asyncio.run(go())
 
 
+def test_grouping_the_grid(server):
+    url, api = server
+    groups = api("/groups?group=model&sort=newest")["groups"]
+    assert len(groups) >= 2
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelectorAll('.tile').length > 4")
+            await e.click("#view-btn")
+            await e.wait("document.querySelector('.view-panel select[aria-label=\"Group by\"]')")
+            await e.js("const s = document.querySelector('.view-panel select[aria-label=\"Group by\"]'); s.value = 'model'; s.dispatchEvent(new Event('change')); true")
+            first = groups[0]["label"]
+            await e.wait(f"document.querySelector('#sizer .day .day-link')?.textContent === {json.dumps(first)}")
+            assert await e.js("document.querySelector('#sizer .day .n').textContent") == f"{groups[0]['n']:,}"
+            # a checkpoint's heading: only its files
+            await e.js("document.querySelector('#sizer .day button.day-link').click(); true")
+            await e.wait(f"document.getElementById('count').textContent.startsWith('{groups[0]['n']}')")
+            assert await e.js("[...document.querySelectorAll('#chips .chip')].some(c => c.textContent.includes('model'))")
+            # and back to days
+            await e.click("#view-btn")
+            await e.wait("document.querySelector('.view-panel select[aria-label=\"Group by\"]')")
+            await e.js("const s = document.querySelector('.view-panel select[aria-label=\"Group by\"]'); s.value = 'day'; s.dispatchEvent(new Event('change')); true")
+            await e.wait("/^(Today|Yesterday|\\w)/.test(document.querySelector('#sizer .day .day-link')?.textContent || '')")
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+
+
 def test_rotate_in_the_viewer_and_undo(server):
     url, api = server
     png = next(i for i in api("/files?q=has:workflow&limit=200")["items"] if i["name"].endswith(".png") and i["width"] != i["height"])

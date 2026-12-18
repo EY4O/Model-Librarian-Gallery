@@ -35,6 +35,7 @@ const state = {
   folders: [], view: "all", folder: null, seed: 1 + Math.floor(Math.random() * 1e9),
   sort: store.get("sort", "newest"), kind: store.get("kind", ""), tile: store.get("tile", 176),
   layout: store.get("layout", "waterfall"), quality: store.get("quality", "speed"), show: { ...SHOW, ...store.get("show", {}) }, shapes: null,
+  group: store.get("group", "day"),        // the grid's headings: each day, or each checkpoint, LoRA, character or folder
   chips: [], text: "",                     // the search: filter chips, and the words typed
   total: 0, groups: [], pages: new Map(), loading: new Map(), gen: 0, focus: -1, maxId: 0, selUpto: 0, stale: false,
 };
@@ -976,9 +977,16 @@ function place(i, L = layout()) {
   return { g, gi: lo, j, r, c, top: g.top + g.head + r * L.row, left: c * (L.size + L.gap), h: L.tileH };
 }
 
+// what the grid is grouped by besides the day (None: by day, or no headings for a sort that isn't by date)
+const GROUP_NAMES = { day: "Day", model: "Checkpoint", lora: "LoRA", character: "Character", folder: "Folder" };
+const NO_GROUP = { model: "No checkpoint", lora: "No LoRA", character: "No one", folder: "" };
+const GROUP_CHIP = { model: "model", lora: "lora", character: "character" };  // a heading's click: only that group
+const grouping = () => (state.group !== "day" && GROUP_NAMES[state.group] && !["trash", "recent"].includes(state.view) ? state.group : null);
+
 function query(path, offset) {
   const q = new URLSearchParams(offset == null ? {} : { offset, limit: PAGE });
   q.set("sort", sortFor());
+  if (grouping()) q.set("group", grouping());
   if (state.view === "random") q.set("seed", state.seed);
   if (state.folder) q.set("folder", state.folder);
   if (state.kind) q.set("kind", state.kind);
@@ -1029,6 +1037,23 @@ async function loadShapes() {
 
 async function loadDays() {
   const gen = state.gen;
+  const by = grouping();
+  if (by) {  // (grouped by what made each file, or its folder: the headings come from the groups)
+    try {
+      const { groups } = await api(query("/groups"));
+      if (gen !== state.gen) return;
+      let start = 0;
+      state.groups = groups.map((g) => {
+        const out = { label: g.label ?? (NO_GROUP[by] || "—"), key: g.key, chip: g.key != null && GROUP_CHIP[by] ? [GROUP_CHIP[by], g.key] : null, n: g.n, start };
+        start += g.n;
+        return out;
+      });
+      for (const el of heads.values()) el.remove();
+      heads.clear();
+      draw();
+    } catch { state.groups = []; }
+    return;
+  }
   if (!["newest", "oldest"].includes(sortFor())) { state.groups = []; return; }
   try {
     const { days } = await api(query("/days"));
@@ -1334,9 +1359,7 @@ function draw() {
     if (g.label) {
       wantHeads.add(gi);
       if (!heads.has(gi)) {
-        const el = h("div.day", { role: "heading", "aria-level": 2 },
-          h("button.day-link", { type: "button", title: `Only ${g.label.toLowerCase() === "today" || g.label.toLowerCase() === "yesterday" ? g.label.toLowerCase() : g.label}`,
-            onclick: () => addChip("on", g.day, { replace: true }) }, g.label), h("span.n", {}, g.n.toLocaleString()));
+        const el = h("div.day", { role: "heading", "aria-level": 2 }, headLink(g), h("span.n", {}, g.n.toLocaleString()));
         sizer.append(el);
         heads.set(gi, el);
       }
@@ -1369,16 +1392,24 @@ function draw() {
 }
 
 // the day you're scrolled into stays at the top (its own heading has gone up out of sight); the next one pushes it away
+// a heading's name: a day (click: only that day), a checkpoint, LoRA or character (click: only those), else plain
+function headLink(g, pinned = false) {
+  if (!g.day && !g.chip) return h("span.day-link.plain", {}, g.label);
+  const only = g.day ? (g.label.toLowerCase() === "today" || g.label.toLowerCase() === "yesterday" ? g.label.toLowerCase() : g.label) : g.label;
+  return h("button.day-link", { type: "button", tabIndex: pinned ? -1 : 0, title: `Only ${only}`,
+    onclick: () => (g.day ? addChip("on", g.day, { replace: true }) : addChip(g.chip[0], g.chip[1], { replace: true })) }, g.label);
+}
+
 function pinDay(L, top) {
   const pin = $("day-pin"), gs = L.groups;
   let lo = 0, hi = gs.length - 1, at = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (gs[m].top <= top) { at = m; lo = m + 1; } else hi = m - 1; }
   const g = gs[at];
   if (!g?.label || top <= g.top + 2 || isPage()) { pin.replaceChildren(); delete pin.dataset.day; return; }
-  if (pin.dataset.day !== g.day) {
-    pin.dataset.day = g.day;
-    pin.replaceChildren(h("div.day", {}, h("button.day-link", { type: "button", tabIndex: -1, onclick: () => addChip("on", g.day, { replace: true }) }, g.label),
-      h("span.n", {}, g.n.toLocaleString())));
+  const key = g.day ?? `${at}:${g.label}`;
+  if (pin.dataset.day !== key) {
+    pin.dataset.day = key;
+    pin.replaceChildren(h("div.day", {}, headLink(g, true), h("span.n", {}, g.n.toLocaleString())));
   }
   const next = gs[at + 1];
   pin.firstChild.style.transform = next?.label ? `translateY(${Math.min(0, next.top - top - HEAD)}px)` : "";
@@ -2584,6 +2615,11 @@ function viewPanel(anchor) {
   const paintDir = () => { dir.classList.toggle("up", SORT_BY[sortBy.value][1] === state.sort); dir.title = SORT_NAMES[state.sort]; };
   function setSort(k, which) { state.sort = SORT_BY[k][which]; store.set("sort", state.sort); paintDir(); renderToolbar(); reload(true); }
   paintDir();
+  const groupNames = { ...GROUP_NAMES, character: who(false) };
+  const offered = Object.keys(GROUP_NAMES).filter((k) => !["model", "lora"].includes(k) || has("ai"));
+  const groupBy = h("select", { "aria-label": "Group by", title: "Headings over the grid: each day (when sorted by date), or each checkpoint, LoRA, character or folder",
+    onchange: () => { state.group = groupBy.value; store.set("group", state.group); reload(true); } },
+  offered.map((k) => h("option", { value: k, selected: k === state.group }, groupNames[k])));
   const info = h("select", { "aria-label": "Info line", onchange: () => { state.show.infoKind = info.value; store.set("show", state.show); restyle(); } },
     Object.entries(INFO_NAMES).map(([k, v]) => h("option", { value: k, selected: k === state.show.infoKind }, v)));
   const body = h("div.vp", {},
@@ -2593,6 +2629,7 @@ function viewPanel(anchor) {
     row("Thumbnails", seg([["speed", "Speed"], ["quality", "Quality"]], state.quality, (v) => { state.quality = v; store.set("quality", v); restyle(); })),
     h("div.menu-sep"),
     fixedSort ? null : row("Sort by", sortBy, dir),
+    ["trash", "recent"].includes(state.view) ? null : row("Group by", groupBy),
     row("Show", seg(Object.entries({ "": "All", image: "Images", video: "Videos" }), state.kind, (v) => {
       state.kind = v; store.set("kind", v); renderToolbar(); reload(true);
     })),

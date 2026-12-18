@@ -31,6 +31,18 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def stray(profile: str) -> None:
+    """Close every Edge process still using this profile: one that isn't in the tree taskkill closed (Edge can
+    start some of its processes outside it), which would otherwise be left running, a few for every test."""
+    if os.name != "nt":
+        return
+    name = os.path.basename(profile.rstrip("\\/")).replace("'", "")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    f"Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' AND CommandLine LIKE '%{name}%'\""
+                    " | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"],
+                   capture_output=True, timeout=30)
+
+
 class Edge:
     def __init__(self, url: str, width: int = 1440, height: int = 900, init: str = ""):
         self.url, self.width, self.height, self.init = url, width, height, init
@@ -81,6 +93,7 @@ class Edge:
                 self.proc.wait(10)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+            stray(self.profile)
             for _ in range(20):  # (the last of them let go of their files a moment later)
                 shutil.rmtree(self.profile, ignore_errors=True)
                 if not os.path.exists(self.profile):

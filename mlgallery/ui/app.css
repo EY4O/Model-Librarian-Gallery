@@ -747,6 +747,7 @@ kbd {
 .tile.picked:focus-visible::after { box-shadow: 0 0 0 2px var(--accent); }
 .day-link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
 .day-link:hover { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.day-link.plain, .day-link.plain:hover { cursor: default; color: inherit; text-decoration: none; }  /* (a folder's heading, or the ones with none) */
 
 /* the View button and menus */
 #view-btn.set { border-color: var(--accent-soft); color: var(--accent-text); }

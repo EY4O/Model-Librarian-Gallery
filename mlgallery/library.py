@@ -37,6 +37,16 @@ SORTS = {
     "viewed": "v.at DESC, f.id DESC",  # Recently viewed
     "trashed": "f.trashed DESC, f.id DESC",  # the Trash, last deleted first
 }
+# the grid grouped by what made each file (or where it is) instead of by day: each file under one heading, its
+# checkpoint, its first LoRA, its first character (by name), or its folder; within a group, in the sort chosen
+GROUPS = {
+    "model": "(SELECT g.model FROM generations g WHERE g.file_id=f.id)",
+    "lora": "(SELECT u.name FROM uses u WHERE u.file_id=f.id AND +u.kind='lora' ORDER BY u.rowid LIMIT 1)",
+    "character": "(SELECT ch.name FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id"
+                 " WHERE fc.file_id=f.id AND fc.state IN ('auto','confirmed') ORDER BY ch.name COLLATE NOCASE LIMIT 1)",
+    # (the library folder's path, a | and the folder inside it with a / after it: | is never in a Windows path)
+    "folder": "(SELECT d2.path FROM folders d2 WHERE d2.id=f.folder_id) || '|' || substr(f.rel, 1, length(f.rel) - length(f.name))",
+}
 BACKUPS = 7  # daily copies of the index kept
 KINDS = ("ai", "photos", "illustrations")  # AI generations, photos, illustrations (downloaded or your own): one or more
 WHO = ("character", "person")  # an entry in Characters / People: someone made up, or someone in your photos
@@ -106,6 +116,18 @@ def similar(items: list[tuple[int, str, str]], within: int = 3, bucket_cap: int 
 def stem_of(name: str) -> str:
     from .mllink import stem
     return stem(name)
+
+
+def _group_label(group: str, key) -> str | None:
+    """A group's heading: its checkpoint, LoRA or character (None: the files with none), or its folder as the
+    library folder's name and the folders inside it."""
+    if key is None:
+        return None
+    if group == "folder":
+        root, _, sub = str(key).partition("|")
+        name = os.path.basename(root.rstrip("\\/")) or root
+        return " / ".join([name, *[p for p in sub.split("/") if p]])
+    return str(key)
 
 
 class Library:
@@ -319,17 +341,51 @@ class Library:
                 return c.execute(f"SELECT COUNT(*) FROM {frm}", args).fetchone()[0]
         return self.db.cached(("count", frm, tuple(args)), run)
 
+    def _grouped(self, group: str, sort: str, frm: str, args: list, order_args: list) -> tuple[list[int], list[dict]]:
+        """The view grouped (GROUPS): every file's id in the grid's order, and the groups, [{key, label, n}], in that
+        order. Worked out once for the whole view (one sort, about half a second at 250k) and kept until the index changes;
+        pages are slices of it."""
+        gk = GROUPS[group]
+
+        def run():
+            with self.db.read() as c:
+                rows = c.execute(f"SELECT f.id, {gk} AS gk FROM {frm} ORDER BY gk IS NULL, gk COLLATE NOCASE, {SORTS[sort]}",
+                                 [*args, *order_args]).fetchall()
+            ids, groups, last = [], [], object()
+            for fid, k in rows:
+                fold = k.casefold() if isinstance(k, str) else k
+                if not groups or fold != last:
+                    groups.append({"key": k, "label": _group_label(group, k), "n": 0})
+                    last = fold
+                groups[-1]["n"] += 1
+                ids.append(fid)
+            return ids, groups
+        return self.db.cached(("grouped", group, sort, frm, tuple(args), tuple(order_args)), run)
+
+    def groups(self, group: str, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0) -> list[dict]:
+        """The headings of the grid grouped by `group` (GROUPS), with how many files each holds, in the grid's order."""
+        if group not in GROUPS:
+            return []
+        sort = sort if sort in SORTS and sort not in ("viewed", "trashed") else "newest"
+        frm, args = self._from(folder, kind, q, sort)
+        return self._grouped(group, sort, frm, args, [int(seed) % 4294967291] if sort == "random" else [])[1]
+
     def files(self, offset: int = 0, limit: int = 200, sort: str = "newest", folder: int | None = None, kind: str | None = None,
-              seed: int = 0, q: str = "") -> dict:
+              seed: int = 0, q: str = "", group: str | None = None) -> dict:
         sort = sort if sort in SORTS else "newest"
+        group = group if group in GROUPS and sort not in ("viewed", "trashed") else None
         frm, args = self._from(folder, kind, q, sort)
         order_args = [int(seed) % 4294967291] if sort == "random" else []
         limit = max(1, min(1000, int(limit)))
-        total = self.count(frm, args)
+        if group:  # (a slice of the grouped order, worked out once)
+            every = self._grouped(group, sort, frm, args, order_args)[0]
+            total, page = len(every), every[max(0, int(offset)):max(0, int(offset)) + limit]
+        else:
+            total, page = self.count(frm, args), None
         with self.db.read() as c:
             # the page's ids straight from the index, then their details (the marks for those few only)
-            ids = [r[0] for r in c.execute(f"SELECT f.id FROM {frm} ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
-                                           [*args, *order_args, limit, max(0, int(offset))])]
+            ids = page if page is not None else [r[0] for r in c.execute(f"SELECT f.id FROM {frm} ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
+                                                                         [*args, *order_args, limit, max(0, int(offset))])]
             marks = ",".join("?" * len(ids))
             rows = c.execute(f"SELECT {ITEM} FROM files f LEFT JOIN marks m ON m.file_id=f.id WHERE f.id IN ({marks})", ids).fetchall() if ids else []
             # what made each one, for the tile: its model (and that model's family colour) and main LoRA
@@ -355,12 +411,23 @@ class Library:
             newest = c.execute("SELECT MAX(id) FROM files").fetchone()[0] or 0  # what "Select all" covers: files up to this one
         return {"total": total, "offset": offset, "items": [at[i] for i in ids if i in at], "max_id": newest}
 
-    def shapes(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0) -> list[int]:
+    def shapes(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0,
+               group: str | None = None) -> list[int]:
         """Each file's height for a width of 100 (33 to 300; 100 when not known), in the grid's order: what the
         Waterfall layout needs to place every tile without fetching every page."""
         sort = sort if sort in SORTS else "newest"
+        group = group if group in GROUPS and sort not in ("viewed", "trashed") else None
         frm, args = self._from(folder, kind, q, sort)
         order_args = [int(seed) % 4294967291] if sort == "random" else []
+        shape = lambda w, h: min(300, max(33, round(h * 100 / w))) if w and h else 100  # noqa: E731
+        if group:
+            every = self._grouped(group, sort, frm, args, order_args)[0]
+
+            def grouped():
+                with self.db.read() as c:
+                    at = {r[0]: shape(r[1], r[2]) for r in c.execute(f"SELECT f.id, f.width, f.height FROM {frm}", args)}
+                return [at.get(i, 100) for i in every]
+            return self.db.cached(("shapes", group, sort, frm, tuple(args), tuple(order_args)), grouped)
 
         def run():
             with self.db.read() as c:
@@ -389,10 +456,10 @@ class Library:
             if not c.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id=?", (*args, int(item_id))).rowcount:
                 raise KeyError(item_id)
 
-    def days(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "") -> list[dict]:
+    def days(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", group: str | None = None) -> list[dict]:
         """How many files each day holds, in the grid's order, so it can put a heading over each day
-        without fetching every page. Only for the date sorts."""
-        if sort not in ("newest", "oldest"):
+        without fetching every page. Only for the date sorts, and not while the grid is grouped otherwise (groups())."""
+        if sort not in ("newest", "oldest") or group in GROUPS:
             return []
         frm, args = self._from(folder, kind, q, sort)
 
