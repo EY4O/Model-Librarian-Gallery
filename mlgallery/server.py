@@ -42,6 +42,7 @@ RELAUNCH = web.AppKey("relaunch", object)
 DAILY = web.AppKey("daily", object)
 DEVICES = web.AppKey("devices", remote.Devices)
 EXPORT = web.AppKey("export", object)  # the export running (export.Job), one at a time
+IMPORT = web.AppKey("import", object)  # the import from a card running (cardimport.Job), one at a time
 REMOTE = web.AppKey("remote", dict)        # Phone and tablet: {runner: the server's, for its sites to join; sites: those listening; mode, ts, https...}
 WHO = web.RequestKey("tailnet", dict) if hasattr(web, "RequestKey") else "tailnet"  # a device over Tailscale: its account and name
 DRAG = web.AppKey("drag_files", object)   # the window's own file drag (out to Explorer, the desktop, ComfyUI); None in a browser
@@ -62,6 +63,8 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     app[DEVICES] = remote.Devices(lib.settings)
     from . import export as _export
     app[EXPORT] = _export.Job()
+    from . import cardimport as _cardimport
+    app[IMPORT] = _cardimport.Job()
     app[REMOTE] = {"runner": None, "sites": [], "mode": None, "ts": None, "https": False, "https_error": None, "renew": None,
                    "watch": None, "hosts": set(), "lock": asyncio.Lock(), "boot": None, "why": None}  # (filled in as it runs)
     app.on_cleanup.append(_remote_cleanup)
@@ -172,6 +175,11 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/xmp/bring-in", xmp_bring_in)
     r.add_get("/api/file/{id}/strip", video_strip)
     r.add_post("/api/file/{id}/frame", save_frame)
+    r.add_get("/api/import/cards", import_cards)
+    r.add_post("/api/import/plan", import_plan)
+    r.add_post("/api/import", import_start)
+    r.add_get("/api/import", import_status)
+    r.add_post("/api/import/stop", import_stop)
     r.add_post("/api/export", export_start)
     r.add_get("/api/export", export_status)
     r.add_post("/api/export/stop", export_stop)
@@ -702,6 +710,8 @@ async def status(request):
     st["update"] = request.app[UPDATER].available()  # a newer Gallery on GitHub (only known once it's been asked)
     st["job"] = eagle_job()  # a long job of yours under way (an Eagle library brought in), for the status bar
     st["paused"] = _lib(request).watcher.paused  # (from the tray)
+    from . import cardimport
+    st["cards"] = [c["drive"] for c in await asyncio.to_thread(cardimport.cards)]  # (a camera card put in: offered for importing)
     st["native_drag"] = bool(request.app[DRAG])  # (the window can drag files out: in a browser, it can't)
     return web.json_response(st)
 
@@ -1664,6 +1674,45 @@ async def xmp_bring_in(request):
     """The ratings, tags and notes in the files' XMP sidecars, for files with none of their own (xmp.py)."""
     from . import xmp
     return web.json_response(await asyncio.to_thread(xmp.bring_in, _lib(request)))
+
+
+async def import_cards(request):
+    from . import cardimport
+    return web.json_response({"cards": await asyncio.to_thread(cardimport.cards, True)})
+
+
+async def import_plan(request):
+    """{src, layout}: how many there are to copy, how many the library has already, and where the first goes."""
+    from . import cardimport
+    b = await _body(request)
+    lib = _lib(request)
+    try:
+        p = await asyncio.to_thread(cardimport.plan, lib.db, lib.settings, str(b.get("src") or "").strip().strip('"'), str(b.get("layout") or "day"))
+    except cardimport.ImportError_ as ex:
+        return _err(str(ex), 422)
+    return web.json_response({k: v for k, v in p.items() if k != "items"})
+
+
+async def import_start(request):
+    """{src, folder, layout}: copies what the library hasn't got into that folder, in the background (GET follows it)."""
+    from . import cardimport
+    b = await _body(request)
+    try:
+        st = request.app[IMPORT].start(_lib(request), str(b.get("src") or "").strip().strip('"'), int(b.get("folder") or 0), str(b.get("layout") or "day"))
+    except cardimport.ImportError_ as ex:
+        return _err(str(ex), 422)
+    except (TypeError, ValueError):
+        return _err("Which folder?", 422)
+    return web.json_response(st)
+
+
+async def import_status(request):
+    return web.json_response(request.app[IMPORT].status())
+
+
+async def import_stop(request):
+    request.app[IMPORT].stop()
+    return web.json_response(request.app[IMPORT].status())
 
 
 async def export_start(request):

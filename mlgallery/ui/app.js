@@ -2654,6 +2654,17 @@ function statusLine(st) {
 }
 
 let pollCount = 0;
+// a camera card put in (its drive has a DCIM folder): offered for importing, once (not the ones in at the start)
+let knownCards = null;
+function cardsIn(cards) {
+  const added = knownCards ? cards.filter((d) => !knownCards.includes(d)) : [];
+  knownCards = cards;
+  if (!added.length) return;
+  const drive = added[0];
+  const t = showToast(h("div.toast", { role: "status" }, h("span", {}, `A camera card is in (${drive.replace(/\\$/, "")}).`),
+    h("button.btn.small", { type: "button", onclick: () => { t.remove(); org.importDialog(state.folders, { src: drive.replace(/[\\/]+$/, "") + "\\DCIM" }); } }, "Import…")), 15000);
+}
+
 async function poll() {
   clearTimeout(pollTimer);
   try {
@@ -2662,6 +2673,7 @@ async function poll() {
     if (JSON.stringify(st.kinds) !== JSON.stringify(lib.kinds)) applyKinds(st.kinds);
     if (st.kinds === null && !askedKind) { askedKind = true; askKind(); }
     applyRecipes(st.recipes);
+    cardsIn(st.cards || []);
     const busy = st.scanning || st.queued || st.thumbs_pending || st.meta_pending || st.job;
     $("status-dot").classList.toggle("busy", !!(busy || st.dates_pending || st.credits_pending));
     if (st.job && (st.job.state === "done" || st.job.state === "failed")) {  // ended while its dialog wasn't open (hidden, or the window reloaded)
@@ -2711,7 +2723,10 @@ async function poll() {
 const pollSoon = () => { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 300); };
 
 // ---------------------------------------------------------------- wiring
-$("add").onclick = addFolder;
+$("add").onclick = (e) => menu(e.currentTarget, [
+  { label: "Add a folder…", icon: "folder", onclick: addFolder },
+  { label: "Import from a camera card…", icon: "restore", onclick: () => org.importDialog(state.folders) },
+]);
 $("view-all").onclick = () => selectView("all");
 $("view-recent").onclick = () => selectView("recent");
 $("view-random").onclick = () => selectView("random");

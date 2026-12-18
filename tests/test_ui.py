@@ -1081,6 +1081,40 @@ def test_models_in_your_library_or_missing(server):
     asyncio.run(go())
 
 
+def test_import_from_a_card(server, tmp_path):
+    """A card put in (a made-up one where the tests' Gallery looks for cards): the toast offers it, Import… copies
+    its pictures by day taken into a library folder. No real card here: check it with one."""
+    from conftest import CARD
+    from test_cardimport import shot
+    url, api = server
+    into = tmp_path / "imported"
+    into.mkdir()
+    fid = api("/folders", {"path": str(into)})["folder"]["id"]
+    shutil.rmtree(os.path.dirname(CARD), ignore_errors=True)
+    try:
+        async def go():
+            async with page(url) as e:
+                await e.wait("document.querySelector('#folders .nav-item')")
+                await asyncio.sleep(1)  # (the cards in at the start aren't offered: none here)
+                shot(os.path.join(CARD, "DCIM", "100CANON", "IMG_0001.JPG"), "2026:11:30 09:15:00", (200, 10, 10))
+                shot(os.path.join(CARD, "DCIM", "100CANON", "IMG_0002.JPG"), "2026:12:01 18:40:00", (10, 200, 10))
+                await e.wait("document.querySelector('.toast')?.textContent.startsWith('A camera card is in')", timeout=40)
+                await e.js("[...document.querySelectorAll('.toast button')].find(b => b.textContent === 'Import…').click(); true")
+                await e.wait("document.querySelector('dialog.dialog select[aria-label=\"Laid out\"]')")
+                await e.js(f"const s = document.querySelector('dialog.dialog select[aria-label=\"Into\"]'); s.value = '{fid}'; s.dispatchEvent(new Event('change')); true")
+                await e.wait("document.querySelector('dialog.dialog .plan')?.textContent.startsWith('2 files')")
+                assert "2026/2026-11-30/IMG_0001.JPG" in await e.js("document.querySelector('dialog.dialog .plan').textContent")
+                await e.js("document.querySelector('dialog.dialog button[type=submit]').click(); true")
+                await e.wait("document.querySelector('.toast')?.textContent.startsWith('Imported 2 files')", timeout=60)
+                assert not await e.js("window.__errors.length")
+        asyncio.run(go())
+        assert (into / "2026" / "2026-12-01" / "IMG_0002.JPG").exists()
+        assert sorted(os.listdir(os.path.join(CARD, "DCIM", "100CANON"))) == ["IMG_0001.JPG", "IMG_0002.JPG"]  # (the card untouched)
+    finally:
+        shutil.rmtree(os.path.dirname(CARD), ignore_errors=True)
+        urllib.request.urlopen(urllib.request.Request(f"{api.base}/api/folders/{fid}", headers={"X-MLG-Token": api.token}, method="DELETE"))
+
+
 def test_video_scrubbing(server, tmp_path):
     """A video's tile: moving across it shows the frame under the pointer from its strip; the viewer offers Save this
     frame. ffmpeg and ffprobe are stand-ins (none on the test PC): the clip isn't a real video."""

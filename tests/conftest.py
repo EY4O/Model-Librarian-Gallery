@@ -14,6 +14,8 @@ from sample_media import make_image, make_library  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg"))
 os.environ["MLG_NO_TAILSCALE"] = "1"  # never this PC's own Tailscale (nor its tailnet): the tests stand in for it
+CARD = os.path.join(HERE, "out", "card", "CARD")  # the only "removable drive" the tests' Gallery looks at (test_ui makes it)
+os.environ["MLG_CARD_ROOTS"] = CARD  # never this PC's own drives
 
 
 @pytest.fixture(scope="session")

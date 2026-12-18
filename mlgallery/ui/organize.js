@@ -98,28 +98,92 @@ export function exportDialog(selection, count) {
         quality: Number(quality.value), keep: keep.value === "1" };
       const st = await api("/export", { method: "POST", body });
       store.set("export", { dest: body.dest, format: body.format, size: body.size || "", quality: body.quality, keep: body.keep });
-      follow(st);
+      follow("/export", st, "Exporting", (st) => {
+        const lost = st.lost ? ` In ${plural(st.lost, "file")} not all of what made it fit (a large workflow in a JPEG).` : "";
+        return `Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${lost}`;
+      });
     },
   });
 }
 
-function follow(st) {
+// a job in the background (an export, an import): a toast with how far it's got and Stop, then what it did
+function follow(path, st, doing, said, after = null) {
   const text = h("span", {}, "");
-  const stop = h("button.btn.small", { type: "button", onclick: () => api("/export/stop", { method: "POST" }).catch(() => {}) }, "Stop");
+  const stop = h("button.btn.small", { type: "button", onclick: () => api(`${path}/stop`, { method: "POST" }).catch(() => {}) }, "Stop");
   const t = showToast(h("div.toast", { role: "status" }, text, stop), 3600_000);
   const tick = async () => {
-    try { st = await api("/export"); } catch { /* the next one */ }
-    if (st.state === "running") {
-      text.textContent = `Exporting ${st.done.toLocaleString()} of ${plural(st.total, "file")}…`;
+    try { st = await api(path); } catch { /* the next one */ }
+    if (st.state === "running" || st.state === "planning") {
+      text.textContent = st.state === "planning" ? `${doing}: looking through them…` : `${doing} ${st.done.toLocaleString()} of ${plural(st.total, "file")}…`;
       return setTimeout(tick, 400);
     }
     t?.remove?.();
+    if (st.state === "failed") return toast(st.error || "It didn't work.", true);
     const failed = st.failed?.length ? ` ${plural(st.failed.length, "file")} couldn't be: ${st.failed[0].name}, ${st.failed[0].error}.` : "";
-    const lost = st.lost ? ` In ${plural(st.lost, "file")} not all of what made it fit (a large workflow in a JPEG).` : "";
-    toast(`${st.state === "stopped" ? "Stopped: " : ""}Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${failed}${lost}`, !!st.failed?.length);
+    toast(`${st.state === "stopped" ? "Stopped: " : ""}${said(st)}${failed}`, !!st.failed?.length);
+    if (after) after(st);
   };
-  text.textContent = `Exporting ${plural(st.total, "file")}…`;
+  text.textContent = st.total ? `${doing} ${plural(st.total, "file")}…` : `${doing}…`;
   setTimeout(tick, 300);
+}
+
+// ---------------------------------------------------------------- import from a camera card (cardimport.py)
+// a card's DCIM folder (found by itself), or any folder; into one of the library folders, by day or month taken
+export async function importDialog(folders, { src = null } = {}) {
+  const online = folders.filter((f) => f.online);
+  if (!online.length) return toast("Add a folder to the library first: the pictures are copied into one of yours.", true);
+  const { cards } = await api("/import/cards").catch(() => ({ cards: [] }));
+  const last = store.get("import", {});
+  const from = h("select", { "aria-label": "From" },
+    ...cards.map((c) => h("option", { value: c.path, selected: c.path === src }, `${c.label} (${c.drive.replace(/\\$/, "")})`)),
+    h("option", { value: "" }, "A folder…"));
+  const path = h("input", { type: "text", placeholder: "E:\\DCIM", "aria-label": "Folder to import", spellcheck: false, value: src && !cards.some((c) => c.path === src) ? src : "" });
+  const pathRow = h("label.field-row", {}, h("span", {}, "Folder"), h("div.row", {}, path, h("button.btn", { type: "button", onclick: async () => {
+    try { const p = (await api("/folders/pick", { method: "POST" })).path; if (p) { path.value = p; check(); } } catch (e) { if (e.status !== 501) toast(e.message, true); }
+  } }, "Choose…")));
+  if (src && !cards.some((c) => c.path === src)) from.value = "";
+  const into = h("select", { "aria-label": "Into" }, online.map((f) => h("option", { value: f.id, selected: f.id === last.folder }, `${baseName(f.path)}  —  ${f.path}`)));
+  const layout = h("select", { "aria-label": "Laid out" }, [["day", "By day taken: 2026/2026-12-18"], ["month", "By month: 2026/2026-12"], ["none", "All in the folder itself"]]
+    .map(([v, t]) => h("option", { value: v, selected: v === (last.layout || "day") }, t)));
+  const plan = h("div.plan", { "aria-live": "polite" });
+  const source = () => from.value || path.value.trim();
+  let timer = null, ok = false;
+  const check = () => {
+    pathRow.hidden = !!from.value;
+    clearTimeout(timer);
+    ok = false;
+    go.disabled = true;
+    if (!source()) return plan.replaceChildren(h("p.note", {}, "Pick the folder to import from."));
+    plan.replaceChildren(h("p.note", {}, "Looking through it…"));
+    timer = setTimeout(async () => {
+      try {
+        const p = await api("/import/plan", { method: "POST", body: { src: source(), layout: layout.value } });
+        ok = p.count > 0;
+        plan.replaceChildren(
+          h("p", {}, p.count ? `${plural(p.count, "file")} (${fmtSize(p.size)}) to copy, the first as ` : "Nothing new to copy.", p.example ? h("code", {}, p.example) : null),
+          p.already ? h("p.note", {}, `${plural(p.already, "file is", "files are")} in the library already: not copied again.`) : null);
+        go.disabled = !ok;
+      } catch (e) { plan.replaceChildren(h("p.form-err", {}, e.message)); }
+    }, 250);
+  };
+  from.onchange = check;
+  path.oninput = check;
+  layout.onchange = check;
+  const { go } = dialog("Import from a camera card", h("div", {},
+    h("label.field-row", {}, h("span", {}, "From"), from), pathRow,
+    h("label.field-row", {}, h("span", {}, "Into"), into),
+    h("label.field-row", {}, h("span", {}, "Laid out"), layout), plan,
+    h("p.note", {}, "Copied and checked; nothing on the card is changed or deleted. A phone that only shows up as a device (not a drive) can't be read here: copy its pictures to a folder first.")), {
+    submitLabel: "Import",
+    submit: async () => {
+      if (!ok) return false;
+      const body = { src: source(), folder: Number(into.value), layout: layout.value };
+      const st = await api("/import", { method: "POST", body });
+      store.set("import", { folder: body.folder, layout: body.layout });
+      follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.`, () => refreshAll());
+    },
+  });
+  check();
 }
 
 // ---------------------------------------------------------------- tags and albums
