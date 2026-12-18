@@ -102,6 +102,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/folders/{fid}/reveal", reveal_folder)
     r.add_post("/api/file/{id}/edit", file_edit)
     r.add_get("/api/file/{id}/info", file_info)
+    r.add_get("/api/compare", compare_files)
     r.add_get("/api/file/{id}/workflow", file_workflow)
     r.add_post("/api/file/{id}/mark", file_mark)
     r.add_post("/api/file/{id}/tags", file_tags)
@@ -825,6 +826,18 @@ async def file_info(request):
     fid = _fid(request)
     info = await asyncio.to_thread(_lib(request).info, fid) if fid is not None else None
     return web.json_response(info) if info else _err("not found", 404)
+
+
+async def compare_files(request):
+    """?ids=1,2,3: those files side by side, and what differs between what made them (compare.py)."""
+    from . import compare
+    try:
+        ids = [int(x) for x in request.query.get("ids", "").split(",") if x.strip()]
+    except ValueError:
+        return _err("ids: numbers, with commas between")
+    if len(ids) < 2:
+        return _err("Pick two or more to compare.")
+    return web.json_response(await asyncio.to_thread(compare.compare, _lib(request), ids))
 
 
 async def file_workflow(request):

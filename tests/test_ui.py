@@ -843,6 +843,44 @@ def test_delete_in_the_viewer_and_select_all(server):
     asyncio.run(go())
 
 
+def test_compare_and_survey(server):
+    url, api = server
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelectorAll('.tile').length > 4")
+            for k in range(3):  # three picked
+                await e.js(f"document.querySelector('.tile[data-i=\"{k}\"] .t-pick').click(); true")
+            await e.wait("document.querySelector('.sel-n')?.textContent === '3 selected'")
+            names = await e.js("[0, 1, 2].map(k => document.querySelector(`.tile[data-i='${k}']`).getAttribute('aria-label'))")
+            assert await e.js("[...document.querySelectorAll('#selbar .btn')].some(b => b.textContent === 'Compare')")
+            await e.key("c")
+            await e.wait("document.querySelectorAll('.cmpx-one').length === 3")
+            assert await e.js("[...document.querySelectorAll('.cmpx-name')].map(n => n.textContent)") == names
+            assert await e.js("!!document.querySelector('.cmpx-diff')")  # (the sample library's settings differ)
+            if SHOTS:
+                await e.shot(os.path.join(SHOTS, "compare.png"))
+            # zoomed together: the wheel over one zooms every picture
+            await e.js("document.querySelector('.cmpx-stage').dispatchEvent(new WheelEvent('wheel', {deltaY: -400, clientX: 200, clientY: 200, bubbles: true, cancelable: true})); true")
+            await e.wait("[...document.querySelectorAll('.cmpx-stage img, .cmpx-stage video')].every(i => i.style.transform.includes('scale'))")
+            await e.key("0")
+            await e.wait("[...document.querySelectorAll('.cmpx-stage img')].every(i => !i.style.transform)")
+            # rate the one picked (the first) from the keyboard
+            first = next(i for i in api("/files?limit=3")["items"] if i["name"] == names[0])
+            stars = 3 if api(f"/file/{first['id']}/info")["rating"] == 2 else 2
+            await e.key(str(stars))
+            await e.wait(f"document.querySelectorAll('.cmpx-one.active .cmpx-star.on').length === {stars}")
+            assert api(f"/file/{first['id']}/info")["rating"] == stars
+            # survey: drop the first, then keep the other two selected
+            await e.key("x")
+            await e.wait("document.querySelectorAll('.cmpx-one.dropped').length === 1 && document.querySelector('.cmpx-title').textContent === '2 of 3 left'")
+            assert await e.js("[...document.querySelectorAll('.cmpx-actions .btn')].map(b => b.textContent)") == ["Select the 2 left", "Delete the 1 dropped"]
+            await e.js("document.querySelector('.cmpx-actions .btn').click(); true")
+            await e.wait("!document.querySelector('.cmpx') && document.querySelector('.sel-n')?.textContent === '2 selected'")
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+
+
 def test_rotate_in_the_viewer_and_undo(server):
     url, api = server
     png = next(i for i in api("/files?q=has:workflow&limit=200")["items"] if i["name"].endswith(".png") and i["width"] != i["height"])

@@ -8,6 +8,7 @@ import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
 import { swipeReview } from "./swipe.js";
+import { openCompare } from "./compare.js";
 import { renderDownloads } from "./downloads.js";
 import * as org from "./organize.js";
 import { renderSettings } from "./settings.js";
@@ -1195,6 +1196,7 @@ function selChanged() {
       h("button.btn", { type: "button", onclick: async () => { await org.restoreFiles(sel); clearSel(); } }, icon("restore"), "Put back"),
       h("button.btn.danger", { type: "button", onclick: async () => { await org.emptyTrash(sel, n); clearSel(); } }, icon("trash"), "Empty these"),
     ] : [
+      canCompare() ? h("button.btn", { type: "button", title: "Side by side, zoomed together, with what made each different (C)", onclick: compareSelected }, icon("grid"), "Compare") : null,
       rateBtn,
       h("button.btn", { type: "button", onclick: () => bulk("favorite", true), title: "Favourite (F)" }, icon("heart"), "Favourite"),
       h("button.btn", { type: "button", onclick: () => org.tagDialog(sel, n) }, icon("tag"), "Tag…"),
@@ -1207,6 +1209,17 @@ function selChanged() {
       h("button.btn.danger", { type: "button", title: "Move to the Trash (Delete); Ctrl+Z undoes it", onclick: async () => { if (await org.trashFiles(sel)) clearSel(); } }, icon("trash"), "Delete"),
     ]),
     h("button.icon-btn", { type: "button", "aria-label": "Clear the selection", title: "Clear the selection (Esc)", onclick: clearSel }, icon("remove")));
+}
+
+// Compare (compare.js): two to eight picked ones (not a whole view selected as one)
+const canCompare = () => !state.selAll && state.sel.size >= 2 && state.sel.size <= 8 && state.view !== "trash";
+function compareSelected() {
+  if (!canCompare()) return toast("Pick two to eight pictures to compare.", true);
+  openCompare([...state.sel], {
+    trash: (ids) => org.trashFiles(ids),
+    select: (ids) => { state.sel = new Set(ids); state.selAll = false; selChanged(); },
+    changed: () => reload(false),
+  });
 }
 
 // right-click on a tile (or the menu key, Shift+F10): what can be done with it, or with the selection it's in. One that
@@ -1230,6 +1243,7 @@ function tileMenu(e, item) {
     { label: n === 1 ? "Empty this one" : "Empty these", icon: "trash", danger: true, onclick: async () => { await org.emptyTrash(sel, n); clearSel(); } },
   ] : [
     one ? { label: "Open", icon: "image", hint: "Enter", onclick: () => openViewer(item.__i) } : null,
+    canCompare() ? { label: "Compare", icon: "grid", hint: "C", onclick: compareSelected } : null,
     one ? { label: "Open in ComfyUI", icon: "play", onclick: () => openInComfy(item) } : null,
     one ? { label: "Show in Explorer", icon: "explorer", onclick: () => reveal(item) } : null,
     one && item.model ? { label: "More like this", icon: "filter", onclick: () => look([["model", item.model], ...(item.lora ? [["lora", item.lora]] : [])]) } : null,
@@ -2678,9 +2692,10 @@ $("v-details").onclick = () => setDetails($("viewer").classList.contains("no-det
 function showHelp() {
   if (document.querySelector("dialog.help")) return;
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
-    ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
+    ["C", "compare the 2 – 8 selected"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
     ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
+    ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← →", "the next picture"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["0", "fit them all"], ["Esc", "back"]]],
     ["Swipe", [["A or ←", "delete (to the Trash)"], ["D or →", "keep"], ["W or ↑", "favourite and keep"], ["1 – 5", "rate and keep"], ["Z", "take the last one back"]]],
     ["To review", [["Y / N", "yes, it's them / no"], ["← →", "next card"]]]];
   const words = [["lighthouse dusk", "words in the prompt, name, models or tags"], ['"paper cut"', "a phrase"], ["model:  lora:  vae:", "a model by (part of) its name"],
@@ -2737,6 +2752,7 @@ document.addEventListener("keydown", (e) => {
   if ($("viewer").hidden && !inField && !isPage()) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); selectAll(); return; }
     if (e.key === "Escape" && selCount()) { e.preventDefault(); clearSel(); return; }
+    if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey && !e.altKey && canCompare() && !inSide) { e.preventDefault(); compareSelected(); return; }
     if (e.key === "Delete" && state.view !== "trash" && !inSide) {  // (Delete on a sidebar row is that row's, not the grid's selection)
       const one = !selCount() && e.target.classList?.contains("tile") ? itemAt(Number(e.target.dataset.i)) : null;
       if (selCount()) { e.preventDefault(); org.trashFiles(selection()).then((r) => r && clearSel()); return; }
