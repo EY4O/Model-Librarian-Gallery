@@ -52,6 +52,19 @@ def apply(db, ids, action: str, value=None) -> dict:
             what = f"Rated {files} {int(value or 0)}" if action == "rate" and value else f"Cleared the rating of {files}" if action == "rate" \
                 else f"{'Marked' if value else 'Unmarked'} {files} as favourite{'s' if n != 1 else ''}"
             op = fileops.record(c, "marks", what, data)
+        elif action == "flag":  # culling: 1 picked, -1 rejected, 0 neither
+            v = int(value or 0)
+            if v not in (-1, 0, 1):
+                raise fileops.OpError("A flag is 1 (picked), -1 (rejected) or 0.")
+            prev = dict(c.execute(f"SELECT file_id, flag FROM flags WHERE file_id IN ({','.join('?' * len(ids))})", ids).fetchall())
+            data = [{"file_id": i, "flag": prev.get(i)} for i in ids if prev.get(i) != (v or None)]
+            for d in data:
+                if v:
+                    c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,?,?) ON CONFLICT (file_id) DO UPDATE SET flag=excluded.flag, at=excluded.at",
+                              (d["file_id"], v, time.time()))
+                else:
+                    c.execute("DELETE FROM flags WHERE file_id=?", (d["file_id"],))
+            op = fileops.record(c, "flags", f"{'Picked' if v == 1 else 'Rejected' if v == -1 else 'Cleared the flag of'} {files}", data) if data else None
         elif action in ("tag", "untag"):
             names = metadata._split(value if isinstance(value, list) else [value])
             if not names:
@@ -168,6 +181,15 @@ def review_restore(c, cid: int, items: list) -> None:
 
 def undo(db, kind: str, data) -> dict:
     with db.write() as c:
+        if kind == "flags":
+            data = alive(c, data)
+            for d in data:
+                if d.get("flag"):
+                    c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,?,?) ON CONFLICT (file_id) DO UPDATE SET flag=excluded.flag, at=excluded.at",
+                              (d["file_id"], d["flag"], time.time()))
+                else:
+                    c.execute("DELETE FROM flags WHERE file_id=?", (d["file_id"],))
+            return {"undone": len(data)}
         if kind == "marks":
             data = alive(c, data)
             for m in data:

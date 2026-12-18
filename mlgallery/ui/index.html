@@ -226,6 +226,14 @@
       <button type="button" class="icon-btn fav" id="v-fav" aria-pressed="false" aria-label="Favourite" title="Favourite (F)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.5-9.3C1.2 7.9 3.3 4.5 6.8 4.5c2 0 3.4 1.1 4.2 2.3h2c.8-1.2 2.2-2.3 4.2-2.3 3.5 0 5.6 3.4 4.3 6.7-2 4.7-9.5 9.3-9.5 9.3Z"/></svg>
       </button>
+      <div class="v-flags" role="group" aria-label="Culling">
+        <button type="button" class="icon-btn pick" id="v-pick" aria-pressed="false" aria-label="Pick" title="Pick (↑): keep it, then the next one">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>
+        </button>
+        <button type="button" class="icon-btn reject" id="v-reject" aria-pressed="false" aria-label="Reject" title="Reject (↓ or X): then the next one">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
       <button type="button" class="icon-btn" id="v-details" aria-pressed="true" title="Hide details (I)" aria-label="Details"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></svg></button>
     </header>
     <div class="v-body">

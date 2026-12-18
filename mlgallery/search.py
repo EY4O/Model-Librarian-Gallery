@@ -480,6 +480,11 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
             v = v.lower()
             if v in ("fav", "favorite", "favourite"):
                 where.append("f.id IN (SELECT file_id FROM marks WHERE favorite = 1)")
+            elif v in ("picked", "pick", "rejected", "reject"):  # culling (the viewer's up and down arrows)
+                where.append("f.id IN (SELECT file_id FROM flags WHERE flag = ?)")
+                args.append(1 if v.startswith("pick") else -1)
+            elif v in ("unflagged", "unculled"):
+                where.append("f.id NOT IN (SELECT file_id FROM flags)")
             elif v in ("image", "video"):
                 where.append("f.kind = ?")
                 args.append(v)

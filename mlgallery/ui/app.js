@@ -24,7 +24,7 @@ const SORT_NAMES = { newest: "Newest first", oldest: "Oldest first", name: "Name
 const SORT_BY = { date: ["newest", "oldest"], name: ["name", "name_desc"], size: ["largest", "smallest"] };
 const SORT_BY_NAMES = { date: "Date made", name: "Name", size: "File size" };
 const INFO_NAMES = { dims: "Dimensions", size: "File size", date: "Date made", model: "Checkpoint", type: "File type" };
-const SHOW = { name: false, info: false, infoKind: "dims", ext: false, badges: true, made: true };
+const SHOW = { name: false, info: false, infoKind: "dims", ext: false, badges: true, made: true, cullNext: true };
 const TILE_MIN = 100, TILE_MAX = 480;
 const KIND_NAMES = { "": "Images and videos", image: "Images only", video: "Videos only" };
 
@@ -1130,7 +1130,9 @@ function tileFor(item, had = null) {
   const sh = state.show;
   const ext = (item.name.split(".").pop() || "").toUpperCase();
   el.append(h("span.t-tr", {}, sh.ext && ext ? h("span.t-ext", {}, ext) : null,
+    sh.badges && item.flag === 1 ? h("span.t-flag", { title: "Picked" }, icon("flag")) : null,
     sh.badges && item.favorite ? h("span.t-fav", { title: "Favourite" }, icon("heart")) : null));
+  if (item.flag === -1) el.classList.add("rejected");
   if (sh.badges && item.rating) el.append(h("span.t-rating", { title: `Rated ${item.rating}` }, stars(item.rating, { size: 10 })));
   if (sh.made && item.color) el.append(h("span.t-fam", { style: { background: item.color }, title: item.family || "" }));
   if (sh.name || sh.info) {
@@ -1149,7 +1151,7 @@ function tileFacts(item) {
     item.rating ? plural(item.rating, "star") : "", item.favorite ? "favourite" : "", item.model || ""].filter(Boolean).join(", ");
 }
 
-const tileKey = (item) => `${item.id}:${item.v}:${item.thumb}:${item.rating}:${item.favorite}:${isSelected(item) ? 1 : 0}:${thumbSize()}:${item.stack || 0}`;
+const tileKey = (item) => `${item.id}:${item.v}:${item.thumb}:${item.rating}:${item.favorite}:${item.flag || 0}:${isSelected(item) ? 1 : 0}:${thumbSize()}:${item.stack || 0}`;
 
 // Quality: thumbnails as sharp as the tile (made as they're asked for); Speed: the ones made ahead
 function thumbSize() {
@@ -1310,6 +1312,8 @@ function tileMenu(e, item) {
     null,
     one && item.favorite ? { label: "Take out of favourites", icon: "heart", hint: "F", onclick: () => bulk("favorite", false) }
       : { label: "Favourite", icon: "heart", hint: "F", onclick: () => bulk("favorite", true) },
+    one && item.flag === 1 ? { label: "Unpick", icon: "flag", onclick: () => bulk("flag", 0) } : { label: "Pick", icon: "flag", onclick: () => bulk("flag", 1) },
+    one && item.flag === -1 ? { label: "Unreject", icon: "remove", onclick: () => bulk("flag", 0) } : { label: "Reject", icon: "remove", onclick: () => bulk("flag", -1) },
     { label: "Tag…", icon: "tag", onclick: () => org.tagDialog(sel, n) },
     { label: "Add to an album…", icon: "album", onclick: () => org.albumDialog(sel, n) },
     { label: "Move…", icon: "move", onclick: () => org.moveDialog(sel, n, state.folders, { at: state.folder, after: clearSel }) },
@@ -1331,7 +1335,8 @@ const plainAlbum = () => state.view === "album" && state.albums.some((a) => same
 async function bulk(action, value) {
   try {
     const r = await api("/ops/bulk", { method: "POST", body: { selection: selection(), action, value } });
-    org.done(r, action === "rate" ? (value ? `Rated ${plural(r.count, "file")} ${value}.` : `Cleared ${plural(r.count, "rating")}.`) : value ? `${plural(r.count, "file")} marked as favourite${r.count === 1 ? "" : "s"}.` : `${plural(r.count, "file")} taken out of the favourites.`);
+    org.done(r, action === "flag" ? (value === 1 ? `Picked ${plural(r.count, "file")}.` : value === -1 ? `Rejected ${plural(r.count, "file")}.` : `Cleared the flag of ${plural(r.count, "file")}.`)
+      : action === "rate" ? (value ? `Rated ${plural(r.count, "file")} ${value}.` : `Cleared ${plural(r.count, "rating")}.`) : value ? `${plural(r.count, "file")} marked as favourite${r.count === 1 ? "" : "s"}.` : `${plural(r.count, "file")} taken out of the favourites.`);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1702,13 +1707,29 @@ async function favourite(item) {
   } catch (e) { toast(e.message, true); }
 }
 
+// culling: picked (1) or rejected (-1); the same again clears it. A pick or reject moves on to the next picture
+// (View, Move on after a pick or reject); each is in History, so Ctrl+Z takes it back
+async function flag(item, v) {
+  if (!item) return;
+  const to = item.flag === v ? 0 : v;
+  try {
+    await api("/ops/bulk", { method: "POST", body: { selection: [item.id], action: "flag", value: to } });
+    updateItem(item.id, { flag: to || null });
+    if (to && state.show.cullNext !== false && viewing >= 0 && shown?.id === item.id && viewing < state.total - 1) step(1);
+  } catch (e) { toast(e.message, true); }
+}
+
 function renderMarks(item) {
   $("v-stars").replaceChildren(...[1, 2, 3, 4, 5].map((n) => h("button.star" + (n <= item.rating ? ".on" : ""),
     { type: "button", "aria-label": `${n} star${n > 1 ? "s" : ""}`, "aria-pressed": String(n <= item.rating), title: `${n} (press ${n}; again clears it)`,
       onclick: () => rate(item, n) }, icon("star"))));
   $("v-fav").setAttribute("aria-pressed", String(!!item.favorite));
   $("v-fav").classList.toggle("on", !!item.favorite);
+  $("v-pick").setAttribute("aria-pressed", String(item.flag === 1));
+  $("v-reject").setAttribute("aria-pressed", String(item.flag === -1));
 }
+$("v-pick").onclick = () => flag(shown, 1);
+$("v-reject").onclick = () => flag(shown, -1);
 
 // ---------------------------------------------------------------- the viewer
 let viewing = -1, viewedTimer = null, infoGen = 0, shown = null, deleting = false;
@@ -2689,7 +2710,8 @@ function viewPanel(anchor) {
     row("Name", sw(state.show.name, show("name"), "Show the name")),
     row("Info", info, sw(state.show.info, show("info"), "Show an info line")),
     row("Extension label", sw(state.show.ext, show("ext"), "Show the extension label")),
-    row("Ratings and favourites", sw(state.show.badges, show("badges"), "Show ratings and favourites")),
+    row("Ratings and favourites", sw(state.show.badges, show("badges"), "Show ratings, favourites and picks")),
+    row("Next after a pick or reject", sw(state.show.cullNext !== false, (v) => { state.show.cullNext = v; store.set("show", state.show); }, "Move on to the next picture after a pick or reject")),
     row("What made it", sw(state.show.made, show("made"), "Show the model family colour and the checkpoint")),
     h("div.menu-sep"),
     row("Sidebar", sw(!$("app").classList.contains("side-hidden"), (v) => setSide(!v), "Show the sidebar")),
@@ -2783,7 +2805,7 @@ function showHelp() {
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
     ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
-    ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["S", "find similar"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
+    ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
     ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← →", "the next picture"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["0", "fit them all"], ["Esc", "back"]]],
     ["Swipe", [["A or ←", "delete (to the Trash)"], ["D or →", "keep"], ["W or ↑", "favourite and keep"], ["1 – 5", "rate and keep"], ["Z", "take the last one back"]]],
     ["To review", [["Y / N", "yes, it's them / no"], ["← →", "next card"]]]];
@@ -2881,6 +2903,9 @@ document.addEventListener("keydown", (e) => {
   else if (/^[0-5]$/.test(e.key)) rate(shown, Number(e.key));  // (the picture on show, whatever the list did meanwhile)
   else if (e.key.toLowerCase() === "f") favourite(shown);
   else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && state.view !== "trash") findSimilar(shown);
+  else if (e.key === "ArrowUp" && !e.ctrlKey && !e.altKey && state.view !== "trash") { e.preventDefault(); flag(shown, 1); }
+  else if ((e.key === "ArrowDown" || e.key.toLowerCase() === "x") && !e.ctrlKey && !e.metaKey && !e.altKey && state.view !== "trash") { e.preventDefault(); flag(shown, -1); }
+  else if (e.key.toLowerCase() === "u" && !e.ctrlKey && !e.metaKey && !e.altKey && shown?.flag) flag(shown, shown.flag);
   else if (e.key === " ") { // a video plays or pauses
     const vid = $("v-media").querySelector("video");
     const onButton = e.target.closest?.("button, a, [role=button], summary");  // (Space on a focused button presses it)

@@ -923,6 +923,41 @@ def test_grouping_the_grid(server):
     asyncio.run(go())
 
 
+def test_culling_in_the_viewer(server):
+    """Up picks and moves on, Down rejects and moves on, U clears; the tiles show it, and is:rejected finds them."""
+    url, api = server
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelectorAll('.tile').length > 4")
+            await e.click('.tile[data-i="0"]')
+            await e.wait("!document.getElementById('viewer').hidden && document.getElementById('v-name').textContent")
+            first = await e.js("document.getElementById('v-name').textContent")
+            await e.key("ArrowUp")
+            await e.wait(f"document.getElementById('v-name').textContent !== {json.dumps(first)}")  # (on to the next)
+            second = await e.js("document.getElementById('v-name').textContent")
+            await e.key("ArrowDown")
+            await e.wait(f"document.getElementById('v-name').textContent !== {json.dumps(second)}")
+            assert [i["name"] for i in api("/files?q=is:picked")["items"]] == [first]
+            assert [i["name"] for i in api("/files?q=is:rejected")["items"]] == [second]
+            await e.key("ArrowLeft")  # back to the rejected one: its button says so; U clears it
+            await e.wait("document.getElementById('v-reject').getAttribute('aria-pressed') === 'true'")
+            await e.key("u")
+            await e.wait("document.getElementById('v-reject').getAttribute('aria-pressed') === 'false'")
+            assert api("/files?q=is:rejected")["total"] == 0
+            await e.key("ArrowLeft")
+            await e.wait("document.getElementById('v-pick').getAttribute('aria-pressed') === 'true'")
+            await e.key("Escape")
+            await e.wait("document.querySelector('.tile .t-flag')")  # (the picked tile's flag)
+            await e.key("z", ctrlKey=True)  # Undo takes back the last step, U: rejected again, the tile dimmed
+            await e.wait("document.querySelector('.tile.rejected')")
+            assert [i["name"] for i in api("/files?q=is:rejected")["items"]] == [second]
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+    flagged = [i["id"] for q in ("is:picked", "is:rejected") for i in api(f"/files?q={q}")["items"]]  # (the next tests start unflagged)
+    api("/ops/bulk", {"selection": flagged, "action": "flag", "value": 0})
+
+
 def test_stack_batches(server, sample_dir, tmp_path):
     """A batch of three (one sample picture saved three times, seconds apart, in a folder of its own: the same
     prompt and settings) is one tile with Stack batches on; its badge shows all three."""

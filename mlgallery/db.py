@@ -298,6 +298,15 @@ MIGRATIONS = [
     );
     CREATE INDEX stacks_top ON stacks (top);
     """,
+    # 19: culling: picked or rejected, apart from the rating and favourite (marks is written whole in many places)
+    """
+    CREATE TABLE flags (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        flag INTEGER NOT NULL,          -- 1 picked, -1 rejected
+        at REAL
+    );
+    CREATE INDEX flags_flag ON flags (flag);
+    """,
 ]
 CACHE = 256  # cached query results kept (each tied to the index as it was)
 

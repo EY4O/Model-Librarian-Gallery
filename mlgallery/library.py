@@ -76,7 +76,7 @@ def dupes_key(ids) -> str:
 
 TRASHED_MOTION = "SELECT motion FROM files WHERE missing=2 AND motion IS NOT NULL"  # Live Photo videos in the Trash with their photo
 ITEM = ("f.id, f.name, f.rel, f.ext, f.kind, f.width, f.height, f.size, f.mtime, f.taken, f.shot, f.motion, f.duration, f.thumb, f.folder_id, f.meta,"
-        " COALESCE(m.rating, 0) AS rating, COALESCE(m.favorite, 0) AS favorite,"
+        " COALESCE(m.rating, 0) AS rating, COALESCE(m.favorite, 0) AS favorite, (SELECT flag FROM flags WHERE file_id=f.id) AS flag,"
         " substr(f.fp, 1, 8) AS v")  # (v: which picture it is now, for the thumbnail's address: a rotated or cropped one gets a new one)
 RECENT = 500  # how many files Recently viewed keeps
 DAY = "date(f.shot, 'unixepoch', 'localtime')"  # the day it was taken, else modified
