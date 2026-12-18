@@ -285,6 +285,10 @@ MIGRATIONS = [
     """
     ALTER TABLE albums ADD COLUMN rules TEXT;  -- JSON {match, is, rules}; NULL: its search is its one rule
     """,
+    # 17: what Find similar compares (similar.py): each picture's colours as a 4 x 4 grid, from its thumbnail
+    """
+    ALTER TABLE files ADD COLUMN look BLOB;  -- 48 bytes: L, a, b of each cell (thumbs.look)
+    """,
 ]
 CACHE = 256  # cached query results kept (each tied to the index as it was)
 

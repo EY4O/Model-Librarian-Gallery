@@ -908,6 +908,29 @@ def test_grouping_the_grid(server):
     asyncio.run(go())
 
 
+def test_find_similar(server):
+    url, api = server
+    first = api("/files?limit=1")["items"][0]
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelector('.tile[data-i=\"0\"]')")
+            # S on a tile: the pictures that look like it, itself first, under a chip with its name
+            await e.js("const t = document.querySelector('.tile[data-i=\"0\"]'); t.focus();"
+                       " t.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true })); true")
+            await e.wait("[...document.querySelectorAll('#chips .chip')].some(c => c.querySelector('.k').textContent === 'similar')")
+            chip = await e.js("[...document.querySelectorAll('#chips .chip')].find(c => c.querySelector('.k').textContent === 'similar').querySelector('.v').textContent")
+            assert chip == first["name"]
+            total = api(f"/files?q=similar:{first['id']}")["total"]
+            assert total >= 1
+            await e.wait(f"document.getElementById('count').textContent.startsWith('{total} ')")
+            sel = json.dumps('.tile[data-i="0"]')
+            await e.wait(f"document.querySelector({sel})?.getAttribute('aria-label') === {json.dumps(first['name'])}")  # (itself first)
+            assert not await e.js("document.querySelector('#sizer .day')")  # (no day headings over it)
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+
+
 def test_models_in_your_library_or_missing(server):
     """The tick and Missing come from Model Librarian's listing (none in the tests): its answer is stood in for here
     (the first model had, the others not), the server's side is test_have's."""

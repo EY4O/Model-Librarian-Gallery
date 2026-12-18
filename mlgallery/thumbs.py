@@ -41,6 +41,21 @@ def phash(im) -> str:
     return f"{bits:016x}"
 
 
+def look(im) -> bytes:
+    """What a picture looks like at a glance, for Find similar (similar.py): its colours as a 4 x 4 grid, each cell's
+    average in CIE Lab, one byte for each of L, a and b (48 bytes). Pictures laid out alike in like colours are close."""
+    from PIL import Image
+    from .colors import lab
+    small = im.convert("RGB").resize((4, 4), Image.BOX)
+    out = bytearray()
+    raw = small.tobytes()  # (RGB: 3 bytes a cell)
+    for i in range(0, 48, 3):
+        px = raw[i:i + 3]
+        L, a, b = lab(px)
+        out += bytes((max(0, min(255, round(L * 2.55))), max(0, min(255, round(a + 128))), max(0, min(255, round(b + 128)))))
+    return bytes(out)
+
+
 def cache_path(thumb_dir: str, fp: str, size: int) -> str:
     return os.path.join(thumb_dir, fp[:2], f"{fp}_{size}.webp")
 
@@ -352,28 +367,32 @@ class Thumbnails:
         from . import colors
         size = int(self.settings.get("thumb_size"))
         with self.db.read() as c:
-            rows = c.execute(f"SELECT id, fp, phash, colors FROM files WHERE id IN ({','.join('?' * len(ids))}) AND (phash IS NULL OR colors=0)", ids).fetchall()
-        hashes, sets = [], []
+            rows = c.execute(f"SELECT id, fp, phash, look, colors FROM files WHERE id IN ({','.join('?' * len(ids))})"
+                             " AND (phash IS NULL OR look IS NULL OR colors=0)", ids).fetchall()
+        hashes, looks, sets = [], [], []
         for r in rows:
             try:
                 with Image.open(cache_path(self.dir, r["fp"], size)) as im:
                     if r["phash"] is None:
                         hashes.append((phash(im), r["id"], r["fp"]))
+                    if r["look"] is None:
+                        looks.append((look(im), r["id"], r["fp"]))
                     if not r["colors"]:
                         sets.append((r["id"], r["fp"], colors.palette(im)))
             except (OSError, ValueError):
                 continue
-        if hashes or sets:
+        if hashes or looks or sets:
             with self.db.write() as c:
                 # only for the picture they were worked out from: a file that changed meanwhile gets its own
                 c.executemany("UPDATE files SET phash=? WHERE id=? AND fp=?", hashes)
+                c.executemany("UPDATE files SET look=? WHERE id=? AND fp=?", looks)
                 for fid, fp, pal in sets:
                     if c.execute("SELECT 1 FROM files WHERE id=? AND fp=?", (fid, fp)).fetchone():
                         colors.store(c, fid, pal)
 
     def backfill_fingerprints(self) -> None:
-        """Fingerprints and colour sets for files that had thumbnails before those existed."""
-        todo = "thumb=1 AND (phash IS NULL OR colors=0) AND missing=0"
+        """Fingerprints, looks and colour sets for files that had thumbnails before those existed."""
+        todo = "thumb=1 AND (phash IS NULL OR look IS NULL OR colors=0) AND missing=0"
         while not self._stop.is_set():
             with self.db.read() as c:
                 ids = [r[0] for r in c.execute(f"SELECT id FROM files WHERE {todo} LIMIT 200")]

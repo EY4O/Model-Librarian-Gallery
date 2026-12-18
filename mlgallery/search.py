@@ -36,7 +36,8 @@ import time
 TOKEN = re.compile(r'(-?)(?:(\w+):)?(?:"([^"]*)"?|(\S+))')
 KEYS = {"model", "lora", "tag", "rating", "is", "has", "no", "sampler", "scheduler", "seed", "steps", "neg", "vae", "ext",
         "cfg", "size", "after", "before", "on", "character", "review", "album", "date", "strength", "color", "colour", "artist", "site", "path",
-        "name", "note", "url", "prompt", "negative", "dir", "width", "height", "filesize", "duration", "shape", "created", "modified", "imported"}
+        "name", "note", "url", "prompt", "negative", "dir", "width", "height", "filesize", "duration", "shape", "created", "modified", "imported",
+        "similar"}
 
 
 def _token(m) -> tuple[str | None, str] | None:
@@ -557,6 +558,14 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
                 where.append("0")
         elif key == "neg":
             neg_words.append(v)
+        elif key == "similar":  # similar:<id>: the pictures that look most like it (similar.py)
+            from . import similar
+            found = similar.ids_arg(db, v) if db is not None else None
+            if found is None:
+                where.append("0")
+            else:
+                where.append("f.id IN (SELECT value FROM json_each(?))")
+                args.append(found)
         elif key == "ext":
             where.append("f.ext = ?")
             args.append("." + v.lower().lstrip("."))
@@ -631,3 +640,12 @@ def _day(v: str, plus: int = 0) -> float | None:
 
 def _like(v: str) -> str:
     return v.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def similar_to(q: str) -> int | None:
+    """The file a search's similar:<id> is about, when it has one (not inside brackets or negated): its results
+    are listed most alike first."""
+    for key, v in tokens(q or ""):
+        if key == "similar" and v.strip().lstrip("#").isdigit():
+            return int(v.strip().lstrip("#"))
+    return None

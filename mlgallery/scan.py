@@ -276,7 +276,7 @@ def _flush(db, now, touched: list, pending: list) -> None:
                 c.execute("UPDATE files SET rel=?, name=? WHERE id=?", (rel, rel.rsplit("/", 1)[-1], oid))
                 refresh_search(c, oid)
             elif op == "change":
-                c.execute("UPDATE files SET size=?, mtime=?, fp=?, width=?, height=?, last_seen=?, missing=0, thumb=0, meta=0, phash=NULL, colors=0,"
+                c.execute("UPDATE files SET size=?, mtime=?, fp=?, width=?, height=?, last_seen=?, missing=0, thumb=0, meta=0, phash=NULL, look=NULL, colors=0,"
                           " dated=0, credited=0, trashed=NULL, trash_rel=NULL WHERE id=?", args)
                 c.execute("DELETE FROM colors WHERE file_id=?", (args[-1],))  # another picture now: its colours are worked out again
             elif op == "move":

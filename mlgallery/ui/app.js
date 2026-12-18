@@ -43,7 +43,7 @@ const state = {
 // ---------------------------------------------------------------- the search
 const FIELDS = ["model", "lora", "tag", "sampler", "scheduler", "seed", "steps", "rating", "is", "has", "no", "neg", "vae", "ext",
   "cfg", "size", "after", "before", "on", "date", "strength", "character", "review", "album", "color", "artist", "site",
-  "name", "note", "url", "prompt", "negative", "dir", "width", "height", "filesize", "duration", "shape", "created", "modified", "imported"];
+  "name", "note", "url", "prompt", "negative", "dir", "width", "height", "filesize", "duration", "shape", "created", "modified", "imported", "similar"];
 const SUGGESTED = new Set(["model", "lora", "tag", "sampler", "scheduler", "vae", "color", "artist", "site"]);
 // the colour families' own swatches (as in colors.py), for color: chips
 const COLOR_FAMILIES = { red: "#e53935", orange: "#fb8c00", yellow: "#fdd835", green: "#43a047", cyan: "#00acc1", blue: "#1e88e5",
@@ -63,7 +63,7 @@ const HINTS = [
 
 function renderChips() {
   $("chips").replaceChildren(...state.chips.map((c, i) => h("span.chip", { title: chipText(c) },
-    h("span.k", {}, c.key), c.key === "color" && colorOf(c.value) ? h("i.chip-sw", { style: { background: colorOf(c.value) } }) : null, h("span.v", {}, c.value),
+    h("span.k", {}, c.key), c.key === "color" && colorOf(c.value) ? h("i.chip-sw", { style: { background: colorOf(c.value) } }) : null, h("span.v", {}, c.label || c.value),
     h("button.x", { type: "button", "aria-label": `Remove ${chipText(c)}`, onclick: () => { state.chips.splice(i, 1); searchChanged(); $("q").focus(); } }, icon("remove")))));
   sideSoon();  // a shortcut to one part of a mixed library lights up while it's the search
   $("q-clear").hidden = !state.chips.length && !state.text;
@@ -79,6 +79,16 @@ function addChip(key, value, { replace = false } = {}) {
   if (replace) state.chips = state.chips.filter((c) => c.key !== key);
   if (!state.chips.some((c) => c.key === key && c.value.toLowerCase() === value.toLowerCase())) state.chips.push({ key, value });
   searchChanged();
+}
+
+// Find similar: the pictures that look most like this one, most alike first (similar:<id>, its chip showing the name)
+function findSimilar(item) {
+  if (!item) return;
+  if (!$("viewer").hidden) closeViewer();
+  clearSearch();
+  state.chips.push({ key: "similar", value: String(item.id), label: item.name });
+  searchChanged();
+  if (!["newest", "oldest"].includes(sortFor())) toast("Sorted by date, the most alike come first.");
 }
 
 function removeChips(test) {
@@ -1271,6 +1281,7 @@ function tileMenu(e, item) {
     canCompare() ? { label: "Compare", icon: "grid", hint: "C", onclick: compareSelected } : null,
     one ? { label: "Open in ComfyUI", icon: "play", onclick: () => openInComfy(item) } : null,
     one ? { label: "Show in Explorer", icon: "explorer", onclick: () => reveal(item) } : null,
+    one && state.view !== "trash" ? { label: "Find similar", icon: "search", hint: "S", onclick: () => findSimilar(item) } : null,
     one && item.model ? { label: "More like this", icon: "filter", onclick: () => look([["model", item.model], ...(item.lora ? [["lora", item.lora]] : [])]) } : null,
     one ? { label: "Same seed", icon: "filter", onclick: async () => {
       const seed = (await api(`/file/${item.id}/info`).catch(() => null))?.generation?.seed;
@@ -2744,9 +2755,9 @@ $("v-details").onclick = () => setDetails($("viewer").classList.contains("no-det
 function showHelp() {
   if (document.querySelector("dialog.help")) return;
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
-    ["C", "compare the 2 – 8 selected"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
+    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
-    ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
+    ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["S", "find similar"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
     ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← →", "the next picture"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["0", "fit them all"], ["Esc", "back"]]],
     ["Swipe", [["A or ←", "delete (to the Trash)"], ["D or →", "keep"], ["W or ↑", "favourite and keep"], ["1 – 5", "rate and keep"], ["Z", "take the last one back"]]],
     ["To review", [["Y / N", "yes, it's them / no"], ["← →", "next card"]]]];
@@ -2759,6 +2770,7 @@ function showHelp() {
     ["name:INK-*  name:*_v2  name:=a.png  name:/^ink-\\d+/", "its name begins, ends, is, a regex (also note: url: prompt: dir:)"],
     ["width:>1000  filesize:>2mb  shape:portrait", "its size and shape (height: duration: too)"],
     ["imported:7d  modified:>=2026-10-01", "when it came in, was changed (created: too)"],
+    ["similar:<id>", "the pictures that look most like that file (S on it, or Find similar in its menu)"],
     ["(lora:a OR lora:b)  -(tag:wip OR tag:draft)", "either one; none of them (OR in capitals)"]];
   const table = (rows) => h("dl.help-list", {}, rows.map(([k, v]) => [h("dt", {}, h("kbd", {}, k)), h("dd", {}, v)]));
   const dlg = h("dialog.dialog.wide.help", { "aria-label": "Shortcuts and search" },
@@ -2805,6 +2817,9 @@ document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") { e.preventDefault(); selectAll(); return; }
     if (e.key === "Escape" && selCount()) { e.preventDefault(); clearSel(); return; }
     if (e.key.toLowerCase() === "c" && !e.ctrlKey && !e.metaKey && !e.altKey && canCompare() && !inSide) { e.preventDefault(); compareSelected(); return; }
+    if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && !inSide && state.view !== "trash" && e.target.classList?.contains("tile")) {
+      e.preventDefault(); findSimilar(itemAt(Number(e.target.dataset.i))); return;
+    }
     if (e.key === "Delete" && state.view !== "trash" && !inSide) {  // (Delete on a sidebar row is that row's, not the grid's selection)
       const one = !selCount() && e.target.classList?.contains("tile") ? itemAt(Number(e.target.dataset.i)) : null;
       if (selCount()) { e.preventDefault(); org.trashFiles(selection()).then((r) => r && clearSel()); return; }
@@ -2839,6 +2854,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key.toLowerCase() === "i") setDetails($("viewer").classList.contains("no-details"));
   else if (/^[0-5]$/.test(e.key)) rate(shown, Number(e.key));  // (the picture on show, whatever the list did meanwhile)
   else if (e.key.toLowerCase() === "f") favourite(shown);
+  else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && state.view !== "trash") findSimilar(shown);
   else if (e.key === " ") { // a video plays or pauses
     const vid = $("v-media").querySelector("video");
     const onButton = e.target.closest?.("button, a, [role=button], summary");  // (Space on a focused button presses it)

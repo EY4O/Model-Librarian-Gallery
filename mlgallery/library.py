@@ -341,7 +341,17 @@ class Library:
                 return c.execute(f"SELECT COUNT(*) FROM {frm}", args).fetchone()[0]
         return self.db.cached(("count", frm, tuple(args)), run)
 
-    def _grouped(self, group: str, sort: str, frm: str, args: list, order_args: list) -> tuple[list[int], list[dict]]:
+    def _order(self, sort: str, q: str, seed: int = 0) -> tuple[str, list]:
+        """ORDER BY for a view, and its parameters: the sort's, except that a similar:<id> search sorted by date
+        lists the pictures most alike first (a sort by name, size or shuffled stays yours)."""
+        if sort in ("newest", "oldest"):
+            sim = search.similar_to(q)
+            if sim is not None:
+                from . import similar
+                return f"instr(?, ',' || f.id || ','), {SORTS[sort]}", ["," + ",".join(map(str, similar.find(self.db, sim))) + ","]
+        return SORTS[sort], [int(seed) % 4294967291] if sort == "random" else []
+
+    def _grouped(self, group: str, order: str, frm: str, args: list, order_args: list) -> tuple[list[int], list[dict]]:
         """The view grouped (GROUPS): every file's id in the grid's order, and the groups, [{key, label, n}], in that
         order. Worked out once for the whole view (one sort, about half a second at 250k) and kept until the index changes;
         pages are slices of it."""
@@ -349,7 +359,7 @@ class Library:
 
         def run():
             with self.db.read() as c:
-                rows = c.execute(f"SELECT f.id, {gk} AS gk FROM {frm} ORDER BY gk IS NULL, gk COLLATE NOCASE, {SORTS[sort]}",
+                rows = c.execute(f"SELECT f.id, {gk} AS gk FROM {frm} ORDER BY gk IS NULL, gk COLLATE NOCASE, {order}",
                                  [*args, *order_args]).fetchall()
             ids, groups, last = [], [], object()
             for fid, k in rows:
@@ -360,7 +370,7 @@ class Library:
                 groups[-1]["n"] += 1
                 ids.append(fid)
             return ids, groups
-        return self.db.cached(("grouped", group, sort, frm, tuple(args), tuple(order_args)), run)
+        return self.db.cached(("grouped", group, order, frm, tuple(args), tuple(order_args)), run)
 
     def groups(self, group: str, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0) -> list[dict]:
         """The headings of the grid grouped by `group` (GROUPS), with how many files each holds, in the grid's order."""
@@ -368,23 +378,24 @@ class Library:
             return []
         sort = sort if sort in SORTS and sort not in ("viewed", "trashed") else "newest"
         frm, args = self._from(folder, kind, q, sort)
-        return self._grouped(group, sort, frm, args, [int(seed) % 4294967291] if sort == "random" else [])[1]
+        order, order_args = self._order(sort, q, seed)
+        return self._grouped(group, order, frm, args, order_args)[1]
 
     def files(self, offset: int = 0, limit: int = 200, sort: str = "newest", folder: int | None = None, kind: str | None = None,
               seed: int = 0, q: str = "", group: str | None = None) -> dict:
         sort = sort if sort in SORTS else "newest"
         group = group if group in GROUPS and sort not in ("viewed", "trashed") else None
         frm, args = self._from(folder, kind, q, sort)
-        order_args = [int(seed) % 4294967291] if sort == "random" else []
+        order, order_args = self._order(sort, q, seed)
         limit = max(1, min(1000, int(limit)))
         if group:  # (a slice of the grouped order, worked out once)
-            every = self._grouped(group, sort, frm, args, order_args)[0]
+            every = self._grouped(group, order, frm, args, order_args)[0]
             total, page = len(every), every[max(0, int(offset)):max(0, int(offset)) + limit]
         else:
             total, page = self.count(frm, args), None
         with self.db.read() as c:
             # the page's ids straight from the index, then their details (the marks for those few only)
-            ids = page if page is not None else [r[0] for r in c.execute(f"SELECT f.id FROM {frm} ORDER BY {SORTS[sort]} LIMIT ? OFFSET ?",
+            ids = page if page is not None else [r[0] for r in c.execute(f"SELECT f.id FROM {frm} ORDER BY {order} LIMIT ? OFFSET ?",
                                                                          [*args, *order_args, limit, max(0, int(offset))])]
             marks = ",".join("?" * len(ids))
             rows = c.execute(f"SELECT {ITEM} FROM files f LEFT JOIN marks m ON m.file_id=f.id WHERE f.id IN ({marks})", ids).fetchall() if ids else []
@@ -418,22 +429,22 @@ class Library:
         sort = sort if sort in SORTS else "newest"
         group = group if group in GROUPS and sort not in ("viewed", "trashed") else None
         frm, args = self._from(folder, kind, q, sort)
-        order_args = [int(seed) % 4294967291] if sort == "random" else []
+        order, order_args = self._order(sort, q, seed)
         shape = lambda w, h: min(300, max(33, round(h * 100 / w))) if w and h else 100  # noqa: E731
         if group:
-            every = self._grouped(group, sort, frm, args, order_args)[0]
+            every = self._grouped(group, order, frm, args, order_args)[0]
 
             def grouped():
                 with self.db.read() as c:
                     at = {r[0]: shape(r[1], r[2]) for r in c.execute(f"SELECT f.id, f.width, f.height FROM {frm}", args)}
                 return [at.get(i, 100) for i in every]
-            return self.db.cached(("shapes", group, sort, frm, tuple(args), tuple(order_args)), grouped)
+            return self.db.cached(("shapes", group, order, frm, tuple(args), tuple(order_args)), grouped)
 
         def run():
             with self.db.read() as c:
                 return [min(300, max(33, round(r[1] * 100 / r[0]))) if r[0] and r[1] else 100
-                        for r in c.execute(f"SELECT f.width, f.height FROM {frm} ORDER BY {SORTS[sort]}", [*args, *order_args])]
-        return self.db.cached(("shapes", sort, frm, tuple(args), tuple(order_args)), run)
+                        for r in c.execute(f"SELECT f.width, f.height FROM {frm} ORDER BY {order}", [*args, *order_args])]
+        return self.db.cached(("shapes", order, frm, tuple(args), tuple(order_args)), run)
 
     def set_look(self, kind: str, item_id: int, icon=..., color=...) -> None:
         """A folder's or album's icon and colour in the sidebar. icon: svg:<name>, n:<0-99> or e:<an emoji>; color: #rrggbb; None for the default."""
@@ -459,8 +470,8 @@ class Library:
     def days(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", group: str | None = None) -> list[dict]:
         """How many files each day holds, in the grid's order, so it can put a heading over each day
         without fetching every page. Only for the date sorts, and not while the grid is grouped otherwise (groups())."""
-        if sort not in ("newest", "oldest") or group in GROUPS:
-            return []
+        if sort not in ("newest", "oldest") or group in GROUPS or search.similar_to(q) is not None:
+            return []  # (a similar: search is listed most alike first: no days)
         frm, args = self._from(folder, kind, q, sort)
 
         def run():

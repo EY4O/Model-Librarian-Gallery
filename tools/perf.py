@@ -56,8 +56,8 @@ def build(lib: Library, n: int, seed: int = 1, measure: bool = True) -> None:
             if rnd.random() < .08:
                 marks.append((i + 1, rnd.randint(1, 5), int(rnd.random() < .3), "user", now))
         with lib.db.write() as c:
-            c.executemany("INSERT INTO files (id, folder_id, rel, name, ext, kind, size, mtime, fp, width, height, first_seen, last_seen, thumb, meta, phash)"
-                          " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            c.executemany("INSERT INTO files (id, folder_id, rel, name, ext, kind, size, mtime, fp, width, height, first_seen, last_seen, thumb, meta, phash, look)"
+                          " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [(*r, rnd.randbytes(48)) for r in rows])
             c.executemany("INSERT INTO generations (file_id, source, positive, negative, seed, steps, cfg, sampler, scheduler, width, height, denoise, clip_skip, model, nodes)"
                           " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", gens)
             c.executemany("INSERT INTO uses (file_id, kind, name, file, hash, strength, clip) VALUES (?,?,?,?,?,?,?)", uses)
@@ -136,6 +136,8 @@ def main():
         timed("a character's page", lambda: lib.character(1), runs=2)
         timed("To review", lambda: lib.review_queue(None), runs=2)
         timed("Duplicates", lib.duplicates, runs=1)
+        some = lib.files(0, 1)["items"][0]["id"]
+        timed("Find similar (similar:<id>, the first page)", lambda: lib.files(0, 300, q=f"similar:{some}"))
         timed("select a whole search (lora:lora_001)", lambda: lib.resolve({"view": {"q": "lora:lora_001"}}))
         timed("suggest  lora:lora_0", lambda: lib.suggest("lora", "lora_0"))
         timed("a file's details", lambda: lib.info(a.files // 2))
