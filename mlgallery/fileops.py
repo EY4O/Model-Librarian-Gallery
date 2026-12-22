@@ -19,7 +19,7 @@ import shutil
 import sqlite3
 import time
 
-from . import scan
+from . import inuse, scan
 
 TRASH = ".mlg-trash"
 MAX_ITEMS = 20000
@@ -101,13 +101,15 @@ def _same_drive(a: str, b: str) -> bool:
         return os.path.splitdrive(os.path.abspath(a))[0].lower() == os.path.splitdrive(os.path.abspath(b))[0].lower()
 
 
-def _move_file(src: str, dst: str) -> None:
-    """Rename on one drive; elsewhere copy, check, then remove the original. Never overwrites."""
+def _move_file(src: str, dst: str, wait: inuse.Patience | None = None) -> None:
+    """Rename on one drive; elsewhere copy, check, then remove the original. Never overwrites. A file in use is waited for
+    a moment (wait: the operation's own patience, shared by its files)."""
+    wait = wait or inuse.Patience()
     if os.path.exists(dst):
         raise OpError(f"{dst} is already there")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if _same_drive(src, os.path.dirname(dst)):
-        os.rename(src, dst)
+        wait(os.rename, src, dst)
         return
     tmp = dst + ".mlg-part"
     shutil.copy2(src, tmp)
@@ -116,12 +118,12 @@ def _move_file(src: str, dst: str) -> None:
         os.remove(tmp)
         raise OpError(f"the copy of {os.path.basename(src)} didn't match: the original was left where it is")
     try:
-        os.rename(tmp, dst)  # (never over a file: one saved there during the copy, a new generation say, stays)
+        wait(os.rename, tmp, dst)  # (never over a file: one saved there during the copy, a new generation say, stays)
     except FileExistsError:
         os.remove(tmp)
         raise OpError(f"{os.path.basename(dst)} appeared in {os.path.dirname(dst)} during the copy: the original was left where it is")
     try:
-        os.remove(src)
+        wait(os.remove, src)
     except OSError:
         os.remove(dst)  # the original couldn't go (in use?): don't leave two of it
         raise
@@ -239,6 +241,7 @@ def move(db, ids, dest_folder: int, sub: str = "") -> dict:
     if not plan["count"]:
         raise OpError("Nothing to move: those files are already there, or not reachable.")
     done, failed = [], []
+    wait = inuse.Patience()
     moved: dict[int, dict] = {}  # photos (and files) moved, by id: a Live Photo's video goes only after its photo
     with db.read() as c:
         roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
@@ -248,12 +251,12 @@ def move(db, ids, dest_folder: int, sub: str = "") -> dict:
             continue  # its photo didn't move: neither does it
         src, dst = _full(roots[it["from_folder"]], it["from_rel"]), _full(roots[it["to_folder"]], it["to_rel"])
         try:
-            _move_file(src, dst)
+            _move_file(src, dst, wait)
             if not _relocate(db, it["id"], it["to_folder"], it["to_rel"]):
                 _move_file(dst, src)  # the index has that name already (it changed meanwhile): put the file back
                 raise OpError("that name was taken meanwhile")
         except (OSError, OpError) as ex:
-            failed.append({"id": it["id"] if photo is None else photo, "error": str(ex)})
+            failed.append({"id": it["id"] if photo is None else photo, "error": inuse.why(ex)})
             if photo is not None:  # its video wouldn't go: the photo goes back, so the two stay together
                 p = moved.pop(photo)
                 try:
@@ -291,6 +294,7 @@ def trash(db, ids) -> dict:
             else:
                 groups[-1][1] = r  # a video comes right after its photo
     shown, unmarked = 0, []
+    wait = inuse.Patience()
     for r, video in groups:
         src = _full(r["root"], r["rel"])
         if r["missing"] not in PRESENT or not r["online"] or not os.path.isfile(src):
@@ -302,17 +306,17 @@ def trash(db, ids) -> dict:
                 trash_rel = f"{TRASH}/{stamp}/{f['rel']}"
                 dst = _full(f["root"], trash_rel)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                os.rename(_full(f["root"], f["rel"]), dst)  # inside its own folder: always the same drive
+                wait(os.rename, _full(f["root"], f["rel"]), dst)  # inside its own folder: always the same drive
                 moved.append({"id": f["id"], "folder": f["folder_id"], "rel": f["rel"], "trash_rel": trash_rel})
         except OSError as ex:
             for m in moved:  # the photo wouldn't go: its video comes back out
                 try:
-                    os.rename(_full(r["root"], m["trash_rel"]), _full(r["root"], m["rel"]))
+                    wait(os.rename, _full(r["root"], m["trash_rel"]), _full(r["root"], m["rel"]))
                     _tidy_trash(r["root"], m["trash_rel"])
                 except OSError:
                     done.append(m)  # it stays in the Trash, on its own
                     unmarked.append(m)
-            failed.append({"id": r["id"], "error": str(ex)})
+            failed.append({"id": r["id"], "error": inuse.why(ex)})
             continue
         moved.sort(key=lambda m: m["id"] != r["id"])  # the photo first: putting it back (Undo) brings its video with it
         done.extend(moved)
@@ -352,6 +356,7 @@ def _mark_restored(db, items: list[dict]) -> None:
 def restore(db, ids, *, as_op: bool = True) -> dict:
     """Back where they were (or beside it, " (2)", if something has taken the name meanwhile)."""
     done, failed = [], []
+    wait = inuse.Patience()
     with db.read() as c:
         pairs = _with_motion(c, [r for r in (_row(c, int(i)) for i in list(ids)[:MAX_ITEMS]) if r and r["missing"] == 2])
     names: dict[int, str] = {}  # the name each photo is put back under, for its Live Photo video
@@ -383,9 +388,9 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
                 dst = os.path.join(folder, name)
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            os.rename(src, dst)
+            wait(os.rename, src, dst)
         except OSError as ex:
-            failed.append({"id": r["id"], "error": str(ex)})
+            failed.append({"id": r["id"], "error": inuse.why(ex)})
             continue
         done.append({"id": r["id"], "folder": r["folder_id"], "rel": rel, "trash_rel": r["trash_rel"]})
         names[r["id"]] = rel.split("/")[-1]
@@ -506,7 +511,7 @@ def undo(db, op_id: int) -> dict:
     if kind == "move":
         with db.read() as c:
             roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
-        back, failed = 0, []
+        back, failed, wait = 0, [], inuse.Patience()
         for it in [i for i in reversed(data) if "with" not in i] + [i for i in reversed(data) if "with" in i]:
             if "with" in it and it["with"] in failed:
                 continue  # its photo couldn't go back: it stays with it
@@ -524,7 +529,7 @@ def undo(db, op_id: int) -> dict:
                 continue
             src, dst = _full(roots[it["to_folder"]], it["to_rel"]), _full(roots[it["from_folder"]], it["from_rel"])
             try:
-                _move_file(src, dst)
+                _move_file(src, dst, wait)
             except (OSError, OpError):
                 failed.append(it["id"])
                 continue

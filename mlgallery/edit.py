@@ -14,7 +14,7 @@ import time
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, scan
+from . import fileops, inuse, scan
 from .fileops import OpError
 
 EDITABLE = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tif", ".tiff"}
@@ -153,12 +153,22 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
     os.makedirs(os.path.dirname(backup), exist_ok=True)
     shutil.copy2(src, backup)
     _save(im, info, fmt, src + ".mlg-edit")
-    os.replace(src + ".mlg-edit", src)
+    try:
+        inuse.Patience(denied=True)(_over, src, src + ".mlg-edit")
+    except OSError as ex:  # (nothing changed: neither the edit nor the copy kept for undoing it stays behind)
+        os.remove(src + ".mlg-edit")
+        os.remove(backup)
+        fileops._tidy_trash(r["root"], backup_rel)
+        raise OpError(f"Windows wouldn't replace {r['name']} (is it open in another program?): {ex.strerror or ex}")
     os.utime(src, (st.st_atime, st.st_mtime))
     _refresh(db, r["id"], src)
     with db.write() as c:
         op = fileops.record(c, "edit", f"Edited {r['name']}", {"id": r["id"], "rel": r["rel"], "backup_rel": backup_rel})
     return {"op": op, "id": r["id"], "name": r["name"]}
+
+
+def _over(src: str, new: str) -> None:
+    os.replace(new, src)  # (src first: it's the one that may be in use)
 
 
 def undo(db, data: dict) -> dict:
@@ -176,7 +186,10 @@ def undo(db, data: dict) -> dict:
     if not os.path.isfile(backup):
         raise OpError("The original isn't kept any more, so this edit can't be undone.")
     st = os.stat(src)
-    os.replace(backup, src)
+    try:
+        inuse.Patience(denied=True)(_over, src, backup)
+    except OSError as ex:
+        raise OpError(f"Windows wouldn't replace {r['name']} (is it open in another program?): {ex.strerror or ex}")
     os.utime(src, (st.st_atime, st.st_mtime))
     fileops._tidy_trash(r["root"], data["backup_rel"])
     _refresh(db, r["id"], src)

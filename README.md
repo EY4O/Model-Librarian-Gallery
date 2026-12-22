@@ -278,6 +278,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.35.1** — Delete, move, rename and Undo work on a picture that's still loading or a video that's playing.
 - **1.35.0** — An installer: one download that installs the Gallery for you (no administrator), in the Start menu and Settings → Apps, with an uninstaller.
 - **1.34.0** — Import from a camera card: copied by day taken into a library folder, checked, what's there already skipped.
 - **1.33.0** — Video scrubbing on the tiles, a frame back or on with `,` and `.`, and Save this frame (a PNG with the video's workflow).

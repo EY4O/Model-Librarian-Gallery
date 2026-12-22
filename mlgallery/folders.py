@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import fileops, scan, watch
+from . import fileops, inuse, scan, watch
 from .fileops import OpError
 
 BAD = set('<>:"/\\|?*')
@@ -160,14 +160,15 @@ def _relocate(db, d: dict, rel: str, t: dict, to: str, how: str, *, record: bool
         if not case_only and c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\' LIMIT 1", (t["id"], _like(to))).fetchone():
             raise OpError(f"The library still has files it remembers in a folder called {_leaf(to)} there (missing, or in the Trash): pick another name.")
     watch.expect([src])
+    wait = inuse.Patience(denied=True)  # (a file open in it holds the folder too)
     try:
-        os.rename(src, dst)
+        wait(os.rename, src, dst)
     except OSError as ex:
         raise OpError(f"Windows wouldn't {'rename' if how == 'rename' else 'move'} it (is a file in it open in another program?): {ex.strerror or ex}")
     try:
         _shift(db, d["id"], rel, t["id"], to)
     except Exception:
-        os.rename(dst, src)  # the index wouldn't follow: the folder goes back, so the two agree
+        wait(os.rename, dst, src)  # the index wouldn't follow: the folder goes back, so the two agree
         raise
     fileops._note_empty(db, {(d["id"], _parent(rel))})  # (the folder it was in, if that's empty now)
     op = None

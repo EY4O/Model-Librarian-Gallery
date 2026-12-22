@@ -12,7 +12,7 @@ import os
 import re
 import time
 
-from . import fileops, scan
+from . import fileops, inuse, scan
 
 TOKEN = re.compile(r"\{(artist|date|n|name|model|seed|lora)(?::(\d))?\}")
 BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -109,7 +109,7 @@ def plan(db, ids, pattern: str, start: int = 1) -> dict:
             "preview": [{"from": it["from_rel"].split("/")[-1], "to": it["to_rel"].split("/")[-1]} for it in shown[:8]]}
 
 
-def _move(db, it: dict, back: bool = False) -> bool:
+def _move(db, it: dict, wait: inuse.Patience, back: bool = False) -> bool:
     src_rel, dst_rel = (it["to_rel"], it["from_rel"]) if back else (it["from_rel"], it["to_rel"])
     with db.read() as c:
         root = c.execute("SELECT path FROM folders WHERE id=?", (it["folder"],)).fetchone()
@@ -120,11 +120,11 @@ def _move(db, it: dict, back: bool = False) -> bool:
     if os.path.exists(dst) and os.path.normcase(src) != os.path.normcase(dst):
         return False
     try:
-        os.rename(src, dst)
+        wait(os.rename, src, dst)
     except OSError:
         return False
     if not fileops._relocate(db, it["id"], it["folder"], dst_rel, recredit=False):
-        os.rename(dst, src)
+        wait(os.rename, dst, src)
         return False
     return True
 
@@ -133,17 +133,17 @@ def apply(db, ids, pattern: str, start: int = 1) -> dict:
     p = plan(db, ids, pattern, start)
     if not p["count"]:
         raise fileops.OpError("Nothing to rename: those names are what the pattern gives already." if p["same"] else "Nothing to rename.")
-    done, failed, ok_photos = [], [], set()
+    done, failed, ok_photos, wait = [], [], set(), inuse.Patience()
     for it in p["items"]:
         if "with" in it and it["with"] not in ok_photos:
             continue  # its photo kept its name: so does it
-        if _move(db, it):
+        if _move(db, it, wait):
             done.append(it)
             if "with" not in it:
                 ok_photos.add(it["id"])
         elif "with" in it:  # its video couldn't follow: the photo goes back, so the two stay a pair
             photo = next(d for d in done if d["id"] == it["with"])
-            if _move(db, photo, back=True):
+            if _move(db, photo, wait, back=True):
                 done.remove(photo)
             failed.append(it["with"])
         else:
@@ -160,9 +160,9 @@ def apply(db, ids, pattern: str, start: int = 1) -> dict:
 
 
 def undo(db, data) -> dict:
-    back, failed = 0, []
+    back, failed, wait = 0, [], inuse.Patience()
     for it in reversed(data):
-        if _move(db, it, back=True):
+        if _move(db, it, wait, back=True):
             back += "with" not in it
         else:
             failed.append(it["id"])

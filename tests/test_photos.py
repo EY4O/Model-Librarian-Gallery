@@ -356,10 +356,10 @@ def test_a_live_photo_never_comes_apart_when_a_half_cant_go(lib, media, monkeypa
     heic = items(lib)["IMG_4.HEIC"]
     real_move = fileops._move_file
 
-    def busy_photo(src, dst):
+    def busy_photo(src, dst, *wait):
         if src.endswith(".HEIC"):
             raise OSError("in use")
-        real_move(src, dst)
+        real_move(src, dst, *wait)
     monkeypatch.setattr(fileops, "_move_file", busy_photo)
     r = fileops.move(lib.db, [heic["id"]], f["id"], "Dest")
     assert r["moved"] == 0 and [x["id"] for x in r["failed"]] == [heic["id"]]

@@ -17,7 +17,7 @@ import time
 from aiohttp import web
 
 from . import APP_NAME, VERSION
-from . import remote, tailnet
+from . import inuse, remote, tailnet
 from .library import Library
 from .update import Updater
 
@@ -1233,7 +1233,7 @@ async def inbox_original(request):
     e = await asyncio.to_thread(_lib(request).inbox.path_of, request.match_info["key"])
     if not e or not os.path.isfile(e["path"]):
         return _err("That download isn't there any more.", 404)
-    return web.FileResponse(e["path"], headers={"Cache-Control": "no-cache"})
+    return inuse.Sent(e["path"], headers={"Cache-Control": "no-cache"})
 
 
 async def open_url(request):
@@ -2411,6 +2411,13 @@ async def original(request):
     except ValueError:
         return _err("bad id")
     path = await asyncio.to_thread(_lib(request).file_path, fid)
+    moving = False
+    for _ in range(100):  # (being moved, renamed or put in the Trash right now: from its new place, once it's there)
+        if not path or not (inuse.leaving(path) or (moving and not os.path.isfile(path))):
+            break
+        moving = True
+        await asyncio.sleep(0.05)
+        path = await asyncio.to_thread(_lib(request).file_path, fid)
     if not path or not os.path.isfile(path):
         return _err("That file isn't there any more.", 404)
     from .thumbs import NOT_IN_BROWSER, jpeg_copy
@@ -2424,7 +2431,7 @@ async def original(request):
         shown = await asyncio.to_thread(_lib(request).thumbs.display, fid)  # HEIC, TIFF: a large WebP of it
         if shown:
             return web.FileResponse(shown, headers={"Cache-Control": "no-cache", "Content-Type": "image/webp"})
-    return web.FileResponse(path, headers={"Cache-Control": "no-cache"})  # ranges supported: videos seek
+    return inuse.Sent(path, headers={"Cache-Control": "no-cache"})  # ranges supported: videos seek
 
 
 async def serve(lib: Library, port: int = 0, token: str | None = None, pick_folder=None, quit=None, relaunch=None, tray=None, drag_files=None):
