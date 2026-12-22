@@ -1,0 +1,86 @@
+# A trial: what breaks on a Mac and on Linux? The app isn't changed for it, and nothing is released. It runs only on
+# the branch trial/mac-linux; tests.yml (Windows) stays as it is. Failures here are the result, not a mistake to hide.
+name: Trial (Mac and Linux)
+on:
+  push:
+    branches: [trial/mac-linux]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: Model-Librarian-Gallery
+
+jobs:
+  trial:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest] # (macos-latest: Apple silicon)
+        part: [core, start, interface]
+    env:
+      RESULTS: ${{ github.workspace }}/results
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: Model-Librarian-Gallery
+          fetch-depth: 0 # all of its history: a test reads an old release's notes
+          persist-credentials: false
+      - uses: actions/checkout@v7 # beside it, as in the suite folder: the files the two share are compared
+        with:
+          repository: EY4O/ComfyUI-Model-Librarian
+          path: ComfyUI-Model-Librarian
+          fetch-depth: 0 # the commit they were copied from, not its newest
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install ffmpeg
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then HOMEBREW_NO_AUTO_UPDATE=1 brew install --quiet ffmpeg
+          else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; fi
+          ffmpeg -version | sed -n 1p
+      - name: Install the packages (requirements-dev.txt, and pytest-timeout for this trial)
+        run: |
+          python -m pip install -q -r requirements-dev.txt pytest-timeout
+          mkdir -p "$RESULTS"
+          { uname -a; python -VV; python -m pip freeze; } | tee "$RESULTS/machine.txt"
+
+      - name: Core tests
+        if: matrix.part == 'core'
+        run: python .github/trial/run_tests.py --out "$RESULTS" --jobs 2 --skip test_ui.py test_installer.py
+
+      - name: Start check
+        if: matrix.part == 'start'
+        timeout-minutes: 15
+        run: python .github/trial/start_check.py --out "$RESULTS"
+
+      # tests/edge.py asks for `msedge` on PATH and closes it with Windows' `taskkill`: .github/trial/bin has a stand-in
+      # for each, so the tests themselves are the ones that run on Windows
+      - name: Interface tests (headless Edge)
+        if: matrix.part == 'interface'
+        run: |
+          chmod +x .github/trial/bin/*
+          export PATH="$PWD/.github/trial/bin:$PATH"
+          msedge --version | tee -a "$RESULTS/machine.txt"
+          python .github/trial/run_tests.py --out "$RESULTS" --jobs 1 --test-timeout 240 --file-timeout 2400 --only test_ui.py test_ui_places.py test_ui_failures.py test_ui_ways.py
+
+      - name: The whole output and the JUnit XML
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: trial-${{ matrix.part }}-${{ matrix.os }}
+          path: results
+          if-no-files-found: warn

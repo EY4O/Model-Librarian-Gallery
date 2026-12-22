@@ -1,0 +1,11 @@
+#!/bin/sh
+# The trial's `msedge`: the runner's own Microsoft Edge, or Chrome where there's none. (exec: the caller's process id is the browser's.)
+for b in "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" /usr/bin/microsoft-edge \
+         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" /usr/bin/google-chrome; do
+  if [ -x "$b" ]; then
+    if [ "$(uname)" = Darwin ]; then exec "$b" --use-mock-keychain "$@"; fi
+    exec "$b" --no-sandbox --password-store=basic "$@"
+  fi
+done
+echo "No Edge or Chrome on this machine" >&2
+exit 127

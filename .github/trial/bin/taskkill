@@ -1,0 +1,10 @@
+#!/bin/sh
+# The trial's `taskkill /F /T /PID <id>`: that process and everything it started.
+while [ $# -gt 0 ]; do
+  if [ "$1" = /PID ]; then root=$2; fi
+  shift
+done
+[ -n "$root" ] || exit 1
+tree() { for c in $(pgrep -P "$1"); do tree "$c"; done; echo "$1"; }
+kill -9 $(tree "$root") 2>/dev/null
+exit 0
