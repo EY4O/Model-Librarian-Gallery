@@ -17,7 +17,7 @@ import time
 from aiohttp import web
 
 from . import APP_NAME, VERSION
-from . import inuse, remote, tailnet
+from . import inuse, remote, search, tailnet
 from .library import Library
 from .update import Updater
 
@@ -797,14 +797,15 @@ async def scan_all(request):
 def _view(q) -> dict:
     """The view's filters from the query: the same for the files and their day headings."""
     return {"sort": q.get("sort", "newest"), "folder": int(q["folder"]) if q.get("folder", "").isdigit() else None,
-            "kind": q.get("kind") or None, "q": q.get("q", "")[:2000], "group": q.get("group") or None, "stacked": q.get("stack") == "1"}
+            "kind": q.get("kind") or None, "q": search.fits(q.get("q", "")), "group": q.get("group") or None, "stacked": q.get("stack") == "1"}
 
 
 async def files(request):
     q = request.query
+    v = _view(q)
     try:
         res = await asyncio.to_thread(_lib(request).files, int(q.get("offset", 0)), int(q.get("limit", 200)),
-                                      seed=int(q.get("seed", 0)), **_view(q))
+                                      seed=int(q.get("seed", 0)), **v)
     except ValueError:
         return _err("bad paging")
     return web.json_response(res)
@@ -1280,7 +1281,7 @@ async def sort_reset(request):
     b = await _body(request)
     v = b.get("view") if isinstance(b.get("view"), dict) else {}
     n = await asyncio.to_thread(_lib(request).sort_reset, str(v.get("sort") or "newest"), int(v["folder"]) if str(v.get("folder", "")).isdigit() else None,
-                                v.get("kind") or None, str(v.get("q") or "")[:2000])
+                                v.get("kind") or None, search.fits(v.get("q")))
     return web.json_response({"reset": n})
 
 
@@ -2441,7 +2442,7 @@ async def original(request):
 async def serve(lib: Library, port: int = 0, token: str | None = None, pick_folder=None, quit=None, relaunch=None, tray=None, drag_files=None):
     """Start serving on 127.0.0.1 -> (runner, port, token)."""
     app = make_app(lib, token, pick_folder=pick_folder, quit=quit, relaunch=relaunch, tray=tray, drag_files=drag_files)
-    runner = web.AppRunner(app, access_log=None)
+    runner = web.AppRunner(app, access_log=None, max_line_size=65536)  # (a long search, in an alphabet that takes nine letters for one)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)
     await site.start()

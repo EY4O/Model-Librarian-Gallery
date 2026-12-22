@@ -115,6 +115,16 @@ class Patience:
                     del _leaving[key]
 
 
+def has_bin(path: str) -> bool:
+    """Does the drive this is on have a Recycle Bin? (Network and removable ones don't: what's sent there from them is gone.)
+    Asked of Windows, not of the drive, so one that doesn't answer isn't waited for."""
+    if os.name != "nt":
+        return True
+    import ctypes
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    return ctypes.windll.kernel32.GetDriveTypeW(ctypes.c_wchar_p(drive + os.sep)) not in (2, 4)  # DRIVE_REMOVABLE, DRIVE_REMOTE
+
+
 def recycle(path: str, wait: Patience) -> None:
     """To the Windows Recycle Bin, waiting for it like a move does."""
     from send2trash import send2trash

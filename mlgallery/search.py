@@ -32,6 +32,18 @@ import datetime
 import functools
 import re
 import time
+import unicodedata
+
+MAX = 4000  # letters in a search, at most
+
+
+def fits(q) -> str:
+    """A search as text; ValueError when it's too long. Never cut short: the part left could find more than you asked for."""
+    q = str(q or "")
+    if len(q) > MAX:
+        raise ValueError(f"That search is too long ({len(q):,} letters; {MAX:,} at most).")
+    return q
+
 
 TOKEN = re.compile(r'(-?)(?:(\w+):)?(?:"([^"]*)"?|(\S+))')
 KEYS = {"model", "lora", "tag", "rating", "is", "has", "no", "sampler", "scheduler", "seed", "steps", "neg", "vae", "ext",
@@ -135,7 +147,9 @@ def build(q: str, db=None, _depth: int = 0) -> tuple[list[str], list]:
     if all(it[0] == "t" for it in items):
         return _flat([it[1] for it in items], db, _depth)
     sql, args = _node(_parse(items), db, _depth)
-    return ([sql] if sql else []), args
+    # (in brackets: the view's own conditions - its folder, not in the Trash - are joined to it with AND, which an OR
+    # left bare would let its other side out of)
+    return ([f"({sql})"] if sql else []), args
 
 
 def _node(n, db, depth) -> tuple[str | None, list]:
@@ -143,7 +157,7 @@ def _node(n, db, depth) -> tuple[str | None, list]:
     kind, parts = n
     if kind == "not":
         sql, args = _node(parts, db, depth)
-        return (f"NOT ({sql})" if sql else "0"), args
+        return (f"({sql}) IS NOT TRUE" if sql else "0"), args  # (not NOT: a picture has no duration, and NOT unknown is unknown)
     if kind == "or":
         sqls, args = [], []
         for p in parts:
@@ -273,11 +287,27 @@ def _text(v: str) -> tuple[str, list]:
     v = v.strip()
     if len(v) > 2 and v.startswith("/") and v.endswith("/"):
         return ("{col} REGEXP ?", [v[1:-1]]) if pattern(v[1:-1]) else ("0", [])
+    col, v = _folded("{col}", v)
     if len(v) > 1 and v.startswith("="):
-        return "{col} = ? COLLATE NOCASE", [v[1:]]
+        return f"{col} = ? COLLATE NOCASE", [v[1:]]
     if "*" in v:
-        return "{col} LIKE ? ESCAPE '\\'", ["%".join(_like(p) for p in v.split("*"))]
-    return "{col} LIKE ? ESCAPE '\\'", [f"%{_like(v)}%"]
+        return f"{col} LIKE ? ESCAPE '\\'", ["%".join(_like(p) for p in v.split("*"))]
+    return f"{col} LIKE ? ESCAPE '\\'", [f"%{_like(v)}%"]
+
+
+def fold(s):
+    """Text with its capitals (É, П) and the ways an accent can be written made alike (db.py gives every connection it)."""
+    return unicodedata.normalize("NFC", s).casefold() if isinstance(s, str) else s
+
+
+def _folded(col: str, v: str) -> tuple[str, str]:
+    """The column and the text to compare. SQLite ignores the case of A-Z only: past those, both are folded first
+    (not always: it's a call back here for every file)."""
+    return (col, v) if v.isascii() else (f"fold({col})", fold(v))
+
+
+# Chinese, Japanese and Thai don't put spaces between words: the word index has a whole sentence as one word
+_UNSPACED = re.compile("[\u0e00-\u0eff\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 
 
 def _when(v: str):
@@ -336,7 +366,7 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
         if key and key.startswith("-"):  # -tag:x: everything but what tag:x picks
             w, a = build(f'{key[1:]}:"{v}"' if " " in v else f"{key[1:]}:{v}", db, _depth)
             if w:
-                where.append(f"NOT ({' AND '.join(w)})")
+                where.append(f"({' AND '.join(w)}) IS NOT TRUE")  # (a file with no value there isn't one of them)
                 args += a
             continue
         if key is None:
@@ -427,7 +457,8 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
         elif key == "path":  # a subfolder (rel paths use /), with the folders inside it
             p = "/".join(x.strip() for x in v.replace("\\", "/").split("/") if x.strip())
             if p:
-                where.append("f.rel LIKE ? ESCAPE '\\'")
+                col, p = _folded("f.rel", p)
+                where.append(f"{col} LIKE ? ESCAPE '\\'")
                 args.append(f"{_like(p)}/%")
         elif key == "album":
             where.append("f.id IN (SELECT af.file_id FROM album_files af JOIN albums al ON al.id=af.album_id WHERE af.removed=0 AND al.name = ? COLLATE NOCASE)")
@@ -457,10 +488,12 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
             where.append(f"{DATES[key]} >= ? AND {DATES[key]} < ?")
             args += span
         elif key == "tag" and "*" in v:  # tag:dusk*: the tags beginning so (*dusk, *dusk*: ending, holding)
-            where.append("f.id IN (SELECT ft.file_id FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.removed=0 AND t.name LIKE ? ESCAPE '\\')")
+            col, v = _folded("t.name", v)
+            where.append(f"f.id IN (SELECT ft.file_id FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.removed=0 AND {col} LIKE ? ESCAPE '\\')")
             args.append("%".join(_like(p) for p in v.split("*")))
         elif key == "tag":
-            where.append("f.id IN (SELECT ft.file_id FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.removed=0 AND t.name = ? COLLATE NOCASE)")
+            col, v = _folded("t.name", v)
+            where.append(f"f.id IN (SELECT ft.file_id FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.removed=0 AND {col} = ? COLLATE NOCASE)")
             args.append(v)
         elif key == "rating":
             if v.strip() in ("0", "none"):
@@ -581,7 +614,13 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
         elif key == "ext":
             where.append("f.ext = ?")
             args.append("." + v.lower().lstrip("."))
-    for words_, col in ((words, "{name prompt models tags}"), (neg_words, "negative")):
+    for words_, col, cols in ((words, "{name prompt models tags}", ("name", "prompt", "models", "tags")), (neg_words, "negative", ("negative",))):
+        for w in [w for w in words_ if _UNSPACED.search(w)]:  # looked for anywhere in the text, not as a word of it
+            words_ = [x for x in words_ if x is not w]
+            neg = w.startswith("-") and len(w) > 1
+            where.append(f"f.id {'NOT ' if neg else ''}IN (SELECT rowid FROM search WHERE {' OR '.join(f'{x} LIKE ?' for x in cols)})".replace(
+                "LIKE ?", "LIKE ? ESCAPE '\\'"))
+            args += [f"%{_like(w[1:] if neg else w)}%"] * len(cols)
         want, out = _terms(words_)
         if want:
             where.append("f.id IN (SELECT rowid FROM search WHERE search MATCH ?)")

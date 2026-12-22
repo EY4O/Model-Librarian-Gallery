@@ -8,17 +8,21 @@
 - When: a trigger notes each file whose rating, tags, flag, note or characters change (only while sidecars are on);
   a writer in the background writes those a moment later. Turning them on writes them for every file with
   something to say. Turning them off leaves the sidecars where they are.
-- A sidecar another program wrote (darktable keeps its edits in one) is added to, never replaced: only the fields
-  above are the Gallery's, everything else in it stays. One the Gallery wrote moves with its file (moved, renamed,
-  to the Trash), and goes to the Recycle Bin after it when the Trash is emptied; one it did not write moves too, but
+- A sidecar another program wrote (darktable keeps its edits in one), or wrote into since, is added to, never replaced:
+  your rating and note here take the place of its own, your tags join its keywords, and the rest stays. What the Gallery
+  put in (xmp_written.wrote) is all it ever takes out again. One the Gallery wrote alone moves with its file (moved,
+  renamed, to the Trash), and goes to the Recycle Bin after it when the Trash is emptied; one it did not moves too, but
   is never deleted.
 - Read back: "Bring in from sidecars" takes the rating, tags and note from "name.ext.xmp" or "name.xmp" for files
   that have none of their own yet (pictures rated in Lightroom, say).
 """
 from __future__ import annotations
 
+import errno
 import io
+import json
 import os
+import shutil
 import threading
 import xml.etree.ElementTree as ET
 
@@ -84,8 +88,40 @@ def _theirs(data: bytes) -> tuple[ET.Element, dict]:
     return ET.fromstring(data), prefixes
 
 
-def render(f: dict, existing: bytes | None = None) -> bytes:
-    """The sidecar: ours alone, or `existing` with only our fields changed. ValueError: `existing` isn't XMP we can read."""
+def said(f: dict) -> dict:
+    """What a sidecar with these facts has of ours: {rating, subjects, tree, note} (kept as xmp_written.wrote)."""
+    out = {"rating": f.get("rating"), "subjects": list(dict.fromkeys((f.get("tags") or []) + (f.get("characters") or []))),
+           "tree": [f"Characters|{n}" for n in f.get("characters") or []], "note": f.get("note")}
+    return {k: v for k, v in out.items() if v}
+
+
+ALL = {"rating": ..., "subjects": ..., "tree": ..., "note": ...}  # (everything in those fields was the Gallery's: sidecars from before 1.35.4)
+
+
+def _rating(d) -> str | None:
+    r = d.get(f"{{{XMP}}}Rating")
+    if r is None:
+        el = d.find(f"{{{XMP}}}Rating")
+        r = el.text if el is not None else None
+    return r
+
+
+def _items(d, tag: str) -> list[str]:
+    el = d.find(tag)
+    return [li.text.strip() for li in el.iter(f"{{{RDF}}}li") if li.text and li.text.strip()] if el is not None else []
+
+
+def _drop(descs, tag: str) -> None:
+    for d in descs:
+        d.attrib.pop(tag, None)
+        for child in d.findall(tag):
+            d.remove(child)
+
+
+def render(f: dict, existing: bytes | None = None, wrote: dict | None = None) -> bytes:
+    """The sidecar: ours alone, or `existing` with ours added: a rating or note of ours takes the place of the one there,
+    our tags join the keywords there, and of what's there only what we put in earlier (wrote: said(), as it was then) is
+    ever taken out. ValueError: `existing` isn't XMP we can read."""
     prefixes = dict(PREFIXES)
     if existing:
         root, theirs = _theirs(existing)
@@ -97,11 +133,30 @@ def render(f: dict, existing: bytes | None = None) -> bytes:
             raise ValueError("not XMP")
         descs = rdf.findall(f"{{{RDF}}}Description")
         for d in descs:
-            for k in [k for k in d.attrib if k in OURS or k.startswith(f"{{{MLG}}}")]:
+            for k in [k for k in d.attrib if k.startswith(f"{{{MLG}}}")]:
                 del d.attrib[k]
-            for child in [ch for ch in d if ch.tag in OURS or ch.tag.startswith(f"{{{MLG}}}")]:
+            for child in [ch for ch in d if ch.tag.startswith(f"{{{MLG}}}")]:
                 d.remove(child)
         desc = descs[0] if descs else ET.SubElement(rdf, f"{{{RDF}}}Description", {f"{{{RDF}}}about": ""})
+        old, now = wrote or {}, said(f)
+
+        def were_ours(field: str, there: str) -> bool:
+            return old.get(field) is ... or old.get(field) is not None and str(old[field]).strip() == there.strip()
+        theirs_now = next((r for r in map(_rating, descs) if r is not None), None)
+        if now.get("rating") or theirs_now is not None and were_ours("rating", theirs_now):
+            _drop(descs, f"{{{XMP}}}Rating")
+        note = next((x[0] for x in (_items(d, f"{{{DC}}}description") for d in descs) if x), None)
+        if now.get("note") or note is not None and were_ours("note", note):
+            _drop(descs, f"{{{DC}}}description")
+        for field, tag in (("subjects", f"{{{DC}}}subject"), ("tree", f"{{{LR}}}hierarchicalSubject")):
+            there = [x for d in descs for x in _items(d, tag)]
+            ours = there if old.get(field) is ... else old.get(field) or []
+            keep = [x for x in there if x not in ours]
+            merged = list(dict.fromkeys(keep + (now.get(field) or [])))
+            if merged != there:
+                _drop(descs, tag)
+                if merged:
+                    _bag(desc, tag, merged)
     else:
         root = ET.Element(f"{{{X}}}xmpmeta", {f"{{{X}}}xmptk": f"Model Librarian Gallery {VERSION}"})
         rdf = ET.SubElement(root, f"{{{RDF}}}RDF")
@@ -112,11 +167,10 @@ def render(f: dict, existing: bytes | None = None) -> bytes:
         desc.set(f"{{{MLG}}}Favorite", "True")
     if f.get("picked"):
         desc.set(f"{{{MLG}}}Picked", "True")
-    subjects = list(dict.fromkeys((f.get("tags") or []) + (f.get("characters") or [])))
-    if subjects:
-        _bag(desc, f"{{{DC}}}subject", subjects)
-    if f.get("characters"):
-        _bag(desc, f"{{{LR}}}hierarchicalSubject", [f"Characters|{n}" for n in f["characters"]])
+    if not existing:
+        for field, tag in (("subjects", f"{{{DC}}}subject"), ("tree", f"{{{LR}}}hierarchicalSubject")):
+            if said(f).get(field):
+                _bag(desc, tag, said(f)[field])
     if f.get("note"):
         _bag(desc, f"{{{DC}}}description", [f["note"]], "Alt")
     for p, uri in prefixes.items():
@@ -127,8 +181,19 @@ def render(f: dict, existing: bytes | None = None) -> bytes:
 
 
 def is_ours(data: bytes) -> bool:
-    """Written by the Gallery from the start (its own toolkit line), not someone else's it added to."""
-    return b'x:xmptk="Model Librarian Gallery' in data[:600]
+    """The Gallery's alone: written by it (its own toolkit line), and nothing in it another program has put there since."""
+    if b'x:xmptk="Model Librarian Gallery' not in data[:600]:
+        return False
+    try:
+        rdf = ET.fromstring(data).find(f"{{{RDF}}}RDF")
+    except ET.ParseError:
+        return False
+    if rdf is None or len(rdf) != 1:
+        return False
+
+    def known(k: str) -> bool:
+        return k in OURS or k.startswith(f"{{{MLG}}}") or k == f"{{{RDF}}}about"
+    return all(known(k) for k in rdf[0].attrib) and all(known(ch.tag) for ch in rdf[0])
 
 
 def read(path: str) -> dict:
@@ -142,10 +207,7 @@ def read(path: str) -> dict:
             continue
         out: dict = {}
         for d in root.iter(f"{{{RDF}}}Description"):
-            r = d.get(f"{{{XMP}}}Rating")
-            if r is None:
-                el = d.find(f"{{{XMP}}}Rating")
-                r = el.text if el is not None else None
+            r = _rating(d)
             try:
                 if r is not None and -1 <= int(float(r)) <= 5:
                     out.setdefault("rating", int(float(r)))
@@ -169,6 +231,18 @@ def _write_atomic(path: str, data: bytes) -> None:
     with open(tmp, "wb") as fh:
         fh.write(data)
     os.replace(tmp, path)
+
+
+def _follow(old: str, new: str) -> None:
+    """A sidecar goes where its file went, to another drive too."""
+    try:
+        os.replace(old, new)
+    except OSError as ex:
+        if ex.errno != errno.EXDEV and getattr(ex, "winerror", None) != 17:
+            raise
+        shutil.copy2(old, new + ".part")
+        os.replace(new + ".part", new)
+        os.remove(old)
 
 
 class Writer:
@@ -231,7 +305,7 @@ class Writer:
             ids = [r[0] for r in c.execute("SELECT file_id FROM xmp_dirty LIMIT ?", (BATCH,))]
             todo = []
             for fid in ids:
-                prev = c.execute("SELECT path, created FROM xmp_written WHERE file_id=?", (fid,)).fetchone()
+                prev = c.execute("SELECT path, created, wrote FROM xmp_written WHERE file_id=?", (fid,)).fetchone()
                 todo.append((fid, facts(c, fid), prev))
         for (path,) in gone:  # (the file emptied from the Trash: our own sidecar goes to the Recycle Bin after it)
             try:
@@ -248,26 +322,30 @@ class Writer:
         with self.db.write() as c:
             if gone:
                 c.executemany("DELETE FROM xmp_gone WHERE path=?", gone)
-            for fid, rec in done:
-                c.execute("DELETE FROM xmp_dirty WHERE file_id=?", (fid,))
+            for (fid, rec), (_, f, _) in zip(done, todo):
+                if facts(c, fid) == f:  # (else it changed while this was written: written again next)
+                    c.execute("DELETE FROM xmp_dirty WHERE file_id=?", (fid,))
                 if rec is None:
                     continue
                 if rec == "forget":
                     c.execute("DELETE FROM xmp_written WHERE file_id=?", (fid,))
                 else:
-                    c.execute("INSERT OR REPLACE INTO xmp_written (file_id, path, created) VALUES (?, ?, ?)", (fid, rec[0], int(rec[1])))
+                    c.execute("INSERT OR REPLACE INTO xmp_written (file_id, path, created, wrote) VALUES (?, ?, ?, ?)", (fid, rec[0], int(rec[1]), json.dumps(said(f))))
         return bool(gone or ids)
 
     def _one(self, fid: int, f: dict, prev):
         """-> (path, created) to remember, "forget", or None (as it was)."""
+        if not f and not prev:
+            return None  # (nothing to say, and nothing of ours there: whatever is beside it isn't touched)
         path = self.where(fid)
         if not path:
             return None  # (a drive away: written when something changes again)
         dest = sidecar(path)
         created = bool(prev and prev[1])
+        wrote = {} if not prev else ALL if prev["wrote"] is None else json.loads(prev["wrote"])
         try:
             if prev and prev[0] != dest and os.path.isfile(prev[0]) and not os.path.exists(dest):
-                os.replace(prev[0], dest)  # (the file moved, was renamed or went to the Trash: its sidecar goes with it)
+                _follow(prev[0], dest)  # (the file moved, was renamed or went to the Trash: its sidecar goes with it)
             existing = None
             if os.path.isfile(dest):
                 with open(dest, "rb") as fh:
@@ -275,24 +353,25 @@ class Writer:
             if not f:
                 if existing is None:
                     return "forget" if prev else None
-                if created or is_ours(existing):
+                if is_ours(existing):
                     os.remove(dest)  # (nothing to say any more, and it was only ever ours)
                     return "forget"
-                _write_atomic(dest, render(f, existing))  # (someone else's: only our fields taken out)
+                if wrote:
+                    _write_atomic(dest, render(f, existing, wrote))  # (someone else's: only what we put in taken out)
                 return (dest, False)
             if existing is not None and not is_ours(existing):
                 try:
-                    data = render(f, existing)
+                    data = render(f, existing, wrote)
                 except (ValueError, ET.ParseError):
                     self.failed += 1
                     return None  # (one we can't read: left alone)
                 _write_atomic(dest, data)
                 self.written += 1
-                return (dest, created)
+                return (dest, False)
             _write_atomic(dest, render(f))
             self.written += 1
             return (dest, created or existing is None or is_ours(existing))
-        except OSError:
+        except (OSError, ValueError, ET.ParseError):
             self.failed += 1
             return None
 

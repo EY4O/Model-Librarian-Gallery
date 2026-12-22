@@ -207,7 +207,7 @@ def test_delete_a_video_while_it_plays(server, tmp_path):
                 await e.wait("document.querySelector('.toast')?.textContent.includes('moved to the Trash')", timeout=10)
                 assert not clip.exists()
                 await e.key("z", ctrlKey=True)
-                await e.wait("document.querySelector('.toast')?.textContent === 'Undone.'", timeout=10)
+                await e.wait("document.querySelector('.toast')?.textContent.startsWith('Undone')", timeout=10)
                 assert clip.exists()
                 assert not await e.js("(window.__errors || []).length")
         asyncio.run(go())
@@ -886,10 +886,10 @@ def test_delete_in_the_viewer_and_select_all(server):
             trashed = {i["name"] for i in api("/files?sort=trashed")["items"]}
             assert trashed == {first, second}
             await e.key("z", ctrlKey=True)
-            await e.wait("document.querySelector('.toast')?.textContent === 'Undone.'")
+            await e.wait("document.querySelector('.toast')?.textContent.startsWith('Undone')")
             await e.js("document.querySelector('.toast').remove(); true")
             await e.key("z", ctrlKey=True)
-            await e.wait("document.querySelector('.toast')?.textContent === 'Undone.'")
+            await e.wait("document.querySelector('.toast')?.textContent.startsWith('Undone')")
             assert api("/status")["trash"] == 0
             await e.key("Escape")
             await e.wait("document.getElementById('viewer').hidden")
@@ -1335,7 +1335,7 @@ def test_rotate_in_the_viewer_and_undo(server):
             assert (info["width"], info["height"]) == (png["height"], png["width"])
             assert info["generation"]["positive"]  # the prompt and workflow came through
             await e.js("document.querySelector('.toast .btn').click(); true")  # Undo
-            await e.wait("document.querySelector('.toast')?.textContent === 'Undone.'")
+            await e.wait("document.querySelector('.toast')?.textContent.startsWith('Undone')")
             assert api(f"/file/{png['id']}/info")["width"] == png["width"]
             # Enter saves a copy beside it; the original stays as it was, and Undo moves the copy to the Trash
             total = api("/files")["total"]
@@ -1346,7 +1346,7 @@ def test_rotate_in_the_viewer_and_undo(server):
             await e.wait("document.querySelector('.toast')?.textContent.includes('(edited)')")
             assert api("/files")["total"] == total + 1 and api(f"/file/{png['id']}/info")["width"] == png["width"]
             await e.js("document.querySelector('.toast .btn').click(); true")
-            await e.wait("document.querySelector('.toast')?.textContent === 'Undone.'")
+            await e.wait("document.querySelector('.toast')?.textContent.startsWith('Undone')")
             assert api("/files")["total"] == total
             # crop mode: the box and its size; Esc leaves it
             await e.key("C", shiftKey=True)

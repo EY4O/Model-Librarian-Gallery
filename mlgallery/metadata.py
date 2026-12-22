@@ -13,6 +13,7 @@ import threading
 import time
 import zlib
 
+from .later import Later, passing
 from .meta import imagemeta, recipe_parse, videometa
 
 MAX_READ = 96 * 1024 * 1024  # an image bigger than this isn't read for metadata (nothing generated is this big)
@@ -89,9 +90,15 @@ def _name(ref) -> str | None:
     return re.sub(r"\.(safetensors|ckpt|pt|pth|bin|gguf|sft)$", "", str(name).replace("\\", "/").split("/")[-1], flags=re.I) if name else None
 
 
+_MADE = re.compile(r"\bSteps:\s*\d|\bNegative prompt:")  # what A1111 and Forge write in a JPEG's comment always has one of
+
+
 def parse(path: str, kind: str) -> dict | None:
     """-> what made this file, or None when it holds no generation data."""
     text = read_text(path, kind)
+    said = text.get("UserComment")
+    if isinstance(said, str) and not text.get("parameters") and not _MADE.search(said) and not said.lstrip().startswith("{"):
+        text = {k: v for k, v in text.items() if k != "UserComment"}  # (a photo's comment, "Screenshot" say: not a prompt)
     if not text:
         return None
     try:
@@ -146,6 +153,8 @@ def _num(v):
 
 
 def _int(v):
+    if isinstance(v, (int, str)) and re.fullmatch(r"\s*[+-]?\d{1,19}\s*", str(v)):  # (a long seed: whole, not by way of a float, which drops its last digits)
+        return int(v) if abs(int(v)) < 2 ** 63 else None
     f = _num(v)
     return int(f) if f is not None and abs(f) < 2 ** 63 else None
 
@@ -282,8 +291,11 @@ class MetaReader:
         self._stop = threading.Event()
         self.read = 0
         self.failed = 0
+        self._later = Later()
 
     def start(self) -> None:
+        with self.db.write() as c:  # one more try for what couldn't be read last time, as thumbnails get: a drive that dropped out, a file locked
+            c.execute("UPDATE files SET meta=0 WHERE meta=-1")
         threading.Thread(target=self._work, name="metadata", daemon=True).start()
 
     def stop(self) -> None:
@@ -295,17 +307,23 @@ class MetaReader:
 
     def pending(self) -> int:
         with self.db.read() as c:
-            return c.execute("SELECT COUNT(*) FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.meta=0 AND f.missing=0 AND d.online=1").fetchone()[0]
+            return c.execute("SELECT COUNT(*) FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.meta=0 AND f.missing=0 AND d.online=1" + self._later.leave_out()).fetchone()[0]
 
     def read_one(self, row) -> int:
+        path = os.path.join(row["path"], row["rel"])
         try:
-            got = parse(os.path.join(row["path"], row["rel"]), row["kind"])
+            got = parse(path, row["kind"])
             ok = True
-        except Exception:  # a file we can't read: marked, not fatal
+        except Exception as ex:  # a file we can't read: marked, not fatal
+            if (passing(ex) or not os.path.exists(path)) and self._later.again(row["id"], path):
+                return 0  # (its drive gone, or locked: read when it's back, not marked as holding nothing)
             got, ok = None, False
+        self._later.done(row["id"])
         if ok:
             try:
                 with self.db.write() as c:
+                    if "fp" in row.keys() and c.execute("SELECT 1 FROM files WHERE id=? AND fp IS NOT ?", (row["id"], row["fp"])).fetchone():
+                        return 0  # (another picture there since it was read: that one is read next)
                     return store(c, row["id"], got)
             except Exception:  # what was read couldn't be stored: marked like a file we can't read (rolled back whole)
                 pass
@@ -319,8 +337,8 @@ class MetaReader:
         busy = False
         while not self._stop.is_set():
             with self.db.read() as c:
-                rows = c.execute("SELECT f.id, f.rel, f.kind, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
-                                 " WHERE f.meta=0 AND f.missing=0 AND d.online=1 ORDER BY f.mtime DESC LIMIT 32").fetchall()
+                rows = c.execute("SELECT f.id, f.rel, f.kind, f.fp, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
+                                 f" WHERE f.meta=0 AND f.missing=0 AND d.online=1{self._later.leave_out()} ORDER BY f.mtime DESC LIMIT 32").fetchall()
             if not rows:
                 if busy:  # (all read: what made them is in the index now, so it's measured again if it has grown a lot,
                     busy = False  # and the batches are worked out again)

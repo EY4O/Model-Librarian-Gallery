@@ -19,7 +19,7 @@ export async function undo(opId) {
   try {
     const r = await api(`/ops/${opId}/undo`, { method: "POST" });
     if (r.failed?.length) stuck.add(opId);
-    toast(r.failed?.length ? `Undone, except ${plural(r.failed.length, "file")} that changed since.` : "Undone.");
+    toast(r.failed?.length ? `Undone, except ${plural(r.failed.length, "file")} that changed since.` : r.what ? `Undone: ${r.what}.` : "Undone.");
   } catch (e) { stuck.add(opId); toast(e.message, true); }
   refreshAll();
 }
@@ -107,24 +107,36 @@ export function exportDialog(selection, count) {
 }
 
 // a job in the background (an export, an import): a toast with how far it's got and Stop, then what it did
-function follow(path, st, doing, said, after = null) {
+function follow(path, st, doing, said, after = null, heed = () => false) {  // (heed: its last message says something not to miss)
   const text = h("span", {}, "");
   const stop = h("button.btn.small", { type: "button", onclick: () => api(`${path}/stop`, { method: "POST" }).catch(() => {}) }, "Stop");
-  const t = showToast(h("div.toast", { role: "status" }, text, stop), 3600_000);
+  const t = h("div.toast.job", { role: "status" }, text, stop);  // (stays till it's done: other messages come above it)
+  document.querySelectorAll(".toast.job").forEach((x) => x.remove());
+  document.body.append(t);
   const tick = async () => {
     try { st = await api(path); } catch { /* the next one */ }
     if (st.state === "running" || st.state === "planning") {
       text.textContent = st.state === "planning" ? `${doing}: looking through them…` : `${doing} ${st.done.toLocaleString()} of ${plural(st.total, "file")}…`;
       return setTimeout(tick, 400);
     }
-    t?.remove?.();
+    t.remove();
     if (st.state === "failed") return toast(st.error || "It didn't work.", true);
     const failed = st.failed?.length ? ` ${plural(st.failed.length, "file")} couldn't be: ${st.failed[0].name}, ${st.failed[0].error}.` : "";
-    toast(`${st.state === "stopped" ? "Stopped: " : ""}${said(st)}${failed}`, !!st.failed?.length);
+    const text = `${st.state === "stopped" ? "Stopped: " : ""}${said(st)}${failed}`;
+    if (heed(st)) showToast(h("div.toast" + (failed ? ".err" : ""), { role: "alert" }, text), 30_000);
+    else toast(text, !!failed);
     if (after) after(st);
   };
   text.textContent = st.total ? `${doing} ${plural(st.total, "file")}…` : `${doing}…`;
   setTimeout(tick, 300);
+}
+
+// what an import leaves on the card: kinds the Gallery doesn't show ({".cr3": 12}), said before and after
+function leftBehind(other) {
+  const kinds = Object.entries(other || {}).sort((a, b) => b[1] - a[1]);
+  if (!kinds.length) return "";
+  const n = kinds.reduce((sum, [, k]) => sum + k, 0);
+  return `${plural(n, "file")} of kinds the Gallery doesn't show (${kinds.slice(0, 4).map(([ext, k]) => `${k.toLocaleString()} ${ext.slice(1).toUpperCase()}`).join(", ")}${kinds.length > 4 ? "…" : ""}) ${n === 1 ? "stays" : "stay"} on the card: copy ${n === 1 ? "it" : "them"} yourself before you clear it.`;
 }
 
 // ---------------------------------------------------------------- import from a camera card (cardimport.py)
@@ -161,7 +173,9 @@ export async function importDialog(folders, { src = null } = {}) {
         ok = p.count > 0;
         plan.replaceChildren(
           h("p", {}, p.count ? `${plural(p.count, "file")} (${fmtSize(p.size)}) to copy, the first as ` : "Nothing new to copy.", p.example ? h("code", {}, p.example) : null),
-          p.already ? h("p.note", {}, `${plural(p.already, "file is", "files are")} in the library already: not copied again.`) : null);
+          p.already ? h("p.note", {}, `${plural(p.already, "file is", "files are")} in the library already: not copied again.`) : null,
+          p.unread?.length ? h("p.form-err", {}, `${plural(p.unread.length, "file or folder", "files or folders")} couldn't be read: ${p.unread[0].name}, ${p.unread[0].error}.`) : null,
+          leftBehind(p.other) ? h("p.note", {}, leftBehind(p.other)) : null);
         go.disabled = !ok;
       } catch (e) { plan.replaceChildren(h("p.form-err", {}, e.message)); }
     }, 250);
@@ -180,7 +194,7 @@ export async function importDialog(folders, { src = null } = {}) {
       const body = { src: source(), folder: Number(into.value), layout: layout.value };
       const st = await api("/import", { method: "POST", body });
       store.set("import", { folder: body.folder, layout: body.layout });
-      follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.`, () => refreshAll());
+      follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.${leftBehind(st.other) ? ` ${leftBehind(st.other)}` : ""}`, () => refreshAll(), (st) => !!leftBehind(st.other));
     },
   });
   check();
@@ -386,14 +400,16 @@ export async function restoreFiles(selection) {
 }
 
 export async function emptyTrash(selection, count) {
-  if (!await ask(`Empty ${selection ? what(count) : "the Trash"}?`, selection
+  const gone = (await api("/status").catch(() => ({}))).trash_forever || 0;  // on a network or removable drive: no Recycle Bin there
+  const lost = gone ? ` ${gone >= count ? (count === 1 ? "It's" : "They're") : `${gone.toLocaleString()} in the Trash ${gone === 1 ? "is" : "are"}`} on a network or removable drive, which has no Recycle Bin: from there they're deleted for good.` : "";
+  if (!await ask(`Empty ${selection ? what(count) : "the Trash"}?`, (selection
     ? "The files go to the Windows Recycle Bin. The Gallery can't undo this: you'd restore them from the Recycle Bin."
-    : "The files go to the Windows Recycle Bin, and so do the originals kept for undoing edits (after this, those edits can't be undone here). The Gallery can't undo this: you'd restore them from the Recycle Bin.",
+    : "The files go to the Windows Recycle Bin, and so do the originals kept for undoing edits (after this, those edits can't be undone here). The Gallery can't undo this: you'd restore them from the Recycle Bin.") + lost,
     { ok: selection ? "Empty these" : "Empty the Trash", danger: true })) return;
   try {
     const r = await api("/ops/empty", { method: "POST", body: selection ? { selection } : {} });
     const kept = r.failed?.length ? ` ${plural(r.failed.length, "file")} stayed in the Trash (${r.failed[0].error}).` : "";
-    done(null, `${plural(r.emptied, "file")}${r.backups ? ` and ${plural(r.backups, "kept original")}` : ""} sent to the Recycle Bin.${kept}`);
+    done(null, `${plural(r.emptied, "file")}${r.backups ? ` and ${plural(r.backups, "kept original")}` : ""} ${gone ? "emptied from the Trash" : "sent to the Recycle Bin"}.${kept}`);
   } catch (e) { toast(e.message, true); }
 }
 

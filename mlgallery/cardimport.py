@@ -8,19 +8,26 @@
 - What the library already has (the same file, by fingerprint, anywhere in it) isn't copied again, so a card can be
   imported again after more shots. A name taken in the folder gets a number; nothing there is replaced.
 - Each copy is checked against the original before it counts. Nothing on the card is changed or deleted.
+- What couldn't be read, and shots of kinds the Gallery doesn't show (raw files, a camcorder's .MTS), are said: the
+  card isn't to be wiped believing it's all here.
 """
 from __future__ import annotations
 
 import os
-import shutil
 import threading
 import time
 
-from . import dates, scan
+from . import dates, fileops, scan
 from .thumbs import find_ffmpeg
 
 LAYOUTS = {"day": "%Y/%Y-%m-%d", "month": "%Y/%Y-%m", "none": ""}
 SKIP_DIRS = {".thumbnails", ".trashed", ".trash", "$recycle.bin", "system volume information", "misc", ".mlg-trash"}
+
+
+# what cameras and phones save that the Gallery doesn't show, so an import leaves behind
+OTHER = {".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf", ".ori", ".rw2", ".rwl", ".pef", ".srw", ".x3f", ".3fr",
+         ".fff", ".iiq", ".erf", ".mrw", ".gpr", ".mts", ".m2ts", ".mpg", ".mpeg", ".mxf", ".braw", ".r3d", ".insv", ".insp", ".360", ".wmv", ".jxl", ".hif",
+         ".wav", ".mp3", ".m4a"}
 
 
 class ImportError_(Exception):
@@ -78,18 +85,29 @@ def cards(fresh: bool = False) -> list[dict]:
     return out
 
 
-def media(src: str) -> list[tuple[str, int, float]]:
-    """The pictures and videos under src: [(path, size, mtime)], in name order."""
+def media(src: str, unread: list | None = None, other: dict | None = None) -> list[tuple[str, int, float]]:
+    """The pictures and videos under src: [(path, size, mtime)], in name order. unread: a list given here gets what
+    couldn't be looked at ({name, error}); other: a dict, how many there are of each kind the Gallery doesn't show."""
     out = []
-    for d, dirs, names in os.walk(src):
+
+    def bad(ex: OSError, path: str) -> None:
+        if unread is not None:
+            unread.append({"name": os.path.basename(path) or path, "error": ex.strerror or str(ex)})
+    for d, dirs, names in os.walk(src, onerror=lambda ex: bad(ex, ex.filename or src)):
         dirs[:] = sorted(x for x in dirs if x.lower() not in SKIP_DIRS and not x.startswith("."))
         for n in sorted(names):
-            if n.startswith("._") or not scan.kind_of(n):
+            if n.startswith("._"):
+                continue
+            if not scan.kind_of(n):
+                ext = os.path.splitext(n)[1].lower()
+                if other is not None and ext in OTHER:
+                    other[ext] = other.get(ext, 0) + 1
                 continue
             p = os.path.join(d, n)
             try:
                 st = os.stat(p)
-            except OSError:
+            except OSError as ex:
+                bad(ex, p)
                 continue
             if st.st_size:
                 out.append((p, st.st_size, st.st_mtime))
@@ -97,33 +115,39 @@ def media(src: str) -> list[tuple[str, int, float]]:
 
 
 def plan(db, settings, src: str, layout: str, limit: int | None = None) -> dict:
-    """What an import would do: {items: [{path, size, mtime, sub, fp}], count, size, already, example}."""
+    """What an import would do: {items: [{path, size, mtime, sub, fp}], count, size, already, example, unread: [{name, error}], other: {".cr3": n}}."""
     if layout not in LAYOUTS:
         raise ImportError_("Lay them out by day, by month, or all in one folder.")
     if not src or not os.path.isdir(src):
         raise ImportError_("That card or folder isn't there (taken out?).")
-    found = media(src)
+    unread, other = [], {}
+    found = media(src, unread, other)
     fps = []
     for p, size, _ in found:
         try:
             fps.append(scan.fingerprint(p, size))
-        except OSError:
+        except OSError as ex:
             fps.append(None)
-    have = set()
+            unread.append({"name": os.path.basename(p), "error": ex.strerror or str(ex)})
+    if not os.path.isdir(src):
+        raise ImportError_("That card or folder went away while it was being looked through. Put it back in and try again.")
+    have: dict[str, list[str]] = {}  # fingerprint -> where the files with it are
     with db.read() as c:
         wanted = [f for f in fps if f]
         for k in range(0, len(wanted), 500):
             part = wanted[k:k + 500]
-            have |= {r[0] for r in c.execute(f"SELECT fp FROM files WHERE missing IN (0, 2) AND fp IN ({','.join('?' * len(part))})", part)}
+            for r in c.execute("SELECT f.fp, f.rel, f.missing, f.trash_rel, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
+                               f" WHERE f.missing IN (0, 2, {scan.PAIRED}) AND f.fp IN ({','.join('?' * len(part))})", part):
+                have.setdefault(r["fp"], []).append(os.path.join(r["path"], *(r["trash_rel"] if r["missing"] == 2 and r["trash_rel"] else r["rel"]).split("/")))
     ffmpeg = find_ffmpeg(settings.get("ffmpeg"))
     items, already = [], 0
     for (p, size, mtime), fp in zip(found, fps):
         if fp is None:
             continue
-        if fp in have:
+        if any(scan.same(p, q) for q in have.get(fp, ())):
             already += 1
             continue
-        have.add(fp)  # (the same shot twice on the card: once)
+        have.setdefault(fp, []).append(p)  # (the same shot twice on the card: once)
         sub = ""
         if LAYOUTS[layout]:
             name = os.path.basename(p)
@@ -132,7 +156,7 @@ def plan(db, settings, src: str, layout: str, limit: int | None = None) -> dict:
         items.append({"path": p, "size": size, "mtime": mtime, "sub": sub, "fp": fp})
         if limit and len(items) >= limit:
             break
-    return {"items": items, "count": len(items), "size": sum(i["size"] for i in items), "already": already,
+    return {"items": items, "count": len(items), "size": sum(i["size"] for i in items), "already": already, "unread": unread, "other": other,
             "example": (items[0]["sub"] + "/" if items and items[0]["sub"] else "") + os.path.basename(items[0]["path"]) if items else None}
 
 
@@ -145,20 +169,18 @@ def _copy_checked(src: str, dest_dir: str, name: str, size: int, fp: str) -> str
         dest = os.path.join(dest_dir, cand)
         if os.path.exists(dest):
             try:
-                if os.path.getsize(dest) == size and scan.fingerprint(dest, size) == fp:
+                if os.path.getsize(dest) == size and scan.fingerprint(dest, size) == fp and scan.same(src, dest):
                     return None  # (there already, from an import the library hasn't indexed yet)
             except OSError:
                 pass
             continue
         tmp = dest + ".mlg-part"
-        shutil.copy2(src, tmp)
-        if os.path.getsize(tmp) != size or scan.fingerprint(tmp, size) != fp:
-            os.remove(tmp)
+        if not fileops.copy_checked(src, tmp):
             raise OSError(f"the copy of {name} didn't match the original")
         try:
             os.rename(tmp, dest)  # (never over a file that appeared meanwhile)
         except FileExistsError:
-            os.remove(tmp)
+            fileops.remove(tmp)
             continue
         return cand
     raise OSError(f"no free name for {name}")
@@ -203,7 +225,7 @@ class Job:
                 self.state.update(state="failed", error=str(ex))
             return
         with self.lock:
-            self.state.update(state="running", total=p["count"], already=p["already"])
+            self.state.update(state="running", total=p["count"], already=p["already"], failed=list(p["unread"]), other=p["other"])
         rels: list[str] = []
 
         def index():

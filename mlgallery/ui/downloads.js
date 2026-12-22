@@ -50,13 +50,14 @@ export async function renderDownloads(root, ctx) {
   const recycle = async (keys) => {
     const n = keys.length;
     const dups = data.items.filter((it) => keys.includes(it.key) && it.have).length;
+    const gone = data.items.filter((it) => keys.includes(it.key) && it.forever).length;
     if (!await ask(`Delete ${n === 1 ? "this download" : `these ${n} downloads`}?`,
-      `${dups === n ? (n === 1 ? "The library has it already." : "The library has each of them already.") : dups ? `${dups} of them ${dups === 1 ? "is" : "are"} in the library already; the rest aren't.` : n === 1 ? "The library doesn't have it." : "The library doesn't have them."} ${n === 1 ? "It goes" : "They go"} to the Windows Recycle Bin, where you can get ${n === 1 ? "it" : "them"} back.`,
+      `${dups === n ? (n === 1 ? "The library has it already." : "The library has each of them already.") : dups ? `${dups} of them ${dups === 1 ? "is" : "are"} in the library already; the rest aren't.` : n === 1 ? "The library doesn't have it." : "The library doesn't have them."} ${gone ? `Your Downloads folder is on a network or removable drive, which has no Recycle Bin: ${n === 1 ? "it's" : "they're"} deleted for good.` : `${n === 1 ? "It goes" : "They go"} to the Windows Recycle Bin, where you can get ${n === 1 ? "it" : "them"} back.`}`,
       { ok: "Delete", danger: true })) return;
     try {
       const r = await api("/inbox/recycle", { method: "POST", body: { items: keys } });
       keys.forEach((k) => sel.delete(k));
-      toast(`Sent ${plural(r.recycled, "download")} to the Recycle Bin${r.failed.length ? `; ${r.failed.length} couldn't go: ${r.failed[0].error}` : ""}.`);
+      toast(`${gone ? "Deleted" : "Sent"} ${plural(r.recycled, "download")}${gone ? "" : " to the Recycle Bin"}${r.failed.length ? `; ${r.failed.length} couldn't go: ${r.failed[0].error}` : ""}.`);
       ctx.counts();
       load();
     } catch (e) { toast(e.message, true); }

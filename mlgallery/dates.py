@@ -22,6 +22,8 @@ import threading
 import time
 from datetime import datetime
 
+from .later import Later, passing
+
 EARLIEST = 1980  # anything before is a camera that was never set (1970, 0000) rather than a date
 _NAME = re.compile(r"(?<!\d)((?:19|20)\d\d)[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])"
                    r"(?:[-_ T.]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d)(?:[.,]?\d{1,3})?)?(?!\d)")  # (Pixel: milliseconds)
@@ -105,12 +107,17 @@ def from_video(path: str, ffmpeg: str | None) -> float | None:
     return None
 
 
-def taken(path: str, kind: str, name_date: float | None, ffmpeg: str | None = None) -> float | None:
-    """The best date taken there is for a file: its own (EXIF, recorded date), else the one in its name."""
+def taken(path: str, kind: str, name_date: float | None, ffmpeg: str | None = None, *, must_open: bool = False) -> float | None:
+    """The best date taken there is for a file: its own (EXIF, recorded date), else the one in its name.
+    must_open: OSError when the file can't be opened just now (its drive gone, or locked), instead of its name's date."""
     try:
         own = from_video(path, ffmpeg) if kind == "video" else from_image(path)
-    except Exception:  # unreadable, or a format without EXIF: the name still may have it
+    except Exception as ex:  # unreadable, or a format without EXIF: the name still may have it
+        if must_open and passing(ex):
+            raise
         own = None
+    if must_open and own is None and not os.path.exists(path):  # (ffprobe only says it found nothing)
+        raise FileNotFoundError(2, "not there just now", path)
     return own or name_date
 
 
@@ -121,6 +128,7 @@ class Dater:
         self.db, self.settings = db, settings
         self._wake = threading.Event()
         self._stop = threading.Event()
+        self._later = Later()
         self.moved = 0
 
     def start(self) -> None:
@@ -135,14 +143,14 @@ class Dater:
 
     def pending(self) -> int:
         with self.db.read() as c:
-            return c.execute("SELECT COUNT(*) FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.dated=0 AND f.missing=0 AND d.online=1").fetchone()[0]
+            return c.execute("SELECT COUNT(*) FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.dated=0 AND f.missing=0 AND d.online=1" + self._later.leave_out()).fetchone()[0]
 
     def run_once(self, limit: int = 64) -> int:
         """Date one batch -> how many were looked at (0 when nothing's waiting)."""
         from .thumbs import find_ffmpeg
         with self.db.read() as c:
-            rows = c.execute("SELECT f.id, f.rel, f.name, f.kind, f.mtime, f.shot, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
-                             " WHERE f.dated=0 AND f.missing=0 AND d.online=1 ORDER BY f.mtime DESC LIMIT ?", (limit,)).fetchall()
+            rows = c.execute("SELECT f.id, f.rel, f.name, f.kind, f.mtime, f.shot, f.fp, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
+                             f" WHERE f.dated=0 AND f.missing=0 AND d.online=1{self._later.leave_out()} ORDER BY f.mtime DESC LIMIT ?", (limit,)).fetchall()
         if not rows:
             return 0
         ffmpeg = find_ffmpeg(self.settings.get("ffmpeg") if self.settings else "")
@@ -150,14 +158,21 @@ class Dater:
         for r in rows:
             if self._stop.is_set():
                 break
-            t = taken(os.path.join(r["path"], *r["rel"].split("/")), r["kind"], from_name(r["name"], r["mtime"]), ffmpeg)
+            path, named = os.path.join(r["path"], *r["rel"].split("/")), from_name(r["name"], r["mtime"])
+            try:
+                t = taken(path, r["kind"], named, ffmpeg, must_open=True)
+            except OSError:
+                if self._later.again(r["id"], path):
+                    continue  # (its drive gone, or locked: looked at again when it's back)
+                t = named
+            self._later.done(r["id"])
             shot = t or r["mtime"]
-            done.append((t, shot, r["id"]))
+            done.append((t, shot, r["id"], r["fp"]))
             moved += abs((r["shot"] or 0) - shot) > 1
         with self.db.write() as c:
-            c.executemany("UPDATE files SET taken=?, shot=?, dated=1 WHERE id=?", done)
+            c.executemany("UPDATE files SET taken=?, shot=?, dated=1 WHERE id=? AND fp IS ?", done)  # (another picture there meanwhile: dated next)
         self.moved += moved  # after they're saved: the grid redraws when this changes
-        return len(done)
+        return len(rows)
 
     def _work(self) -> None:
         while not self._stop.is_set():

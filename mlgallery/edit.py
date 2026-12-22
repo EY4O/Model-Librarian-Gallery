@@ -64,6 +64,8 @@ def _save(im: Image.Image, info: dict, fmt: str, dest: str) -> None:
     elif fmt == "JPEG":
         if im.mode not in ("RGB", "L"):
             im = im.convert("RGB")
+        if info.get("xmp") and len(info["xmp"]) < 65000:  # (one block of it is all a JPEG holds)
+            extra["xmp"] = info["xmp"]
         im.save(dest, "JPEG", quality=95, subsampling=0, exif=exif.tobytes() if len(exif) else b"", **extra)
     elif fmt == "WEBP":
         kw = {"exif": exif.tobytes()} if len(exif) else {}
@@ -90,15 +92,17 @@ def _save(im: Image.Image, info: dict, fmt: str, dest: str) -> None:
         raise OpError("Only PNG, JPEG, WebP, HEIC and TIFF pictures can be edited here.")
 
 
-def _refresh(db, fid: int, path: str) -> None:
-    """The index follows the new bytes: a new fingerprint, so a new thumbnail; metadata read again."""
+def _refresh(db, fid: int, path: str) -> str:
+    """The index follows the new bytes: a new fingerprint (-> it), so a new thumbnail; metadata read again."""
     size = os.path.getsize(path)
+    fp = scan.fingerprint(path, size)
     with Image.open(path) as im:
         w, h = im.size
     with db.write() as c:
         c.execute("UPDATE files SET size=?, fp=?, width=?, height=?, thumb=0, meta=0, phash=NULL, look=NULL, colors=0 WHERE id=?",
-                  (size, scan.fingerprint(path, size), w, h, fid))
+                  (size, fp, w, h, fid))
         c.execute("DELETE FROM colors WHERE file_id=?", (fid,))  # cropped: its colours are worked out again
+    return fp
 
 
 def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) -> dict:
@@ -161,9 +165,9 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
         fileops._tidy_trash(r["root"], backup_rel)
         raise OpError(f"Windows wouldn't replace {r['name']} (is it open in another program?): {ex.strerror or ex}")
     os.utime(src, (st.st_atime, st.st_mtime))
-    _refresh(db, r["id"], src)
+    fp = _refresh(db, r["id"], src)
     with db.write() as c:
-        op = fileops.record(c, "edit", f"Edited {r['name']}", {"id": r["id"], "rel": r["rel"], "backup_rel": backup_rel})
+        op = fileops.record(c, "edit", f"Edited {r['name']}", {"id": r["id"], "rel": r["rel"], "backup_rel": backup_rel, "fp": fp})
     return {"op": op, "id": r["id"], "name": r["name"]}
 
 
@@ -186,6 +190,9 @@ def undo(db, data: dict) -> dict:
     if not os.path.isfile(backup):
         raise OpError("The original isn't kept any more, so this edit can't be undone.")
     st = os.stat(src)
+    if data.get("fp") and scan.fingerprint(src, st.st_size) != data["fp"]:  # (edited again since: that work would be lost)
+        raise OpError(f"{r['name']} was changed again after this edit, here or in another program: undoing it would lose that. Undo the later edit first."
+                      f" The original is kept in {fileops.TRASH}\\edits, in its library folder.")
     try:
         inuse.Patience(denied=True)(_over, src, backup)
     except OSError as ex:

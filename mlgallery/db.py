@@ -336,6 +336,15 @@ MIGRATIONS = [
     CREATE TRIGGER xmp_tag_renamed AFTER UPDATE OF name ON tags WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT file_id FROM file_tags WHERE tag_id=new.id; END;
     CREATE TRIGGER xmp_character_renamed AFTER UPDATE OF name ON characters WHEN EXISTS (SELECT 1 FROM library_meta WHERE key='xmp_sidecars') BEGIN INSERT OR IGNORE INTO xmp_dirty (file_id) SELECT file_id FROM file_characters WHERE character_id=new.id; END;
     """,
+    # 21: since when a file is gone (a new one under its name isn't it); what the Gallery wrote in a sidecar (so only that
+    # is ever taken out again); and read again: the dates a drive going away in the middle may have cost, and photos whose
+    # comment was taken for a prompt
+    """
+    ALTER TABLE files ADD COLUMN gone REAL;
+    ALTER TABLE xmp_written ADD COLUMN wrote TEXT;  -- JSON (xmp.said); NULL: from before this, all of ours in it
+    UPDATE files SET dated=0 WHERE taken IS NULL AND ext IN ('.jpg', '.jpeg', '.heic', '.heif', '.mov', '.mp4');
+    UPDATE files SET meta=0 WHERE id IN (SELECT file_id FROM generations WHERE source='a1111' AND steps IS NULL AND sampler IS NULL);
+    """,
 ]
 CACHE = 256  # cached query results kept (each tied to the index as it was)
 
@@ -366,8 +375,9 @@ class Database:
         c.execute("PRAGMA cache_size=-32768")    # 32 MB of pages per connection
         c.execute("PRAGMA mmap_size=268435456")  # reads straight from the file's pages
         c.execute("PRAGMA temp_store=MEMORY")
-        from .search import regexp
+        from .search import fold, regexp
         c.create_function("regexp", 2, regexp, deterministic=True)  # (name:/^ink-\d+/ in a search, and a smart folder's regex rules)
+        c.create_function("fold", 1, fold, deterministic=True)      # (É and é alike)
         return c
 
     def cached_lazy(self, key, fn):
@@ -452,15 +462,16 @@ class Database:
         return True
 
     @contextmanager
-    def write(self):
-        """A write transaction on a fresh connection, one at a time."""
+    def write(self, quiet: bool = False):
+        """A write transaction on a fresh connection, one at a time. quiet: nothing kept from before is out of date
+        because of it (a picture looked at, say)."""
         with self.write_lock:
             c = self.connect()
             try:
                 c.execute("BEGIN IMMEDIATE")
                 yield c
                 c.execute("COMMIT")
-                if c.total_changes:
+                if c.total_changes and not quiet:
                     self.version += 1
             except BaseException:
                 c.execute("ROLLBACK")

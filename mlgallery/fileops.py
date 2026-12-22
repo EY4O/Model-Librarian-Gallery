@@ -2,7 +2,7 @@
 
 * Move: into one of your library folders (or a folder inside one), so the file keeps its ratings, tags,
   albums and characters. On the same drive it's a rename; across drives it's copied, the copy checked
-  (size and fingerprint), and only then the original removed. A name already taken gets " (2)" and so on.
+  (from start to end), and only then the original removed. A name already taken gets " (2)" and so on.
 * Delete: to the Gallery's Trash - a hidden `.mlg-trash` folder in the file's own library folder (the same
   drive, so it's instant). Restore puts it back where it was. Emptying the Trash sends the files to the
   Windows Recycle Bin, so even then they can be recovered.
@@ -13,13 +13,15 @@ A Live Photo's video goes wherever its photo goes, under the photo's name (scan.
 """
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import shutil
 import sqlite3
+import stat
 import time
 
-from . import inuse, scan
+from . import inuse, scan, stacks
 
 TRASH = ".mlg-trash"
 MAX_ITEMS = 20000
@@ -101,6 +103,37 @@ def _same_drive(a: str, b: str) -> bool:
         return os.path.splitdrive(os.path.abspath(a))[0].lower() == os.path.splitdrive(os.path.abspath(b))[0].lower()
 
 
+def copy_checked(src: str, tmp: str) -> bool:
+    """Copy src to tmp (its dates with it), then compare the two from start to end. False: they differ (tmp is gone again)."""
+    try:
+        shutil.copy2(src, tmp)
+        if filecmp.cmp(src, tmp, shallow=False):
+            return True
+    except OSError:
+        try:
+            remove(tmp)
+        except OSError:
+            pass
+        raise
+    remove(tmp)
+    return False
+
+
+def remove(path: str) -> None:
+    """os.remove, for a read-only file too (Windows refuses those; a card's or a disc's copies often are)."""
+    try:
+        os.remove(path)
+    except PermissionError:
+        if os.access(path, os.W_OK):
+            raise
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        try:
+            os.remove(path)
+        except OSError:
+            os.chmod(path, stat.S_IREAD)
+            raise
+
+
 def _move_file(src: str, dst: str, wait: inuse.Patience | None = None) -> None:
     """Rename on one drive; elsewhere copy, check, then remove the original. Never overwrites. A file in use is waited for
     a moment (wait: the operation's own patience, shared by its files)."""
@@ -112,20 +145,17 @@ def _move_file(src: str, dst: str, wait: inuse.Patience | None = None) -> None:
         wait(os.rename, src, dst)
         return
     tmp = dst + ".mlg-part"
-    shutil.copy2(src, tmp)
-    size = os.path.getsize(src)
-    if os.path.getsize(tmp) != size or scan.fingerprint(tmp, size) != scan.fingerprint(src, size):
-        os.remove(tmp)
+    if not copy_checked(src, tmp):
         raise OpError(f"the copy of {os.path.basename(src)} didn't match: the original was left where it is")
     try:
         wait(os.rename, tmp, dst)  # (never over a file: one saved there during the copy, a new generation say, stays)
     except FileExistsError:
-        os.remove(tmp)
+        remove(tmp)
         raise OpError(f"{os.path.basename(dst)} appeared in {os.path.dirname(dst)} during the copy: the original was left where it is")
     try:
-        wait(os.remove, src)
+        wait(remove, src)
     except OSError:
-        os.remove(dst)  # the original couldn't go (in use?): don't leave two of it
+        remove(dst)  # the original couldn't go (in use?): don't leave two of it
         raise
 
 
@@ -275,6 +305,7 @@ def move(db, ids, dest_folder: int, sub: str = "") -> dict:
             n = sum(1 for it in done if "with" not in it)
             op = record(c, "move", f"Moved {n:,} file{'s' if n != 1 else ''} to {os.path.basename(plan['dest']) or plan['dest']}", done)
             scan.pair_live(c, _touched(done))
+            stacks.leave(c, [it["id"] for it in done])  # (a batch is one folder's)
             _recount(c)
         _note_empty(db, _left(done, "from_folder", "from_rel"))
     return {"op": op, "moved": sum(1 for it in done if "with" not in it), "failed": failed}
@@ -293,39 +324,48 @@ def trash(db, ids) -> dict:
                 groups.append([r, None])
             else:
                 groups[-1][1] = r  # a video comes right after its photo
-    shown, unmarked = 0, []
+    shown = 0
     wait = inuse.Patience()
-    for r, video in groups:
-        src = _full(r["root"], r["rel"])
-        if r["missing"] not in PRESENT or not r["online"] or not os.path.isfile(src):
-            failed.append({"id": r["id"], "error": "not reachable"})
-            continue
-        moved = []
-        try:
-            for f in ([video] if video is not None and os.path.isfile(_full(video["root"], video["rel"])) else []) + [r]:
-                trash_rel = f"{TRASH}/{stamp}/{f['rel']}"
-                dst = _full(f["root"], trash_rel)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                wait(os.rename, _full(f["root"], f["rel"]), dst)  # inside its own folder: always the same drive
-                moved.append({"id": f["id"], "folder": f["folder_id"], "rel": f["rel"], "trash_rel": trash_rel})
-        except OSError as ex:
-            for m in moved:  # the photo wouldn't go: its video comes back out
-                try:
-                    wait(os.rename, _full(r["root"], m["trash_rel"]), _full(r["root"], m["rel"]))
-                    _tidy_trash(r["root"], m["trash_rel"])
-                except OSError:
-                    done.append(m)  # it stays in the Trash, on its own
-                    unmarked.append(m)
-            failed.append({"id": r["id"], "error": inuse.why(ex)})
-            continue
-        moved.sort(key=lambda m: m["id"] != r["id"])  # the photo first: putting it back (Undo) brings its video with it
-        done.extend(moved)
-        unmarked.extend(moved)
-        shown += 1
-        if len(unmarked) >= 200:  # the index in batches: one write per file made thousands slow
-            _mark_trashed(db, unmarked)
-            unmarked = []
-    _mark_trashed(db, unmarked)
+    for k in range(0, len(groups), 200):  # the index in batches: one write per file made thousands slow
+        part, was = [], {}
+        for r, video in groups[k:k + 200]:
+            if r["missing"] not in PRESENT or not r["online"] or not os.path.isfile(_full(r["root"], r["rel"])):
+                failed.append({"id": r["id"], "error": "not reachable"})
+                continue
+            fs = ([video] if video is not None and os.path.isfile(_full(video["root"], video["rel"])) else []) + [r]
+            part.append((r, [{"id": f["id"], "folder": f["folder_id"], "rel": f["rel"], "trash_rel": f"{TRASH}/{stamp}/{f['rel']}"} for f in fs]))
+            was.update({f["id"]: f["missing"] for f in fs})
+        # the index says so before they go: ended in the middle, the ones that went are in the Trash to put back, and a
+        # scan finds the others where they were
+        _mark_trashed(db, [m for _, items in part for m in items])
+        there: list[dict] = []
+        for r, items in part:
+            moved = []
+            try:
+                for m in items:
+                    dst = _full(r["root"], m["trash_rel"])
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    wait(os.rename, _full(r["root"], m["rel"]), dst)  # inside its own folder: always the same drive
+                    moved.append(m)
+            except OSError as ex:
+                for m in moved:  # the photo wouldn't go: its video comes back out
+                    try:
+                        wait(os.rename, _full(r["root"], m["trash_rel"]), _full(r["root"], m["rel"]))
+                        _tidy_trash(r["root"], m["trash_rel"])
+                    except OSError:
+                        there.append(m)  # it stays in the Trash, on its own
+                failed.append({"id": r["id"], "error": inuse.why(ex)})
+                continue
+            moved.sort(key=lambda m: m["id"] != r["id"])  # the photo first: putting it back (Undo) brings its video with it
+            there.extend(moved)
+            shown += 1
+        _mark_trashed(db, there)  # (again: a scan may have seen one before it went)
+        went = {m["id"] for m in there}
+        stayed = [(was[m["id"]], m["id"]) for _, items in part for m in items if m["id"] not in went]
+        if stayed:
+            with db.write() as c:
+                c.executemany("UPDATE files SET missing=?, trashed=NULL, trash_rel=NULL, thumb=CASE WHEN thumb=-1 THEN 0 ELSE thumb END WHERE id=? AND missing=2", stayed)
+        done.extend(there)
     op = None
     if done:
         with db.write() as c:
@@ -340,6 +380,7 @@ def _mark_trashed(db, items: list[dict]) -> None:
     if items:
         with db.write() as c:
             c.executemany("UPDATE files SET missing=2, trashed=?, trash_rel=? WHERE id=?", [(time.time(), it["trash_rel"], it["id"]) for it in items])
+            stacks.leave(c, [it["id"] for it in items])
 
 
 def _mark_restored(db, items: list[dict]) -> None:
@@ -584,10 +625,13 @@ def undo(db, op_id: int) -> dict:
         if not result.get("failed"):  # a part that failed can be tried again
             c.execute("UPDATE ops SET undone=? WHERE id=?", (time.time(), op["id"]))
         scan.pair_live(c, _touched(data))
+        if kind == "move":
+            stacks.leave(c, [it["id"] for it in data])
         _recount(c)
     db.user_change()  # the lists counted ahead (Artists, Characters...) are counted again, not shown as they were
     if result.get("failed") and not result.get("undone"):
         raise OpError("Nothing could be undone: the files changed since (moved again, or something else took their place).")
+    result["what"] = op["summary"]
     return result
 
 

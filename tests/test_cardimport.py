@@ -6,7 +6,7 @@ import time
 import pytest
 from PIL import Image
 
-from mlgallery import cardimport
+from mlgallery import cardimport, scan
 from test_server import H, run
 
 
@@ -57,6 +57,46 @@ def test_the_plan(lib, card):
     assert {i["sub"] for i in cardimport.plan(lib.db, lib.settings, str(card), "none")["items"]} == {""}
     with pytest.raises(cardimport.ImportError_, match="isn't there"):
         cardimport.plan(lib.db, lib.settings, str(card / "nope"), "day")
+
+
+def test_what_stays_behind_is_said(lib, card, dest, monkeypatch):
+    d = card / "DCIM" / "100CANON"
+    (d / "IMG_0009.CR3").write_bytes(b"raw")
+    real = cardimport.scan.fingerprint
+
+    def bad(p, size):
+        if p.endswith("IMG_0002.JPG"):
+            raise PermissionError(13, "Permission denied", p)
+        return real(p, size)
+    monkeypatch.setattr(cardimport.scan, "fingerprint", bad)
+    p = cardimport.plan(lib.db, lib.settings, str(card), "day")
+    assert p["count"] == 2 and p["other"] == {".cr3": 1} and [u["name"] for u in p["unread"]] == ["IMG_0002.JPG"]
+    job = cardimport.Job()
+    job.start(lib, str(card), dest["id"], "day")
+    st = wait(job)
+    assert st["copied"] == 2 and st["failed"] == p["unread"] and st["other"] == {".cr3": 1}
+
+
+def test_a_card_taken_out_while_its_looked_through(lib, card, monkeypatch):
+    real = cardimport.media
+
+    def media(src, *a):
+        out = real(src, *a)
+        os.rename(card, str(card) + "-out")
+        return out
+    monkeypatch.setattr(cardimport, "media", media)
+    with pytest.raises(cardimport.ImportError_, match="went away"):
+        cardimport.plan(lib.db, lib.settings, str(card), "day")
+
+
+def test_scans_with_the_same_edges_are_two(lib, dest, tmp_path):
+    src = tmp_path / "scans"
+    src.mkdir()
+    edge = b"BM" + bytes(scan.CHUNK)
+    for k in (1, 2):
+        (src / f"s{k}.bmp").write_bytes(edge + bytes([k]) * 1000 + edge)
+    assert len({scan.fingerprint(str(p), p.stat().st_size) for p in src.iterdir()}) == 1
+    assert cardimport.plan(lib.db, lib.settings, str(src), "none")["count"] == 2
 
 
 def test_imported_then_again_nothing(lib, card, dest, tmp_path):

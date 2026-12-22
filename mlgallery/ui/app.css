@@ -258,6 +258,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .toast { transition: opacity var(--t-med) var(--ease-out), translate var(--t-med) var(--ease-out); }
 @starting-style { .toast { opacity: 0; translate: 0 8px; } }
 .toast.again { transition: none; }
+/* a job under way (an export, an import) stays, with its Stop: other messages come above it */
+body:has(.toast.job) .toast:not(.job) { bottom: 104px; }
 .toast.leaving { opacity: 0; translate: 0 8px; pointer-events: none; }
 
 /* reduced motion: fewer and gentler, not none. What fades still fades (a thumbnail, a message, a dialog), so nothing
@@ -778,7 +780,7 @@ kbd {
 /* the View button and menus */
 #view-btn.set { border-color: var(--accent-soft); color: var(--accent-text); }
 .menu {
-  position: fixed; z-index: 50; min-width: 220px; padding: 6px; display: flex; flex-direction: column; gap: 1px;
+  position: fixed; z-index: 50; min-width: 220px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px;
   background: var(--raise); border: 1px solid var(--line-3); border-radius: 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, .5);
 }
 /* it opens out of its button (util.js sets the origin there), quickly; it closes at once */

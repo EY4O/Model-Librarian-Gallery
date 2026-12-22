@@ -12,7 +12,7 @@ import time
 
 import json
 
-from . import bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, looks, recipes
+from . import bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, inuse, looks, recipes
 from . import rules as smart_rules
 from . import characters as chars
 from . import metadata
@@ -147,6 +147,7 @@ class Library:
         self.thumbs = Thumbnails(self.db, os.path.join(data_dir, "thumbs"), self.settings)
         self.meta = metadata.MetaReader(self.db)
         self.dater = dates.Dater(self.db, self.settings)
+        self._views = 0  # files looked at since the start (see _from)
         self.credits = credits.CreditReader(self.db, wanted=lambda: "illustrations" in (self.kinds or []))
         self.inbox = downloads.Inbox(self)
         self.watcher = Watcher(self)
@@ -334,7 +335,8 @@ class Library:
         args += sa
         if stacked and sort not in ("viewed", "trashed"):  # (Stack batches: a batch's first file stands for it)
             where.append("NOT EXISTS (SELECT 1 FROM stacks s WHERE s.file_id=f.id AND s.top<>s.file_id)")
-        joins = " JOIN views v ON v.file_id=f.id" if sort == "viewed" else ""
+        # (what was looked at last changes this view alone: its number in the SQL, so what's kept of the others stays)
+        joins = f" JOIN views v ON v.file_id=f.id /* {self._views} */" if sort == "viewed" else ""
         return (f"files f{joins} WHERE {' AND '.join(where)}", args)
 
     def _offline(self) -> list[int]:
@@ -539,37 +541,55 @@ class Library:
         """Your rating (0 clears it) and favourite. From now on they're yours: the Gallery Info node no longer sets them."""
         fid = int(file_id)
         with self.db.write() as c:
-            if not c.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone():
+            f = c.execute("SELECT name FROM files WHERE id=?", (fid,)).fetchone()
+            if not f:
                 raise KeyError(fid)
-            cur = c.execute("SELECT rating, favorite FROM marks WHERE file_id=?", (fid,)).fetchone()
-            r = cur["rating"] if cur else None
-            fav = cur["favorite"] if cur else 0
+            cur = c.execute("SELECT file_id, rating, favorite, source FROM marks WHERE file_id=?", (fid,)).fetchone()
+            was = dict(cur) if cur else {"file_id": fid, "rating": None, "favorite": 0, "source": None}
+            r, fav, did = was["rating"], was["favorite"], []
             if rating is not ...:
                 r = int(rating) if rating and 1 <= int(rating) <= 5 else None
+                if r != was["rating"]:
+                    did.append(({**was, "set": "rating", "to": r}, f"Rated {f['name']} {r}" if r else f"Cleared the rating of {f['name']}"))
             if favorite is not ...:
                 fav = int(bool(favorite))
+                if fav != was["favorite"]:
+                    did.append(({**was, "set": "favorite", "to": fav}, f"{'Marked' if fav else 'Unmarked'} {f['name']} as favourite"))
             c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?, 'user', ?)", (fid, r, fav, time.time()))
+            for item, what in did:
+                fileops.record(c, "marks", what, [item])
         return {"rating": r or 0, "favorite": fav}
 
     def set_tags(self, file_id: int, add=(), remove=()) -> list[dict]:
         fid = int(file_id)
         with self.db.write() as c:
-            if not c.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone():
+            f = c.execute("SELECT name FROM files WHERE id=?", (fid,)).fetchone()
+            if not f:
                 raise KeyError(fid)
+            did: dict[str, list] = {"tag": [], "untag": []}  # (for History)
             for name in metadata._split(list(add)):
                 tid = metadata.tag_id(c, name)
+                was = c.execute("SELECT source, removed FROM file_tags WHERE file_id=? AND tag_id=?", (fid, tid)).fetchone()
+                if not was or was["removed"]:
+                    did["tag"].append({"file_id": fid, "tag": name, "was": dict(was) if was else None})
                 c.execute("INSERT INTO file_tags (file_id, tag_id, source) VALUES (?, ?, 'user')"
                           " ON CONFLICT (file_id, tag_id) DO UPDATE SET removed=0", (fid, tid))
             for name in metadata._split(list(remove)):
                 row = c.execute("SELECT id FROM tags WHERE name=? COLLATE NOCASE", (name,)).fetchone()
                 if not row:
                     continue
+                was = c.execute("SELECT source, removed FROM file_tags WHERE file_id=? AND tag_id=?", (fid, row["id"])).fetchone()
+                if was and not was["removed"]:
+                    did["untag"].append({"file_id": fid, "tag": name, "was": dict(was)})
                 # a tag from the workflow is only hidden, so re-reading the file doesn't bring it back
                 c.execute("UPDATE file_tags SET removed=1 WHERE file_id=? AND tag_id=? AND source IN ('workflow', 'site')", (fid, row["id"]))
                 c.execute("DELETE FROM file_tags WHERE file_id=? AND tag_id=? AND source='user'", (fid, row["id"]))
             c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
             metadata.refresh_search(c, fid)
             chars.match_file(c, fid)  # a tag rule may match now (or no longer)
+            for action, items in did.items():
+                if items:
+                    fileops.record(c, "tags", f"{'Tagged' if action == 'tag' else 'Untagged'} {f['name']} {', '.join(i['tag'] for i in items)}", {"action": action, "items": items})
         return self.info(fid)["tags"]
 
     def tags(self, q: str = "", limit: int = 20) -> list[dict]:
@@ -1245,10 +1265,11 @@ class Library:
             return c.execute(f"DELETE FROM reviewed WHERE file_id IN (SELECT f.id FROM {frm})", args).rowcount
 
     def viewed(self, file_id: int) -> None:
-        with self.db.write() as c:
+        with self.db.write(quiet=True) as c:
             if c.execute("SELECT 1 FROM files WHERE id=?", (int(file_id),)).fetchone():
                 c.execute("INSERT OR REPLACE INTO views (file_id, at) VALUES (?, ?)", (int(file_id), time.time()))
                 c.execute("DELETE FROM views WHERE file_id NOT IN (SELECT file_id FROM views ORDER BY at DESC LIMIT ?)", (RECENT,))
+        self._views += 1
 
     def export_files(self, ids: list[int]) -> list[dict]:
         """The files to export (export.py), in the order given: where each is, its kind and name (not ones in the Trash)."""
@@ -1276,16 +1297,21 @@ class Library:
 
     # ---------------------------------------------------------------- organising
     def resolve(self, sel) -> list[int]:
-        """A selection: a list of ids, or a whole view ({"view": {sort, folder, kind, q}}) -> ids."""
+        """A selection: a list of ids, or a whole view ({"view": {sort, folder, kind, q}}) -> ids. {"view", "ids"}: those of
+        the ids that are in the view."""
         if isinstance(sel, dict) and isinstance(sel.get("view"), dict):
             v = sel["view"]
             sort = v.get("sort") if v.get("sort") in SORTS else "newest"
-            frm, args = self._from(int(v["folder"]) if str(v.get("folder", "")).isdigit() else None, v.get("kind") or None, str(v.get("q") or "")[:2000], sort,
+            frm, args = self._from(int(v["folder"]) if str(v.get("folder", "")).isdigit() else None, v.get("kind") or None, search.fits(v.get("q")), sort,
                                    bool(v.get("stacked")))
             order_args = [int(v.get("seed") or 0) % 4294967291] if sort == "random" else []
             if str(v.get("upto", "")).isdigit():
                 frm += " AND f.id <= ?"
                 args = [*args, int(v["upto"])]
+            if isinstance(sel.get("ids"), list):
+                ids = [int(i) for i in sel["ids"][:fileops.MAX_ITEMS]]
+                frm += f" AND f.id IN ({','.join('?' * len(ids))})"
+                args = [*args, *ids]
             with self.db.read() as c:
                 return [r[0] for r in c.execute(f"SELECT f.id FROM {frm} ORDER BY {SORTS[sort]} LIMIT ?", [*args, *order_args, fileops.MAX_ITEMS])]
         if isinstance(sel, list):
@@ -1460,7 +1486,7 @@ class Library:
         elif query is not ...:
             rules = None  # (a search given as it is: its rules are that search)
         if query is not ... and query is not None:
-            query = str(query).strip()[:2000]
+            query = search.fits(str(query).strip())
             if not query:
                 raise ValueError("A smart album needs a search.")
         name = search.album_name(name, cut=False)  # (a / in it puts it inside another: "Trips / Coast" is in Trips)
@@ -1512,7 +1538,8 @@ class Library:
             for g in exact:
                 rows = c.execute(f"SELECT {cols} FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN marks m ON m.file_id=f.id"
                                  f" WHERE {live} AND f.fp=? AND f.size=?", (g["fp"], g["size"])).fetchall()
-                groups.append({"kind": "copies", "files": [dict(r) for r in rows]})
+                for files in _really(rows):
+                    groups.append({"kind": "copies", "files": [dict(r) for r in files]})
             for ids in similar([(r["id"], r["fp"], r["phash"]) for r in pics])[:limit]:
                 rows = c.execute(f"SELECT {cols} FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN marks m ON m.file_id=f.id"
                                  f" WHERE f.id IN ({','.join('?' * len(ids))})", ids).fetchall()
@@ -1635,12 +1662,30 @@ class Library:
             total = c.execute("SELECT COUNT(*) FROM files WHERE missing=0").fetchone()[0]
             trash = c.execute(f"SELECT COUNT(*) FROM files f WHERE f.missing=2 AND f.id NOT IN ({TRASHED_MOTION})").fetchone()[0]
             offline = c.execute("SELECT COUNT(*) FROM folders WHERE online=0").fetchone()[0]
+            forever = 0  # of those in the Trash, how many are on a drive with no Recycle Bin: emptied, they're gone
+            if trash:
+                for r in c.execute(f"SELECT d.path, COUNT(*) FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=2 AND f.id NOT IN ({TRASHED_MOTION}) GROUP BY d.id").fetchall():
+                    forever += 0 if inuse.has_bin(r[0]) else r[1]
         ml = self.models.data_dir() if self.settings.get("recipes") else None
         return {"recipes": recipes.count(ml) if ml else None,  # (None: Recipes off, or no Model Librarian to keep them)
                 "files": total, "offline": offline, "scanning": self.scanning, "last_scan": self.last_scan,
                 "queued": len(self._queue), "thumbs_pending": self.thumbs.pending(), "thumbs_failed": self.thumbs.failed,
-                "meta_pending": self.meta.pending(), "trash": trash, "kinds": kinds, "inbox": inbox,
+                "meta_pending": self.meta.pending(), "trash": trash, "trash_forever": forever, "kinds": kinds, "inbox": inbox,
                 "dates_pending": self.dater.pending(), "dates_moved": self.dater.moved, "credits_pending": self.credits.pending()}
+
+
+def _really(rows) -> list[list]:
+    """Files with one fingerprint, as the groups that are the same all through (see scan.same)."""
+    out: list[list] = []
+    for r in rows:
+        path = os.path.join(r["folder_path"], *r["rel"].split("/"))
+        for g in out:
+            if scanner.same(os.path.join(g[0]["folder_path"], *g[0]["rel"].split("/")), path):
+                g.append(r)
+                break
+        else:
+            out.append([r])
+    return [g for g in out if len(g) > 1]
 
 
 def _rules_of(a: dict):

@@ -142,7 +142,7 @@ def rule(r: dict) -> str | None:
             a, b = conv(pair[0]), conv(pair[1])
             return f"{key}:{a}..{b}" if kind == "date" else f"{key}:{a}-{b}"
     if field == "search":  # (a search as typed: its own quotes and all)
-        v = str(raw or "").strip()[:2000]
+        v = search.fits(str(raw or "").strip())
         return (f"({v})" if op == "matches" else f"-({v})") if v else None
     v = _value(raw)
     if not v:

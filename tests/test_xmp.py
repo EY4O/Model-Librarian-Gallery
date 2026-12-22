@@ -49,9 +49,12 @@ def test_someone_elses_is_added_to():
     out = xmp.render({"rating": 5, "tags": ["new"]}, DARKTABLE)
     assert not xmp.is_ours(out)
     assert b"darktable:history" in out and b'darktable:operation="exposure"' in out and b'darktable:xmp_version="5"' in out
-    assert b'xmp:Rating="5"' in out and b"<rdf:li>new</rdf:li>" in out and b">old<" not in out
-    cleared = xmp.render({}, out)  # (nothing to say any more: only ours taken out)
-    assert b"Rating" not in cleared and b"dc:subject" not in cleared and b"darktable:history" in cleared
+    assert b'xmp:Rating="5"' in out and b"<rdf:li>new</rdf:li>" in out and b">old<" in out  # (its keywords stay beside ours)
+    cleared = xmp.render({}, out, xmp.said({"rating": 5, "tags": ["new"]}))  # (nothing to say any more: only ours taken out)
+    assert b"Rating" not in cleared and b">new<" not in cleared and b">old<" in cleared and b"darktable:history" in cleared
+    changed = xmp.render({}, out.replace(b'Rating="5"', b'Rating="2"'), xmp.said({"rating": 5}))  # (rated there since: theirs)
+    assert b'Rating="2"' in changed
+    assert b'xmp:Rating="1"' in xmp.render({"tags": ["new"]}, DARKTABLE)  # (no rating of ours: theirs stays)
 
 
 def test_off_unless_turned_on(lib, made, tmp_path):
@@ -107,6 +110,47 @@ def test_written_moved_and_gone(lib, made, tmp_path, monkeypatch):
     bulk.apply(lib.db, [made["f1.png"]], "rate", 5)
     drain(lib)
     assert xmp.read(str(g / "f1.png")) == {"rating": 2}
+
+
+def test_what_another_program_put_in_ours_is_never_deleted(lib, made, tmp_path):
+    side = tmp_path / "g" / "f0.png.xmp"
+    lib.settings.update({"xmp_sidecars": True})
+    bulk.apply(lib.db, [made["f0.png"]], "rate", 3)
+    drain(lib)
+    assert xmp.is_ours(side.read_bytes())
+    side.write_bytes(side.read_bytes().replace(b"<rdf:Description ", b'<rdf:Description xmlns:darktable="http://darktable.sf.net/" darktable:history_end="4" '))
+    assert not xmp.is_ours(side.read_bytes())
+    bulk.apply(lib.db, [made["f0.png"]], "rate", 0)
+    drain(lib)
+    assert b'history_end="4"' in side.read_bytes() and b"Rating" not in side.read_bytes()
+
+
+def test_theirs_isnt_touched_with_nothing_to_say(lib, made, tmp_path):
+    side = tmp_path / "g" / "f0.png.xmp"
+    side.write_bytes(DARKTABLE)
+    lib.settings.update({"xmp_sidecars": True})
+    drain(lib)
+    fileops.trash(lib.db, [made["f0.png"]])  # (noted, as moved: with nothing of ours to write)
+    fileops.restore(lib.db, [made["f0.png"]])
+    drain(lib)
+    assert side.read_bytes() == DARKTABLE
+
+
+def test_a_change_made_while_writing_is_written_next(lib, made, tmp_path, monkeypatch):
+    lib.settings.update({"xmp_sidecars": True})
+    lib.xmp.sync()
+    fid = made["f0.png"]
+    bulk.apply(lib.db, [fid], "rate", 3)
+    real = lib.xmp._one
+
+    def one(*a):
+        out = real(*a)
+        if lib.info(fid)["rating"] == 3:
+            bulk.apply(lib.db, [fid], "rate", 5)
+        return out
+    monkeypatch.setattr(lib.xmp, "_one", one)
+    drain(lib)
+    assert xmp.read(str(tmp_path / "g" / "f0.png")) == {"rating": 5}
 
 
 def test_bring_in(lib, made, tmp_path):

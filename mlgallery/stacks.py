@@ -17,19 +17,17 @@ def _batches(c) -> list[list[int]]:
     rows = c.execute(
         "SELECT f.id, f.folder_id || '|' || substr(f.rel, 1, length(f.rel) - length(f.name)), f.shot, g.positive, g.negative, g.model, g.steps, g.cfg, g.sampler, g.scheduler, g.width, g.height"
         " FROM generations g JOIN files f ON f.id=g.file_id"
-        " WHERE f.missing=0 AND g.positive IS NOT NULL AND g.positive<>''").fetchall()
-    rows.sort(key=lambda r: (r[1], r[3], r[4] or "", r[5] or "", r[6] or 0, r[7] or 0, r[8] or "", r[9] or "", r[10] or 0, r[11] or 0,
-                             r[2] or 0, r[0]))
+        " WHERE f.missing=0 AND g.positive IS NOT NULL AND g.positive<>''")
+    # (what a batch has in common as one number each, not every prompt of the library kept in memory at once)
+    rows = sorted((hash((r[1], *r[3:12])), r[2] or 0, r[0]) for r in rows)
     out, cur, last_key, last_shot = [], [], None, None
-    for r in rows:
-        key = (r[1], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11])
-        shot = r[2] or 0
+    for key, shot, fid in rows:
         if key == last_key and shot - last_shot <= GAP:
-            cur.append(r[0])
+            cur.append(fid)
         else:
             if len(cur) > 1:
                 out.append(cur)
-            cur = [r[0]]
+            cur = [fid]
         last_key, last_shot = key, shot
     if len(cur) > 1:
         out.append(cur)
@@ -48,6 +46,21 @@ def rebuild(db) -> int:
                 c.execute("DELETE FROM stacks")
                 c.executemany("INSERT INTO stacks (file_id, top, n) VALUES (?, ?, ?)", sorted(want))
         return len(batches)
+
+
+def leave(c, ids) -> None:
+    """These files leave their batches (deleted, moved away, gone): the first of those left stands for each batch, so a
+    batch whose tile went doesn't vanish with it till the next rebuild."""
+    ids = list(ids)
+    for k in range(0, len(ids), 500):
+        part = ids[k:k + 500]
+        marks = ",".join("?" * len(part))
+        for (top,) in c.execute(f"SELECT DISTINCT top FROM stacks WHERE file_id IN ({marks})", part).fetchall():
+            left = [r[0] for r in c.execute("SELECT s.file_id FROM stacks s JOIN files f ON f.id=s.file_id WHERE s.top=? AND f.missing=0"
+                                            f" AND s.file_id NOT IN ({marks}) ORDER BY COALESCE(f.shot, 0), f.id", (top, *part))]
+            c.execute("DELETE FROM stacks WHERE top=?", (top,))
+            if len(left) > 1:
+                c.executemany("INSERT INTO stacks (file_id, top, n) VALUES (?, ?, ?)", [(i, left[0], len(left)) for i in left])
 
 
 def soon(db) -> None:

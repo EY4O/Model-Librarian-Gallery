@@ -39,6 +39,9 @@ def apply(db, ids, action: str, value=None) -> dict:
             prev = {r["file_id"]: dict(r) for r in c.execute(
                 f"SELECT file_id, rating, favorite, source FROM marks WHERE file_id IN ({','.join('?' * len(ids))})", ids)}
             data = [prev.get(i, {"file_id": i, "rating": None, "favorite": 0, "source": None}) for i in ids]
+            v = int(value or 0) if action == "rate" else int(bool(value))
+            for d in data:
+                d["set"], d["to"] = ("rating", v if 1 <= v <= 5 else None) if action == "rate" else ("favorite", v)
             for i in ids:
                 cur = prev.get(i, {"rating": None, "favorite": 0})
                 rating = cur["rating"]
@@ -191,14 +194,23 @@ def undo(db, kind: str, data) -> dict:
                     c.execute("DELETE FROM flags WHERE file_id=?", (d["file_id"],))
             return {"undone": len(data)}
         if kind == "marks":
-            data = alive(c, data)
+            data, back = alive(c, data), 0
             for m in data:
+                f = m.get("set")
+                if f:  # (History from before 1.35.4 doesn't say: both go back)
+                    cur = c.execute("SELECT rating, favorite FROM marks WHERE file_id=?", (m["file_id"],)).fetchone()
+                    if not cur or (cur[f] or 0) != (m["to"] or 0):
+                        continue  # rated again since: that stands
+                    other = "favorite" if f == "rating" else "rating"
+                    if (cur[other] or 0) != (m.get(other) or 0):  # (the other one given since stays, and it's yours)
+                        m = {**m, other: cur[other], "source": "user"}
+                back += 1
                 if m.get("source") is None and m.get("rating") is None and not m.get("favorite"):
                     c.execute("DELETE FROM marks WHERE file_id=?", (m["file_id"],))
                 else:
                     c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
                               (m["file_id"], m.get("rating"), m.get("favorite") or 0, m.get("source") or "user", time.time()))
-            return {"undone": len(data)}
+            return {"undone": back}
         if kind == "tags":
             data = {**data, "items": alive(c, data["items"])}
             for it in data["items"]:

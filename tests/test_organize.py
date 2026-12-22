@@ -73,8 +73,7 @@ def test_across_drives_copy_check_remove(lib, tmp_path, monkeypatch):
     assert r["moved"] == 1 and (b / "f2.png").is_file() and not (a / "f2.png").exists()
     assert not list(b.glob("*.mlg-part"))
     # a copy that doesn't match: the original stays, nothing changes in the index
-    real = scan.fingerprint
-    monkeypatch.setattr(scan, "fingerprint", lambda p, s: "bad" if p.endswith(".mlg-part") else real(p, s))
+    monkeypatch.setattr(fileops.filecmp, "cmp", lambda x, y, shallow=True: False)
     r = fileops.move(lib.db, [ids["f3.png"]], fb)
     assert r["moved"] == 0 and "didn't match" in r["failed"][0]["error"]
     assert (a / "f3.png").is_file() and not (b / "f3.png").exists() and lib.info(ids["f3.png"])["folder_id"] == fa

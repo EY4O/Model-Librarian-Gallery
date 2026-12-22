@@ -269,8 +269,10 @@ class Inbox:
                 a = self._about(e)
                 w = credits.winner([{"src": s, "artist": v.get("artist"), "site": v.get("site"), "post": v.get("post"), "url": v.get("url")}
                                     for s, v in a["found"].items()])
-                dup = c.execute("SELECT f.id, f.rel, f.missing, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
+                dup = c.execute("SELECT f.id, f.rel, f.missing, f.trash_rel, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
                                 " WHERE f.fp=? AND f.size=? AND f.missing IN (0, 2, 3) ORDER BY f.missing LIMIT 1", (a["fp"], e["size"])).fetchone() if a["fp"] else None
+                if dup and not scan.same(e["path"], os.path.join(dup["path"], *(dup["trash_rel"] if dup["missing"] == 2 else dup["rel"]).split("/"))):
+                    dup = None
                 aid = names.get(credits.norm(w["artist"])) if w["artist"] else None
                 if (a.get("note") or {}).get("characters") and yours is None:
                     yours = _yours(c)
@@ -278,6 +280,7 @@ class Inbox:
                             "artist": w["artist"], "artist_from": w["artist_from"], "artist_id": aid,
                             "site": w["site"], "site_name": credits.SITES.get(w["site"] or "", w["site"]), "url": w["url"],
                             "have": {"id": dup["id"], "path": os.path.join(dup["path"], *dup["rel"].split("/")), "trash": dup["missing"] == 2} if dup else None,
+                            "forever": not inuse.has_bin(e["path"]),
                             "title": (a.get("note") or {}).get("title"), "tags": len((a.get("note") or {}).get("tags") or []),
                             "characters": [_offer(ch, yours) for ch in (a.get("note") or {}).get("characters") or []],
                             "suggest": self._suggest(c, aid, w["artist"], last)})
@@ -626,7 +629,7 @@ def undo(db, data) -> dict:
                     c.execute("UPDATE files SET folder_id=?, rel=?, name=?, ext=?, missing=?, credited=0 WHERE id=?",
                               (was["folder_id"], was["rel"], name, os.path.splitext(name)[1].lower(), was["missing"] or 1, it["id"]))
                 except Exception:  # its old name is someone else's now: it stays here, missing
-                    c.execute("UPDATE files SET missing=1 WHERE id=?", (it["id"],))
+                    c.execute("UPDATE files SET missing=1, gone=? WHERE id=?", (time.time(), it["id"]))
                 from .metadata import refresh_search
                 refresh_search(c, it["id"])
                 from . import characters

@@ -126,8 +126,8 @@ export function toast(text, err = false) {
 // changes there, with no second entrance, so a run of them (Ctrl+Z, Ctrl+Z…) doesn't bob
 let toastTimer = null;
 export function showToast(t, ms) {
-  const up = document.querySelector(".toast:not(.leaving)");
-  document.querySelectorAll(".toast").forEach((x) => x.remove());
+  const up = document.querySelector(".toast:not(.leaving):not(.job)");
+  document.querySelectorAll(".toast:not(.job)").forEach((x) => x.remove());
   if (up) t.classList.add("again");
   document.body.append(t);
   clearTimeout(toastTimer);

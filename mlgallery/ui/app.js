@@ -1172,9 +1172,23 @@ function infoLine(item, ext) {
 
 // ---------------------------------------------------------------- the selection
 const isSelected = (item) => state.selAll || state.sel.has(item.id);
-const selCount = () => (state.selAll ? state.total : state.sel.size);
-const selection = () => (state.selAll ? { view: { sort: sortFor(), folder: state.folder, kind: state.kind, q: viewQuery(), seed: state.seed, upto: state.selUpto || undefined,
-  stacked: stacking() || undefined } } : [...state.sel]);
+const SEL_MAX = 20000;  // files one action takes at most (fileops.MAX_ITEMS): Select all says so in a bigger view
+const selCount = () => (state.selAll ? Math.min(state.total, SEL_MAX) : state.sel.size);
+const viewSel = () => ({ sort: sortFor(), folder: state.folder, kind: state.kind, q: viewQuery(), seed: state.seed, stacked: stacking() || undefined });
+const selection = () => (state.selAll ? { view: { ...viewSel(), upto: state.selUpto || undefined } } : [...state.sel]);
+
+// files that left the view (rejected while it shows the unflagged, say) leave the selection too: what's done next is
+// only ever done to files the grid still has
+async function pruneSel(gen) {
+  const ids = [...state.sel];
+  if (state.selAll || ids.every((id) => indexOfId(id) >= 0)) return;
+  const still = await api("/select", { method: "POST", body: { selection: { view: viewSel(), ids } } }).catch(() => null);
+  if (!still || gen !== state.gen || state.selAll) return;
+  const keep = new Set(still.ids), gone = ids.filter((id) => !keep.has(id));
+  if (!gone.length) return;
+  for (const id of gone) state.sel.delete(id);
+  selChanged();
+}
 
 function tileClick(e, i) {
   if (e.shiftKey && state.anchor >= 0) return rangeSel(state.anchor, i);
@@ -1248,7 +1262,7 @@ function selChanged() {
     { label: "Rename…", icon: "pen", onclick: () => org.renameDialog(sel, n, { pattern: has("illustrations") ? "{artist}_{date}_{n}" : aiOnly() ? "{model}_{seed}" : "{date}_{n}" }) },
   ].filter((x, i, a) => x !== null || (i > 0 && a[i - 1] !== null))) }, icon("more"));
   bar.replaceChildren(
-    h("span.sel-n", {}, state.selAll ? `All ${n.toLocaleString()} selected` : `${n.toLocaleString()} selected`),
+    h("span.sel-n", {}, state.selAll ? (n < state.total ? `The first ${n.toLocaleString()} of ${state.total.toLocaleString()} selected` : `All ${n.toLocaleString()} selected`) : `${n.toLocaleString()} selected`),
     !state.selAll && n < state.total ? h("button.link", { type: "button", onclick: selectAll }, `Select all ${state.total.toLocaleString()}`) : null,
     h("span.spacer"),
     ...(trash ? [
@@ -1514,6 +1528,23 @@ function indexOfId(id) {
   return -1;
 }
 
+// the pages around the i-th file, fetched (again, if the list was refreshed meanwhile), so indexOfId finds what moved a little
+async function loadNear(i) {
+  for (let gen = null, n = 0; gen !== state.gen && n < 4; n++) {
+    gen = state.gen;
+    const p = Math.floor(Math.max(0, i) / PAGE);
+    await Promise.all([p - 1, p, p + 1].filter((k) => k >= 0 && (k === 0 || k * PAGE < state.total)).map(loadPage));
+  }
+}
+// the files that come after the i-th, as the list is now
+function idsAfter(i) {
+  const ids = [];
+  for (let k = i + 1, it; k <= i + PAGE && (it = itemAt(k)); k++) ids.push(it.id);
+  return ids;
+}
+// where the first of these still in the list is: -1 if none is
+const firstOf = (ids) => ids.reduce((at, id) => (at >= 0 ? at : indexOfId(id)), -1);
+
 // the first tile at the top of the grid, and how far up it's cut off: kept where it is when files arrive above it
 function topTile() {
   if (scroller.scrollTop <= 0) return null;  // (at the top, the new ones are what you want to see)
@@ -1530,6 +1561,8 @@ function reload(toTop = false) {
   // (a refresh as ComfyUI saves new files: the picture at the top stays at the top, and Shift+click's anchor stays on its file)
   const keepAt = toTop ? null : topTile();
   const anchorId = !toTop && state.anchor >= 0 ? itemAt(state.anchor)?.id ?? null : null;
+  const focusId = !toTop && state.focus >= 0 ? itemAt(state.focus)?.id ?? null : null;
+  if (!toTop && viewing >= 0) { const ids = idsAfter(gone ? viewing - 1 : viewing); if (ids.length) nextUp = ids; }
   state.gen++;
   state.shownPages = toTop ? null : state.pages;
   state.pages = new Map();
@@ -1552,8 +1585,21 @@ function reload(toTop = false) {
     }
     if (anchorId !== null) state.anchor = indexOfId(anchorId);
     draw();
-    if (hadFocus && state.focus >= 0) focusTile(Math.min(state.focus, state.total - 1)); // a refresh doesn't lose your place
+    return settle(gen, focusId, hadFocus, toTop);
   });
+}
+
+// after a refresh: the keyboard stays on its file (not on whichever is in its place now), and so does the viewer
+async function settle(gen, focusId, hadFocus, toTop) {
+  if (toTop) return;
+  pruneSel(gen);
+  if (viewing >= 0) await followShown(gen);
+  if (gen !== state.gen || state.focus < 0) return;
+  if (hadFocus && focusId !== null && indexOfId(focusId) < 0) await loadNear(state.focus);
+  if (gen !== state.gen) return;
+  const i = focusId !== null ? indexOfId(focusId) : -1;
+  if (i >= 0) state.focus = i;
+  if (hadFocus && $("viewer").hidden) focusTile(Math.min(state.focus, state.total - 1));
 }
 
 // keyboard: arrows move between tiles (Up/Down by a row, within and across days), Enter opens
@@ -1568,6 +1614,9 @@ function focusTile(i) {
   const go = () => { const el = tiles.get(i); if (el) { el.focus({ preventScroll: true }); return true; } return false; };
   if (!go()) loadPage(Math.floor(i / PAGE)).then(() => { draw(); go(); });
 }
+
+// the keys that mark: for what's selected, as the bar's own buttons are (one file picked and the keyboard on it: that one)
+const forSel = (i) => selCount() > 0 && !(selCount() === 1 && itemAt(i) && isSelected(itemAt(i)));
 
 function gridKey(e) {
   if (!e.target.classList?.contains("tile")) return false;
@@ -1598,8 +1647,12 @@ function gridKey(e) {
     const rows = Math.max(1, Math.floor(scroller.clientHeight / L.row) - 1);
     to = Math.max(0, Math.min(state.total - 1, i + (e.key === "PageDown" ? 1 : -1) * rows * L.cols));
   } else if (e.key === " ") { openViewer(i); return true; }
-  else if (/^[0-5]$/.test(e.key)) { rate(itemAt(i), Number(e.key)); return true; }
-  else if (e.key.toLowerCase() === "f") { favourite(itemAt(i)); return true; }
+  else if (/^[0-5]$/.test(e.key)) { if (forSel(i)) bulk("rate", Number(e.key)); else rate(itemAt(i), Number(e.key)); return true; }
+  else if (e.key.toLowerCase() === "f") {
+    const it = itemAt(i);
+    if (forSel(i)) bulk("favorite", !(it?.favorite && isSelected(it))); else favourite(it);
+    return true;
+  }
   else return false;
   if (to == null) return true;
   focusTile(Math.max(0, Math.min(state.total - 1, to)));
@@ -1737,6 +1790,7 @@ $("v-reject").onclick = () => flag(shown, -1);
 
 // ---------------------------------------------------------------- the viewer
 let viewing = -1, viewedTimer = null, infoGen = 0, shown = null, deleting = false;
+let gone = false, nextUp = [];  // the picture on show left the view (followShown); the ids of those after it
 
 function openViewer(i) {
   const item = itemAt(i);
@@ -1744,6 +1798,7 @@ function openViewer(i) {
   closeMenu();
   viewing = i;
   shown = item;
+  gone = false;
   state.focus = i;
   const v = $("viewer");
   const wasHidden = v.hidden;
@@ -1753,9 +1808,7 @@ function openViewer(i) {
     viewerHold = holdFocus(v, { keep: [$("app")], also: [document.querySelector("main.main")] });
   }
   $("v-name").textContent = item.name;
-  $("v-pos").textContent = `${(i + 1).toLocaleString()} of ${state.total.toLocaleString()}`;
-  $("v-prev").disabled = i <= 0;
-  $("v-next").disabled = i >= state.total - 1;
+  showPlace();
   const src = media("file", item.id);
   const el = item.kind === "video" && playable(item) ? h("video", { src, controls: true, autoplay: true, loop: true })
     : item.kind === "video" ? h("img.v-poster", { src: media("thumb", item.id) + "&s=768", alt: item.name })  // AVI, 3GP: the window can't play them
@@ -2052,12 +2105,14 @@ async function deleteViewing() {
   if (!item || deleting) return;
   deleting = true; // a second Delete before the next file is up would trash one you haven't seen
   try {
-    const at = viewing;
+    const at = viewing, after = idsAfter(gone ? at - 1 : at);
     const r = await org.trashFiles([item.id]);
     if (!r || !r.trashed) return;
     await reload(false);
     if (!state.total) return closeViewer();
-    const i = Math.min(at, state.total - 1);
+    await loadNear(at);
+    const next = firstOf(after);  // (the picture that came next, wherever it is now: files may have arrived, or left the view)
+    const i = next >= 0 ? next : after.length ? Math.min(at, state.total - 1) : state.total - 1;
     await loadPage(Math.floor(i / PAGE));
     openViewer(i);
   } finally {
@@ -2404,17 +2459,31 @@ function viewerKey(e) {
   $("v-fit").onclick = fitView;
 }
 
+// the picture on show, and its place in the list after a refresh. Moved out of this view, say: it stays the one its
+// details and keys are about, and `viewing` is where the one after it is now (gone: true), so → goes there and ← to the one before
+async function followShown(gen) {
+  await loadNear(viewing);
+  if (gen !== state.gen || !shown || viewing < 0) return;
+  const i = indexOfId(shown.id);
+  gone = i < 0;
+  if (gone) {
+    const next = firstOf(nextUp);
+    viewing = next >= 0 ? next : nextUp.length ? Math.min(viewing, state.total) : state.total;
+  } else {
+    viewing = i;
+    shown = itemAt(i);
+  }
+  showPlace();
+}
+function showPlace() {
+  $("v-pos").textContent = gone ? `Not in this view now (${state.total.toLocaleString()})` : `${(viewing + 1).toLocaleString()} of ${state.total.toLocaleString()}`;
+  $("v-prev").disabled = viewing <= 0;
+  $("v-next").disabled = viewing >= state.total - (gone ? 0 : 1);
+}
+
 async function refreshViewer() {
   if (!shown) return;
-  let found = null;
-  for (const [p, items] of state.pages) {
-    const k = items.findIndex((it) => it.id === shown.id);
-    if (k >= 0) { viewing = p * PAGE + k; found = items[k]; break; }
-  }
-  if (found) shown = found;
-  // (moved out of this view, say: the picture on show stays the one its details and keys are about, never the file
-  // that took its place in the list)
-  $("v-pos").textContent = `${(viewing + 1).toLocaleString()} of ${state.total.toLocaleString()}`;
+  showPlace();
   loadDetails(shown);
 }
 
@@ -2524,11 +2593,18 @@ function closeViewer() {
   if (vz.edited) cancelEdit();
   $("viewer").hidden = true;
   $("v-media").replaceChildren();
-  const i = viewing;
+  const i = viewing, id = shown?.id;
   viewing = -1;
   shown = null;
-  if (state.view === "recent" || state.stale) reload(false); // what you just opened moved to the top; or files came meanwhile
-  else if (i >= 0 && !document.activeElement?.closest?.("#side")) focusTile(i);
+  if (state.view === "recent" || state.stale) {  // what you just opened moved to the top; or files came meanwhile
+    const inSide = !!document.activeElement?.closest?.("#side"), done = reload(false), gen = state.gen;
+    if (i >= 0 && !inSide) done.then(async () => {  // (back to the picture that was open, wherever it is now)
+      if (gen === state.gen) await loadNear(i);
+      if (gen !== state.gen || !$("viewer").hidden || isPage() || !state.total) return;
+      const at = indexOfId(id);
+      focusTile(at >= 0 ? at : Math.min(i, state.total - 1));
+    });
+  } else if (i >= 0 && !document.activeElement?.closest?.("#side")) focusTile(i);
 }
 
 // the slideshow: the view, one after another at the pace you chose, round again at the end; P (or the button) stops it
@@ -2537,7 +2613,7 @@ function slideshow(on) {
   clearInterval(slides);
   slides = on ? setInterval(() => {
     if (vz.edited || $("viewer").hidden) return slideshow(false);
-    const i = viewing + 1 < state.total ? viewing + 1 : 0;
+    const next = viewing + (gone ? 0 : 1), i = next < state.total ? next : 0;
     if (itemAt(i)) openViewer(i);
     else loadPage(Math.floor(i / PAGE)).then(() => openViewer(i));
   }, store.get("slidePace", 4) * 1000) : null;
@@ -2552,7 +2628,7 @@ function paceMenu(anchor) {
 
 function step(d) {
   if (vz.edited) return toast("Save or cancel the edit first.");
-  const i = viewing + d;
+  const i = viewing + (gone && d > 0 ? d - 1 : d);
   if (i < 0 || i >= state.total) return;
   if (itemAt(i)) openViewer(i);
   else loadPage(Math.floor(i / PAGE)).then(() => openViewer(i));

@@ -8,9 +8,13 @@ records are left alone.
 """
 from __future__ import annotations
 
+import filecmp
+import functools
 import hashlib
 import os
 import time
+
+from . import stacks
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".avif"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi", ".3gp", ".3g2"}
@@ -19,6 +23,8 @@ LIVE_PHOTO = (".heic", ".heif", ".jpg", ".jpeg")  # the photo of a Live Photo, p
 LIVE_MAX = 20 * 1024 * 1024  # a Live Photo's video is a few seconds (a few MB): a bigger .MOV is a video of its own
 CHUNK = 64 * 1024
 BATCH = 400  # files written per transaction
+REWRITE = 30  # seconds: a file back this soon under its name is the same one, saved again by a program that deletes it first
+PLAIN = {".bmp", ".tif", ".tiff", ".avi"}  # may be uncompressed: two scans with the same edges have the same fingerprint
 APP_EXE = "Model Librarian Gallery.exe"  # a folder holding it is the Gallery itself (its own icons aren't media)
 
 
@@ -36,6 +42,23 @@ def fingerprint(path: str, size: int) -> str:
             f.seek(-CHUNK, os.SEEK_END)
             h.update(f.read(CHUNK))
     return h.hexdigest()
+
+
+@functools.lru_cache(4096)
+def _equal(a: str, b: str, *_as_they_were) -> bool:
+    return filecmp.cmp(a, b, shallow=False)
+
+
+def same(a: str, b: str) -> bool:
+    """Are these two files, whose fingerprints match, the same through and through? Only read whole where the fingerprint
+    could be fooled (PLAIN). One that can't be read isn't known to be the same."""
+    if os.path.splitext(a)[1].lower() not in PLAIN:
+        return True
+    try:
+        sa, sb = os.stat(a), os.stat(b)
+        return sa.st_size == sb.st_size and (sa.st_size <= 2 * CHUNK or _equal(a, b, sa.st_mtime_ns, sb.st_mtime_ns, sa.st_size))
+    except OSError:
+        return False
 
 
 def image_size(path: str) -> tuple[int | None, int | None]:
@@ -156,7 +179,7 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
         return counts
 
     with db.read() as c:
-        known = {r["rel"]: r for r in c.execute("SELECT id, rel, size, mtime, missing FROM files WHERE folder_id=?", (fid,))}
+        known = {r["rel"]: r for r in c.execute("SELECT id, rel, size, mtime, missing, fp, gone, trash_rel FROM files WHERE folder_id=?", (fid,))}
     folded: dict[str, list] = {}  # (for a file renamed only in its capitals)
     for r in known.values():
         folded.setdefault(r["rel"].casefold(), []).append(r)
@@ -188,16 +211,21 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
     stopped = bool(stop and stop())
     # (the files it didn't find, looked for on the disk once more first, outside the write lock: a folder of thousands deleted takes a while)
     back = set() if stopped else {r["id"] for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and _there(root, rel, skip_eagle, names)}
+    trashed = [] if stopped else list(_in_trash(root))
     with db.write() as c:
         if not stopped:  # only a full walk can say a file is gone
-            gone = [r["id"] for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and r["id"] not in back]
-            # a file found elsewhere in this scan (a move) has its new folder/rel already: leave it
-            for i in gone:
-                # (and one put in the Trash while the walk went on isn't gone: it's in the Trash; nor is one put back meanwhile)
+            gone = [(r["id"], rel) for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and r["id"] not in back]
+            left = []
+            for i, rel in gone:
+                # a file moved or renamed since the walk began (found elsewhere by it, or by you in the Gallery) has another
+                # folder or name by now: not gone. (Nor is one put in the Trash meanwhile, or put back.)
                 cur = c.execute("SELECT folder_id, rel, missing FROM files WHERE id=?", (i,)).fetchone()
-                if cur and cur["folder_id"] == fid and cur["rel"] not in seen and cur["missing"] in (0, PAIRED):
-                    c.execute("UPDATE files SET missing=1 WHERE id=?", (i,))
-                    counts["missing"] += 1
+                if cur and cur["folder_id"] == fid and cur["rel"] == rel and cur["missing"] in (0, PAIRED):
+                    c.execute("UPDATE files SET missing=1, gone=? WHERE id=?", (time.time(), i))
+                    left.append(i)
+            stacks.leave(c, left)
+            counts["missing"] += len(left)
+            _found_in_trash(c, fid, trashed)
             # the empty folders, as the disk has them now (and one made in the sidebar while the walk went on)
             had = {r[0] for r in c.execute("SELECT rel FROM dirs WHERE folder_id=?", (fid,))}
             empty |= {r for r in had - empty if is_empty_dir(os.path.join(root, *r.split("/")))}
@@ -212,9 +240,34 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
     return counts
 
 
+def _in_trash(root: str):
+    """The files in this folder's Trash, as files.trash_rel has them (not the originals kept for undoing edits)."""
+    top = os.path.join(root, ".mlg-trash")
+    for d, dirs, names in os.walk(top):
+        if d == top:
+            dirs[:] = [x for x in dirs if x != "edits"]
+            continue
+        for n in names:
+            if kind_of(n):
+                yield os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/")
+
+
+def _found_in_trash(c, fid: int, trashed: list[str]) -> None:
+    """A file in the Trash folder that the index has as gone (the Gallery was ended while it was being put there): in the
+    Trash after all, so it can be put back, or emptied."""
+    if not trashed:
+        return
+    have = {r[0] for r in c.execute("SELECT trash_rel FROM files WHERE folder_id=? AND missing=2", (fid,))}
+    for t in trashed:
+        if t not in have and t.count("/") >= 2:
+            c.execute("UPDATE files SET missing=2, trashed=?, trash_rel=? WHERE folder_id=? AND rel=? AND missing=1", (time.time(), t, fid, t.split("/", 2)[2]))
+
+
 def _visit(db, fid, full, rel, size, mtime, old, now, touched, pending, counts, names=None) -> None:
     """One file found on disk: unchanged, changed, moved here from elsewhere, or new."""
-    if old and old["size"] == size and abs(old["mtime"] - mtime) < 1e-6:
+    # (a file under the name of one that's still in the Trash: another one, however alike)
+    trashed = bool(old and old["missing"] == 2 and old["trash_rel"] and os.path.isfile(os.path.join(full[:-len(rel)], *old["trash_rel"].split("/"))))
+    if old and not trashed and old["size"] == size and abs(old["mtime"] - mtime) < 1e-6:
         counts["unchanged"] += 1
         if old["missing"] and old["missing"] != PAIRED:  # it's back (a drive plugged in again): no longer missing
             touched.append(old["id"])
@@ -224,8 +277,8 @@ def _visit(db, fid, full, rel, size, mtime, old, now, touched, pending, counts, 
     ext = os.path.splitext(name)[1].lower()
     kind = kind_of(name)
     w, h = image_size(full) if kind == "image" else (None, None)
-    if old and old["missing"] == 2:
-        # a new file where one in the Trash was: that one keeps its ratings and tags under a free name, this one is new
+    if old and (old["missing"] == 2 or old["missing"] == 1 and old["fp"] != fp and now - (old["gone"] or 0) > REWRITE):
+        # a new file where one in the Trash was, or one that's gone: that one keeps its ratings and tags under a free name, this one is new
         pending.append(("evict", (fid, old["id"], rel)))
         old = None
     if old:
@@ -277,7 +330,7 @@ def _flush(db, now, touched: list, pending: list) -> None:
                 refresh_search(c, oid)
             elif op == "change":
                 c.execute("UPDATE files SET size=?, mtime=?, fp=?, width=?, height=?, last_seen=?, missing=0, thumb=0, meta=0, phash=NULL, look=NULL, colors=0,"
-                          " dated=0, credited=0, trashed=NULL, trash_rel=NULL WHERE id=?", args)
+                          " dated=0, credited=0, trashed=NULL, trash_rel=NULL WHERE id=? AND missing<>2", args)  # (put in the Trash since it was seen: it stays there)
                 c.execute("DELETE FROM colors WHERE file_id=?", (args[-1],))  # another picture now: its colours are worked out again
             elif op == "move":
                 if c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel=? AND id<>?", (args[0], args[1], args[-1])).fetchone():
@@ -314,7 +367,7 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True) -
     for i in range(0, len(rels), 500):
         part = rels[i:i + 500]
         with db.read() as c:
-            rows = c.execute(f"SELECT id, rel, size, mtime, missing FROM files WHERE folder_id=? AND rel COLLATE NOCASE IN ({','.join('?' * len(part))})",
+            rows = c.execute(f"SELECT id, rel, size, mtime, missing, fp, gone, trash_rel FROM files WHERE folder_id=? AND rel COLLATE NOCASE IN ({','.join('?' * len(part))})",
                              (fid, *part)).fetchall()
         known = {r["rel"]: r for r in rows}
         folded: dict[str, list] = {}
@@ -345,7 +398,9 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True) -
             with db.write() as c:  # still gone, and not put in the Trash meanwhile (its move is what we saw)
                 for g, rel in gone:
                     if not exists_exact(root, rel):  # (and still at that name: not one just given other capitals)
-                        n = c.execute(f"UPDATE files SET missing=1 WHERE id=? AND rel=? AND missing IN (0, {PAIRED})", (g, rel)).rowcount
+                        n = c.execute(f"UPDATE files SET missing=1, gone=? WHERE id=? AND rel=? AND missing IN (0, {PAIRED})", (time.time(), g, rel)).rowcount
+                        if n:
+                            stacks.leave(c, [g])
                         counts["missing"] += n
     with db.write() as c:
         pair_live(c, fid)
@@ -358,12 +413,14 @@ def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None
     """A known file with this fingerprint that isn't where it was any more (moved or renamed): its id."""
     claimed = {args[-1] for op, args in pending if op == "move"}
     with db.read() as c:
-        rows = c.execute("SELECT f.id, f.rel, f.missing, d.path FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.fp=? AND f.size=?",
+        rows = c.execute("SELECT f.id, f.rel, f.missing, d.path, d.online FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.fp=? AND f.size=?",
                          (fp, size)).fetchall()
     for r in rows:
         if r["id"] in claimed or r["missing"] in (2, PAIRED):  # in the Trash, or a Live Photo's video: still there, not moved
             continue
-        if r["missing"] or not exists_exact(r["path"], r["rel"], names):
+        if r["missing"]:
+            return r["id"]
+        if r["online"] and not exists_exact(r["path"], r["rel"], names) and os.path.isdir(r["path"]):  # (on a drive that's away it's still there: this is a copy)
             return r["id"]
     return None
 
