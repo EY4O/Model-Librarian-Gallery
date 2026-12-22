@@ -53,14 +53,23 @@ A Windows app for large libraries of AI generations, photos and illustrations: i
 - 🔄 **Updates when you want them** — turn on **Updates** in Settings and the portable Gallery asks GitHub once a day for a new version, then installs it at its next start.
 - 💼 **A library you can take anywhere** — make any folder a library and its index, thumbnails and backups live inside it: copy it to an external drive and open it on any PC, whatever drive letter it gets.
 - 🏷️ **XMP sidecars** — off unless you turn it on (**Settings → XMP sidecars**): ratings, tags, notes and characters written beside each file as `name.ext.xmp`, for Lightroom, Bridge, digiKam or darktable, kept up to date and moved with the file; one another program wrote is added to, never replaced. **Bring in from sidecars** reads the ratings, tags and notes they hold for files that have none here yet.
-- 🛡️ **Your files stay yours** — indexing only reads (sidecars, when you turn them on, are the one thing written beside them); nothing leaves your PC.
+- 🛡️ **Your files stay yours** — indexing only reads (sidecars, when you turn them on, are the one thing written beside them); your pictures never leave your PC unless you send them somewhere.
 
 ## 📸 Screenshots
 
 | | |
 |---|---|
-| ![The viewer](docs/images/viewer.png) **Viewer** — the file full size, with its prompt, settings, models, workflow, tags and characters beside it | ![Statistics](docs/images/stats.png) **Statistics** — what you made with over time, and your most used models, LoRAs and settings |
-| ![A character](docs/images/character.png) **Characters** — how one is recognised, its LoRA strengths, what it's made with | ![Selection](docs/images/selection.png) **Organise** — select any number of files and rate, tag, file or move them at once |
+| ![The viewer](docs/images/viewer.png) **Viewer** — the file full size, with its prompt, settings, models, workflow, tags and characters beside it | ![Compare](docs/images/compare.png) **Compare** — up to eight side by side, zoomed together, each showing only what made it different |
+| ![Grouped by checkpoint](docs/images/grouped.png) **Group and stack** — headings by checkpoint, LoRA, character or folder, and each batch as one tile | ![Statistics](docs/images/stats.png) **Statistics** — what you made with over time, and your most used models, LoRAs and settings |
+
+<details><summary><b>📸 More: Find similar, characters, organising, phone</b></summary>
+
+| | |
+|---|---|
+| ![Find similar](docs/images/similar.png) **Find similar** — the pictures that look most like one, most alike first | ![A character](docs/images/character.png) **Characters** — how one is recognised, its LoRA strengths, what it's made with |
+| ![Selection](docs/images/selection.png) **Organise** — select any number of files and rate, tag, file or move them at once | ![On a phone](docs/images/phone.png) **Phone and tablet** — the library on a paired phone: browse, swipe, zoom, rate |
+
+</details>
 
 <sub>Screenshots use generated sample data and made-up model names.</sub>
 
@@ -238,7 +247,11 @@ Statistics count the files made in a range (7 days to all time): what they were 
 - Indexing only reads. Files are moved or deleted only when you ask, and everything you change is in **History** with **Undo** (Ctrl+Z).
 - A move shows what will happen first and only goes into your library folders. Across drives it copies, checks the copy's size and fingerprint, then removes the original.
 - **Delete** moves a file to the Gallery's Trash (a hidden `.mlg-trash` folder in its own library folder), from where **Put back** restores it. Emptying the Trash sends files to the Windows Recycle Bin.
-- The Gallery listens on 127.0.0.1 only, with a new token each start; other programs and web pages can't use it. It sends nothing anywhere: Open in ComfyUI and Queue variations talk only to the ComfyUI address you set, and Recipes only reads a CivitAI image or picture you give it a link to (public `https://` addresses only, never one on your own network).
+- The Gallery listens on 127.0.0.1 only, with a new token each start; other programs and web pages can't use it. It sends nothing anywhere on its own. What you ask for goes only where it says:
+  - **Open in ComfyUI**, **Queue variations** and **Get it with Model Librarian** talk to the ComfyUI address you set, and **Send to Eagle** to Eagle at the address in Settings (this PC's own, unless you change it).
+  - A model's **Missing** chip opens a CivitAI search for its name in your browser.
+  - Recipes reads a CivitAI image or a picture you give it a link to (public `https://` addresses only, never one on your own network).
+  - Updates ask GitHub for the latest version: once a day if you turn them on, or when you press **Check now** or **Install**.
 - **Phone and tablet** is off until you turn it on. Then the Gallery also listens on one network, on a port of its own: Tailscale's addresses (answering only your own account's devices) or the home network's address. It answers only devices you've paired and only private addresses: a request from the internet isn't answered, even if a router forwards the port. A paired device can look and organise; it can't change Settings or folders, move, rename or empty anything. Its key changes as it's used, and an old copy that turns up gets the device unpaired. Only the Gallery's own address or name is answered, and the Tailscale command is only ever the one Tailscale installs.
 - **Starting at sign-in** is off until you turn it on in Settings, In the background: it adds the Gallery to your own Windows user's sign-in list (the Run key), and turning it off takes it out again.
 - **Updates** are off until you turn them on. Checking only reads GitHub's list of releases. An update is checked against its SHA-256 before it's unpacked beside the app, and the Gallery swaps it in at its next start, while it's closed.
@@ -278,6 +291,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.35.2** — Save this frame keeps the exact frame on screen, the last one too; emptying the Trash and filing New downloads wait for a file that's in use.
 - **1.35.1** — Delete, move, rename and Undo work on a picture that's still loading or a video that's playing.
 - **1.35.0** — An installer: one download that installs the Gallery for you (no administrator), in the Start menu and Settings → Apps, with an uninstaller.
 - **1.34.0** — Import from a camera card: copied by day taken into a library folder, checked, what's there already skipped.

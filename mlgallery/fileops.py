@@ -412,7 +412,7 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
 def empty(db, ids=None) -> dict:
     """Send Trash files (these, or all of them) to the Windows Recycle Bin. Not undoable here: restore them from the Recycle Bin.
     Emptying all of it also sends the originals kept for undoing edits (each folder's .mlg-trash/edits) there."""
-    from send2trash import send2trash
+    wait = inuse.Patience()
     with db.read() as c:
         if ids is None:
             rows = c.execute("SELECT f.id, f.trash_rel, f.motion, d.path AS root, d.online FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=2").fetchall()
@@ -427,11 +427,11 @@ def empty(db, ids=None) -> dict:
             continue
         try:
             if os.path.exists(p):
-                send2trash(p)
+                inuse.recycle(p, wait)
             gone.append(r["id"])
             _tidy_trash(r["root"], r["trash_rel"])
         except OSError as ex:
-            failed.append({"id": r["id"], "error": str(ex)})
+            failed.append({"id": r["id"], "error": inuse.why(ex)})
     backups = 0
     if ids is None:
         with db.read() as c:
@@ -442,10 +442,10 @@ def empty(db, ids=None) -> dict:
                 continue
             n = sum(len(fs) for _, _, fs in os.walk(edits))
             try:
-                send2trash(edits)
+                inuse.recycle(edits, inuse.Patience(denied=True))
                 backups += n
             except OSError as ex:
-                failed.append({"id": None, "error": str(ex)})
+                failed.append({"id": None, "error": "an original kept for undoing edits is in use" if getattr(ex, "winerror", None) == inuse.DENIED else inuse.why(ex)})
                 continue
             try:
                 os.rmdir(os.path.join(root, TRASH))  # nothing else left in it

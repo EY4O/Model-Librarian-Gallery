@@ -80,9 +80,12 @@ def _rgb(h):
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
-def make_image(path: str, size: tuple[int, int], seed: int, gen: dict | None = None) -> None:
+def make_image(path: str, size: tuple[int, int], seed: int, gen: dict | None = None, scene: int | None = None) -> None:
+    """scene: the same colours and hills for every picture with it, each moved a little by its own seed (a batch)."""
     from PIL import Image, ImageDraw, ImageFilter
-    rnd = random.Random(seed)
+    rnd = random.Random(seed if scene is None else scene)
+    own = random.Random(seed)
+    moved = (lambda by: 0.0) if scene is None else (lambda by: own.uniform(-by, by))
     w, h = size
     top, mid, ink = (_rgb(c) for c in rnd.choice(PALETTES))
     small = (w // 3, h // 3)  # drawn smaller and scaled up: soft, and quick
@@ -95,10 +98,12 @@ def make_image(path: str, size: tuple[int, int], seed: int, gen: dict | None = N
             px[x, y] = c
     d = ImageDraw.Draw(im)
     sx, sy, sr = rnd.uniform(.2, .8) * small[0], rnd.uniform(.15, .45) * small[1], rnd.uniform(.06, .14) * min(small)
+    sx, sy = sx + moved(.12) * small[0], sy + moved(.06) * small[1]
     d.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=tuple(min(255, v + 40) for v in top))
     for layer in range(rnd.randint(2, 4)):
         base = small[1] * (0.55 + 0.12 * layer)
         amp, freq, phase = rnd.uniform(16, 60), rnd.uniform(1, 3), rnd.uniform(0, 6.3)
+        amp, phase = amp * (1 + moved(.3)), phase + moved(.9)
         k = (layer + 1) / 5
         col = tuple(int(mid[i] * (1 - k) + ink[i] * k) for i in range(3))
         pts = [(x, base - amp * math.sin(freq * x / small[0] * 6.28 + phase)) for x in range(0, small[0] + 3, 3)]
@@ -123,7 +128,8 @@ def make_image(path: str, size: tuple[int, int], seed: int, gen: dict | None = N
         im.save(path, optimize=False, compress_level=1, pnginfo=info)
 
 
-def make_video(path: str, seed: int, seconds: float = 2.0, gen: dict | None = None) -> bool:
+def make_video(path: str, seed: int, seconds: float = 2.0, gen: dict | None = None, still: str | None = None) -> bool:
+    """still: a picture to drift across (for screenshots), instead of one of ffmpeg's test patterns."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return False
@@ -131,13 +137,17 @@ def make_video(path: str, seed: int, seconds: float = 2.0, gen: dict | None = No
     if "=" not in src:
         src += "=s=480x320:r=24"
     meta = ["-metadata", "comment=" + json.dumps({"prompt": gen["graph"], "workflow": gen["workflow"]})] if gen else []  # Video Helper Suite
-    r = subprocess.run([ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", src, "-t", str(seconds), "-pix_fmt", "yuv420p",
+    take = ["-f", "lavfi", "-i", src]
+    if still:
+        take = ["-loop", "1", "-framerate", "24", "-i", still, "-vf", f"scale=600:400:force_original_aspect_ratio=increase,crop=480:320:x='(iw-480)*t/{seconds}'"]
+    r = subprocess.run([ffmpeg, "-v", "error", "-y", *take, "-t", str(seconds), "-pix_fmt", "yuv420p",
                         "-c:v", "libx264" if path.endswith(".mp4") else "libvpx-vp9", *meta, path], capture_output=True)
     return r.returncode == 0
 
 
-def make_library(out: str, images: int = 60, videos: int = 3, days: int = 21, seed: int = 7) -> list[str]:
-    """Images and videos under out/ (with a subfolder and a hidden folder that must be skipped). -> the files made."""
+def make_library(out: str, images: int = 60, videos: int = 3, days: int = 21, seed: int = 7, stills: bool = False) -> list[str]:
+    """Images and videos under out/ (with a subfolder and a hidden folder that must be skipped). -> the files made.
+    stills: the videos drift across the sample pictures (for screenshots), not ffmpeg's test patterns."""
     rnd = random.Random(seed)
     now = time.time()
     made = []
@@ -154,13 +164,32 @@ def make_library(out: str, images: int = 60, videos: int = 3, days: int = 21, se
         made.append(p)
     for i in range(videos):
         p = os.path.join(out, f"clip_{i:03d}.mp4")
-        if make_video(p, i, gen=generation(100 + i, rnd, (480, 320))):
+        if make_video(p, i, gen=generation(100 + i, rnd, (480, 320)), still=made[i * 7] if stills else None):
             t = now - i * 3 * 86400 - 1800
             os.utime(p, (t, t))
             made.append(p)
     hidden = os.path.join(out, ".cache")
     os.makedirs(hidden, exist_ok=True)
     make_image(os.path.join(hidden, "not_indexed.png"), (256, 256), 1)
+    return made
+
+
+def make_batch(out: str, name: str, i: int, n: int, at: float, seed: int, size=(1024, 1024), strengths=None) -> list[str]:
+    """n pictures of one run (the same prompt and settings, a seed each, 40 s apart from `at`), for Stack batches and
+    Compare. strengths: the first LoRA's strength in each, if they're to differ in that. -> the files made."""
+    rnd = random.Random(seed)
+    base = generation(i, rnd, size)
+    os.makedirs(out, exist_ok=True)
+    made = []
+    for k in range(n):
+        gen = json.loads(json.dumps(base))
+        gen["graph"]["13"]["inputs"]["seed"] = rnd.randrange(1, 2 ** 32)
+        if strengths and "2" in gen["graph"]:
+            gen["graph"]["2"]["inputs"].update(strength_model=strengths[k], strength_clip=strengths[k])
+        p = os.path.join(out, f"{name}_{k + 1:05d}_.png")
+        make_image(p, size, seed * 100 + k, gen, scene=seed)
+        os.utime(p, (at + 40 * k, at + 40 * k))
+        made.append(p)
     return made
 
 

@@ -1,0 +1,75 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: Model-Librarian-Gallery
+
+jobs:
+  tests:
+    name: ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [interface, core]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: Model-Librarian-Gallery
+      - uses: actions/checkout@v7 # beside it, as in the suite folder: the files the two share are compared
+        with:
+          repository: EY4O/ComfyUI-Model-Librarian
+          path: ComfyUI-Model-Librarian
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install ffmpeg
+        run: choco install ffmpeg -y --no-progress && ffmpeg -version | head -1
+      - name: Install the packages
+        run: python -m pip install -q -r requirements-dev.txt
+      - name: Interface (headless Edge)
+        if: matrix.part == 'interface'
+        run: python -m pytest -q -rs tests/test_ui.py
+      - name: Everything else
+        if: matrix.part == 'core'
+        run: python -m pytest -q -rs tests --ignore=tests/test_ui.py --ignore=tests/test_installer.py
+
+  installer:
+    name: installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: Model-Librarian-Gallery
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the packages
+        run: python -m pip install -q -r requirements-dev.txt uv && uv python install 3.12
+      - name: Build the portable folder
+        run: |
+          python tools/build_portable.py --out build
+          mkdir -p dist
+          python -c "import shutil; shutil.make_archive('dist/Model-Librarian-Gallery-ci-portable', 'zip', 'build')"
+      - name: Build the installer; install, start, update, uninstall
+        env:
+          MLG_TEST_INSTALLER: "1"
+        run: python -m pytest -q -rs tests/test_installer.py

@@ -81,6 +81,11 @@ class Edge:
         if self.init:  # (a test's own, before the page's scripts: a stand-in for what headless Edge doesn't have, say)
             await self.call("Page.addScriptToEvaluateOnNewDocument", source=self.init)
         await self.call("Page.navigate", url=self.url)
+        try:  # (its scripts run: a step before that would find nothing to click or type in)
+            await self.wait("location.href !== 'about:blank' && document.readyState === 'complete'", 60)
+        except BaseException:
+            await self.__aexit__()  # (a failed start: the `with` won't close it)
+            raise
         return self
 
     async def __aexit__(self, *exc):

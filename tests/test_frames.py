@@ -1,13 +1,16 @@
-"""Videos: the strip of frames for scrubbing on a tile, and Save this frame, with a stand-in for ffmpeg (there's
-none on the test PC: check them with a real one)."""
+"""Videos: the strip of frames for scrubbing on a tile, and Save this frame, with a stand-in for ffmpeg, and with
+the real one where it's on PATH (as it is on GitHub)."""
 import json
+import io
 import os
+import subprocess
 import sys
 import zlib
 
 import pytest
 from PIL import Image
 
+from conftest import HAVE_FFMPEG
 from mlgallery import fileops, frames
 from mlgallery.meta import imagemeta
 from test_compare import read_all
@@ -96,3 +99,47 @@ def test_the_routes(lib, clip):
         assert r.status == 422
         assert (await c.get("/api/file/999999/strip", headers=H)).status == 404
     run(lib, fn)
+
+
+# ---------------------------------------------------------------- the real ffmpeg
+RATE, N = 24, 60
+
+
+@pytest.fixture(scope="module")
+def film(tmp_path_factory):
+    """A real video, each of its 60 frames its own grey -> (path, each frame's grey)."""
+    p = str(tmp_path_factory.mktemp("film") / "film.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s=320x180:r={RATE}:d={N / RATE},format=gray,geq=lum='16+N*3'",
+                    "-pix_fmt", "yuv420p", "-c:v", "libx264", "-qp", "4", p], check=True)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", p, "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, check=True).stdout
+    greys = [Image.open(io.BytesIO(b"\x89PNG" + x)).convert("L").getpixel((5, 5)) for x in raw.split(b"\x89PNG")[1:]]
+    assert len(greys) == N and greys == sorted(set(greys))
+    return p, greys
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="needs ffmpeg")
+def test_the_frame_saved_is_the_one_on_show(film):
+    p, greys = film
+    for k, part in ((0, 0), (0, 0.5), (7, 0), (7, 0.3), (7, 0.8), (31, 0.5), (55, 0.9), (59, 0), (59, 0.5), (59, 0.97)):
+        got = frames.grab("ffmpeg", p, (k + part) / RATE).convert("L").getpixel((5, 5))
+        assert got == pytest.approx(greys[k], abs=1), (k, part)  # (3 apart: the next one would show)
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="needs ffmpeg")
+def test_a_real_strip_and_the_end_of_a_real_video(lib, film, tmp_path):
+    import shutil
+    d = tmp_path / "v"
+    d.mkdir()
+    shutil.copy2(film[0], d / "film.mp4")
+    fid = read_all(lib, lib.add_folder(str(d)))["film.mp4"]
+    with lib.db.write() as c:
+        c.execute("UPDATE files SET duration=? WHERE id=?", (N / RATE, fid))
+    with Image.open(frames.strip(lib, fid)) as im:
+        im = im.convert("L")
+        w = im.width / frames.STRIP
+        greys = [im.getpixel((int(w * (i + 0.5)), 80)) for i in range(frames.STRIP)]
+    assert all(b - a > 8 for a, b in zip(greys, greys[1:])), greys  # (12 moments, in order, spread over all of it)
+    assert greys[0] < 40 and greys[-1] > 165
+    r = frames.save_frame(lib, fid, 999)  # (the end: its last frame)
+    with Image.open(d / r["name"]) as im:
+        assert im.convert("L").getpixel((5, 5)) == pytest.approx(film[1][-1], abs=1)

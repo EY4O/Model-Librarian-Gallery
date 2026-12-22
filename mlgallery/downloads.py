@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import credits, fileops, scan
+from . import credits, fileops, inuse, scan
 
 LISTED = 2000          # downloads listed at most, newest first
 EXT_FOLDER = "Model Librarian Gallery"  # Downloads\<this>: where the Chrome extension saves, each picture with its note
@@ -378,7 +378,7 @@ class Inbox:
         # over that file's record, ratings and all: undoing it must give the record back as it was now, not delete it
         with db.read() as c:
             newest = c.execute("SELECT COALESCE(MAX(id), 0) FROM files").fetchone()[0]
-            before = {}
+            before, wait = {}, inuse.Patience()
             for g, (d, sub, dest) in dests.items():
                 held = fileops._held(c, d["id"], sub)
                 for e in groups[g]:
@@ -388,9 +388,9 @@ class Inbox:
                     name = fileops._free_name(dest, e["name"], taken, held)
                     rel = f"{sub}/{name}" if sub else name
                     try:
-                        fileops._move_file(e["path"], os.path.join(dest, name))
+                        fileops._move_file(e["path"], os.path.join(dest, name), wait)
                     except (OSError, fileops.OpError) as ex:
-                        failed.append({"key": e["key"], "name": e["name"], "error": str(ex)})
+                        failed.append({"key": e["key"], "name": e["name"], "error": inuse.why(ex)})
                         continue
                     moved.append({"from": e["path"], "to_folder": d["id"], "to_rel": rel, "found": about["found"], "fp": about["fp"], "size": e["size"],
                                   "note": about.get("note"), "dest": dest})
@@ -477,16 +477,15 @@ class Inbox:
 
     def recycle(self, keys) -> dict:
         """These downloads to the Recycle Bin (one the library has already, say)."""
-        from send2trash import send2trash
-        gone, failed = 0, []
+        gone, failed, wait = 0, [], inuse.Patience()
         for e in self._pick(keys):
             try:
-                send2trash(e["path"])
+                inuse.recycle(e["path"], wait)
                 gone += 1
                 if os.path.isfile(e["path"] + SIDECAR):  # (its note with it)
-                    send2trash(e["path"] + SIDECAR)
+                    inuse.recycle(e["path"] + SIDECAR, wait)
             except OSError as ex:
-                failed.append({"key": e["key"], "name": e["name"], "error": str(ex)})
+                failed.append({"key": e["key"], "name": e["name"], "error": inuse.why(ex)})
         self._listing = None
         self._changes += 1
         return {"recycled": gone, "failed": failed}

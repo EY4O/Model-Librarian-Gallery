@@ -170,6 +170,51 @@ def test_videos_have_posters_and_play(server):
     asyncio.run(go())
 
 
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="needs ffmpeg")
+def test_delete_a_video_while_it_plays(server, tmp_path):
+    """A real one, too large for Edge to have read all of it: the Gallery is still sending it when Delete is pressed."""
+    url, api = server
+    d = tmp_path / "playing"
+    d.mkdir()
+    clip = d / "playing.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "nullsrc=s=1280x720:r=30:d=8,geq=random(1)*255:128:128", "-pix_fmt", "yuv420p",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-qp", "8", str(clip)], check=True)
+    assert clip.stat().st_size > 150e6
+    fid = api("/folders", {"path": str(d)})["folder"]["id"]
+    try:
+        for _ in range(300):
+            items = api(f"/files?folder={fid}")["items"]
+            if items and items[0].get("duration") and items[0]["thumb"] == 1:
+                break
+            time.sleep(0.1)
+
+        async def go():
+            async with page(url) as e:
+                await e.js("const q = document.getElementById('q'); q.value = 'playing'; q.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
+                tile = "[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label') === 'playing.mp4')"
+                await e.wait(tile)
+                x, y = await e.js(f"(() => {{ const r = {tile}.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()")
+                for kind in ("mousePressed", "mouseReleased"):  # (a real click: Edge plays nothing of its own accord before one)
+                    await e.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+                await e.wait("document.getElementById('v-name').textContent === 'playing.mp4' && document.querySelector('#v-media video')")
+                try:
+                    await e.wait("document.querySelector('#v-media video').currentTime > 0.2", timeout=15)
+                except TimeoutError:
+                    raise AssertionError(await e.js("(() => { const v = document.querySelector('#v-media video'); return JSON.stringify([v?.readyState, v?.networkState, v?.error?.message, v?.paused, v?.currentTime, document.querySelector('#v-media').textContent]); })()"))
+                with pytest.raises(PermissionError):  # (being sent: Windows won't move it)
+                    os.rename(clip, clip)
+                await e.key("Delete")
+                await e.wait("document.querySelector('.toast')?.textContent.includes('moved to the Trash')", timeout=10)
+                assert not clip.exists()
+                await e.key("z", ctrlKey=True)
+                await e.wait("document.querySelector('.toast')?.textContent === 'Undone.'", timeout=10)
+                assert clip.exists()
+                assert not await e.js("(window.__errors || []).length")
+        asyncio.run(go())
+    finally:
+        urllib.request.urlopen(urllib.request.Request(f"{api.base}/api/folders/{fid}", headers={"X-MLG-Token": api.token}, method="DELETE"))
+
+
 def test_empty_library_offers_to_add_a_folder(tmp_path):
     p = subprocess.Popen([sys.executable, "-m", "mlgallery", "--server", "--data", str(tmp_path / "d")], cwd=ROOT,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -927,11 +972,12 @@ def test_export(server, tmp_path):
     """Two picked tiles, More, Export…: as JPEG at 512 px into a folder; the toast says so and the copies are there."""
     url, api = server
     dest = tmp_path / "exported"
+    stills = [i for i, it in enumerate(api("/files?limit=12")["items"]) if it["kind"] == "image"][:2]  # (a video is copied as it is)
 
     async def go():
         async with page(url) as e:
             await e.wait("document.querySelectorAll('.tile').length > 4")
-            for i in (0, 1):
+            for i in stills:
                 await e.js(f"document.querySelector('.tile[data-i=\"{i}\"] .t-pick').click(); true")
             await e.wait("!document.getElementById('selbar').hidden && document.querySelector('.sel-n').textContent.startsWith('2')")
             await e.click('#selbar button[aria-label="More"]')

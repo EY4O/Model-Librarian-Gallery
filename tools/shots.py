@@ -3,7 +3,8 @@
     python tools/shots.py OUT_DIR [--url URL] [--media DIR] [--only swipe,review,phone]
 
 Without --url it starts its own server on a throwaway data folder and a fresh sample library (so nothing of
-yours is ever in a screenshot). Needs Microsoft Edge.
+yours is ever in a screenshot). Needs Microsoft Edge; ffmpeg on PATH for the sample videos. The README's: hero, viewer,
+compare, grouped, stats, similar, character, selection; phone-grid and phone-viewer (--only phone), side by side as phone.png.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from edge import Edge  # noqa: E402
-from sample_media import make_library  # noqa: E402
+from sample_media import make_batch, make_library  # noqa: E402
 
 
 def fake_model_library(root: str) -> str:
@@ -60,7 +61,7 @@ def wait_idle(api, timeout=180):
     t = time.time()
     while time.time() - t < timeout:
         st = api("/status")
-        if st["files"] and not (st["scanning"] or st["queued"] or st["thumbs_pending"] or st.get("meta_pending")):
+        if st["files"] and not (st["scanning"] or st["queued"] or st["thumbs_pending"] or st.get("meta_pending") or st.get("dates_pending") or st.get("credits_pending")):
             return st
         time.sleep(0.4)
     raise TimeoutError("the library didn't finish indexing")
@@ -110,14 +111,21 @@ def main():
         tmp = tempfile.mkdtemp(prefix="mlg-shots-")
         media = a.media or os.path.join(tmp, "Samples")
         if not a.media:
-            made = make_library(media, images=140, videos=3, days=6)
+            made = make_library(media, images=140, videos=3, days=6, stills=True)
+            # a few runs of several pictures, for Stack batches; the first tries a LoRA at four strengths, for Compare
+            now = time.time()
+            for k, (name, i, n, size, strengths) in enumerate([("lake", 1, 4, (832, 1216), (0.4, 0.6, 0.8, 1.0)), ("harbour", 5, 6, (1024, 1024), None), ("lighthouse", 8, 4, (1152, 896), None),
+                                                               ("dunes", 10, 8, (896, 1152), None), ("hills", 6, 3, (1216, 832), None)]):
+                made += make_batch(media, name, i, n, now - 900 * (k + 1), 40 + k, size, strengths)
             # a copy and a picture saved again, so Duplicates has something to show
             import shutil
             from PIL import Image
             pngs = [m for m in made if m.endswith(".png")]
             shutil.copy2(pngs[3], os.path.join(media, "batch_b", "copy of " + os.path.basename(pngs[3])))
             Image.open(pngs[5]).convert("RGB").save(os.path.join(media, os.path.splitext(os.path.basename(pngs[5]))[0] + "_again.jpg"), quality=90)
-        env = dict(os.environ, MLG_ML_DATA=fake_model_library(os.path.join(tmp, "models")))
+        # none of this PC's own: no Downloads, card, Tailscale, settings or recent libraries
+        env = dict(os.environ, MLG_ML_DATA=fake_model_library(os.path.join(tmp, "models")), MLG_DOWNLOADS=os.path.join(tmp, "no-downloads"),
+                   MLG_HOME=os.path.join(tmp, "home"), MLG_CARD_ROOTS="", MLG_NO_TAILSCALE="1")
         proc = subprocess.Popen([sys.executable, "-m", "mlgallery", "--server", "--data", os.path.join(tmp, "data")], cwd=ROOT,
                                 stdout=subprocess.PIPE, text=True, env=env)
         url = proc.stdout.readline().strip()
@@ -199,12 +207,68 @@ def main():
         ("swipe", [lambda e: js(e, "document.getElementById('view-swipe').click(); true"),
                    lambda e: e.wait("document.querySelector('.sw-card:not(.under) img')?.complete"), lambda e: asyncio.sleep(0.8)]),
     ]
+    # the view as someone would set it (its own window: the scenes above start from the defaults)
+    def view(**want):
+        """View: layout, group and stack, by the panel's own controls."""
+        async def go(e):
+            await e.js("document.getElementById('view-btn').click(); true")
+            await e.wait("document.querySelector('.view-panel select[aria-label=\"Group by\"]')")
+            if "layout" in want:
+                await e.js(f"document.querySelector('.view-panel .seg button[data-v={want['layout']}]').click(); true")
+            if "group" in want:
+                await e.js(f"const s = document.querySelector('.view-panel select[aria-label=\"Group by\"]'); s.value = '{want['group']}'; s.dispatchEvent(new Event('change')); true")
+            if "stack" in want:
+                await e.js(f"const b = document.querySelector('.view-panel button.switch[aria-label^=\"A batch\"]'); if (b.getAttribute('aria-checked') !== '{str(want['stack']).lower()}') b.click(); true")
+            await e.js("document.querySelector('.menu')?._close(); document.activeElement?.blur(); true")
+            await shown(e)
+        return go
+
+    async def shown(e):
+        await e.wait("(() => { const i = [...document.querySelectorAll('.tile img')]; return i.length && i.every(x => x.complete && x.naturalWidth); })()")
+        await asyncio.sleep(0.8)
+
+    def tile(name):
+        return f"[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label') === {json.dumps(name)})"
+
+    async def second_heading(e):
+        """Down to where one checkpoint's pictures end and the next one's begin."""
+        first = await e.js("document.querySelector('#sizer .day').textContent")
+        for y in range(300, 6000, 300):  # (only the headings near the view are drawn)
+            await e.js(f"document.getElementById('scroll').scrollTop = {y}; true")
+            await asyncio.sleep(0.1)
+            if await e.js(f"(() => {{ const d = [...document.querySelectorAll('#sizer .day')].find(x => x.textContent !== {json.dumps(first)});"
+                          " if (d) document.getElementById('scroll').scrollTop = d.offsetTop - 330; return !!d; })()"):
+                break
+        await shown(e)
+
+    lakes = sorted((i for i in api("/files?limit=1000&q=lake")["items"] if i["name"].startswith("lake_")), key=lambda i: i["name"])
+    views = []
+    if lakes:  # (the sample library's own: not with --media or --url)
+        for it, r in zip(lakes, (2, 3, 5, 3)):
+            api(f"/file/{it['id']}/mark", {"rating": r, "favorite": r == 5})
+        views = [
+            ("hero", [view(layout="waterfall", stack=True)]),
+            ("grouped", [view(layout="grid", group="model", stack=True), second_heading]),
+            ("compare", [view(layout="grid", group="day", stack=True), lambda e: js(e, "document.getElementById('scroll').scrollTop = 0; true"), shown,
+                         lambda e: js(e, f"{tile(lakes[0]['name'])}.querySelector('.t-stack').click(); true"),
+                         lambda e: e.wait(f"document.querySelectorAll('.tile').length === {len(lakes)}"), shown,
+                         lambda e: js(e, "document.querySelectorAll('.tile .t-pick').forEach(b => b.click()); true"),
+                         lambda e: e.wait(f"document.querySelector('.sel-n')?.textContent === '{len(lakes)} selected'"),
+                         lambda e: e.key("c"),
+                         lambda e: e.wait(f"document.querySelectorAll('.cmpx-one').length === {len(lakes)} && [...document.querySelectorAll('.cmpx-stage img')].every(i => i.complete && i.naturalWidth)")]),
+            ("similar", [view(layout="grid", group="day", stack=False), lambda e: js(e, "document.getElementById('scroll').scrollTop = 0; true"), shown,
+                         lambda e: js(e, f"const t = {tile(lakes[2]['name'])}; t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', {{key: 's', bubbles: true}})); true"),
+                         lambda e: e.wait("document.querySelector('#chips .chip')"), shown, lambda e: js(e, "document.activeElement?.blur(); true")]),
+        ]
     only = set(a.only.split(",")) if a.only else None
     if only:  # (each scene starts from its own sidebar button, so most stand alone; review-next follows review)
         scenes = [sc for sc in scenes if sc[0] in only]
+        views = [sc for sc in views if sc[0] in only]
     os.makedirs(a.out, exist_ok=True)
     try:
-        asyncio.run(capture(url, a.out, scenes))
+        for some in [[v] for v in views] + [scenes]:  # (a window each for the views: any can be asked for alone)
+            if some:
+                asyncio.run(capture(url, a.out, some))
         if not only or "phone" in only:
             asyncio.run(capture_phone(url, a.out))
     finally:

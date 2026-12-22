@@ -1,4 +1,4 @@
-"""A stand-in for ffmpeg (there's none on the test PC): frames as flat colours, one per moment, so a test can tell
+"""A stand-in for ffmpeg (for a PC without it; test_frames tries the real one too, where there is one): frames as flat colours, one per moment, so a test can tell
 which frame it got. Writes a PNG where ffmpeg would (stdout for "-"); as ffprobe, a 3 s clip of 320 x 180. The tests'
 ffmpeg.cmd and ffprobe.cmd run it."""
 import io
@@ -27,6 +27,8 @@ def main(argv):
         return 1
     t = float(argv[argv.index("-ss") + 1]) if "-ss" in argv else 0.0
     vf = argv[argv.index("-vf") + 1] if "-vf" in argv else ""
+    shown = re.search(r"gte\(t,([\d.]+)\)", vf)  # (frames.grab: that long after where it starts reading)
+    t += float(shown.group(1)) if shown else 0.0
     tile = re.search(r"tile=(\d+)x1", vf)
     if tile:
         n = int(tile.group(1))

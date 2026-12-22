@@ -89,13 +89,13 @@ class Patience:
         try:
             return fn(path, *args)
         except OSError as ex:
-            if getattr(ex, "winerror", None) not in self.codes:
+            if getattr(ex, "winerror", None) not in self.codes or self.left <= 0:
                 raise
         key = _key(path)
         with _lock:
             _leaving[key] = _leaving.get(key, 0) + 1
         start = time.monotonic()
-        until = start + min(EACH, max(0.0, self.left))
+        until = start + min(EACH, self.left)
         pause = 0.02
         try:
             while True:
@@ -113,3 +113,13 @@ class Patience:
                 _leaving[key] -= 1
                 if not _leaving[key]:
                     del _leaving[key]
+
+
+def recycle(path: str, wait: Patience) -> None:
+    """To the Windows Recycle Bin, waiting for it like a move does."""
+    from send2trash import send2trash
+
+    def go(p):
+        os.rename(p, p)  # (changes nothing, and says at once when it's in use: the Recycle Bin takes a second to, each time)
+        send2trash(p)
+    wait(go, path)

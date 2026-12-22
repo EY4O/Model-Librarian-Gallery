@@ -76,9 +76,17 @@ def strip(lib, fid: int) -> str | None:
 
 
 def grab(ffmpeg: str, path: str, at: float) -> Image.Image:
-    """The frame `at` seconds in, at full size."""
-    r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{max(0.0, at):.3f}", "-i", path, "-frames:v", "1",
-                        "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=60, **_hidden())
+    """The frame on show `at` seconds in, at full size: the last one that began by then, as a player shows it. (ffmpeg's
+    own -ss gives the next one to begin, and none at all after the last began.) So: from a little before, each frame held
+    until the next (the last one too), and what's there at that moment."""
+    at = max(0.0, at)
+    for back in (2.0, 30.0):  # (30: hardly a frame a second, or sound that goes on after the picture ends)
+        start = max(0.0, at - back)
+        r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{start:.6f}", "-i", path, "-an",
+                            "-vf", f"tpad=stop_mode=clone:stop_duration={back + 1:.0f},fps=1000,select='gte(t,{at - start:.6f})'",
+                            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=60, **_hidden())
+        if r.stdout or not start:
+            break
     if r.returncode or not r.stdout:
         raise OpError("ffmpeg couldn't take that frame" + (f": {r.stderr.decode(errors='replace').strip()[:160]}" if r.stderr else "."))
     im = Image.open(io.BytesIO(r.stdout))

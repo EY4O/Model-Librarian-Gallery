@@ -5,6 +5,7 @@ plays) is let go of, and one that stays in use is said plainly. Windows only: el
 """
 import asyncio
 import os
+import shutil
 import threading
 import time
 
@@ -94,6 +95,40 @@ def test_replacing_a_picture_thats_open(lib, two, monkeypatch):
         edit.apply(lib.db, fid, rotate=90)
     assert p.read_bytes() == was and sorted(x.name for x in (a / "sub").iterdir()) == [f"f{i}.png" for i in range(6)]
     assert not list((a / ".mlg-trash").rglob("*.png"))  # (no copy kept for an edit that wasn't made)
+
+
+def test_emptying_the_trash(lib, two, monkeypatch):
+    import send2trash
+    a, b, fa, fb, ids = two
+    sent = []
+    monkeypatch.setattr(send2trash, "send2trash", lambda p: (sent.append(os.path.basename(p)), shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)))  # never your Recycle Bin
+    fileops.trash(lib.db, list(ids.values()))
+    hold(lib.file_path(ids["f0.png"]), 0.4)
+    r = fileops.empty(lib.db, [ids["f0.png"]])
+    assert r["emptied"] == 1 and not r["failed"] and sent == ["f0.png"]
+    monkeypatch.setattr(inuse, "EACH", 0.3)
+    monkeypatch.setattr(inuse, "TOTAL", 0.6)
+    held = [open(lib.file_path(ids[f"f{i}.png"]), "rb") for i in range(1, 5)]
+    try:
+        t = time.time()
+        r = fileops.empty(lib.db)
+        assert time.time() - t < 1.5 and r["emptied"] == 1 and len(r["failed"]) == 4  # (f5 went)
+        assert "in use" in r["failed"][0]["error"] and "WinError" not in r["failed"][0]["error"]
+    finally:
+        for f in held:
+            f.close()
+    assert fileops.empty(lib.db)["emptied"] == 4  # (still in the Trash: they go the next time)
+    # the originals kept for undoing edits, one of them being read
+    rescan(lib)
+    p = a / "sub" / "g.png"
+    image(p, (64, 64), seed=9)
+    rescan(lib)
+    edit.apply(lib.db, next(r["id"] for r in lib.files()["items"] if r["name"] == "g.png"), rotate=90)
+    kept = next((a / ".mlg-trash" / "edits").rglob("g.png"))
+    with open(kept, "rb"):
+        r = fileops.empty(lib.db)
+        assert r["backups"] == 0 and "in use" in r["failed"][0]["error"] and kept.is_file()
+    assert fileops.empty(lib.db)["backups"] == 1
 
 
 def test_no_permission_isnt_waited_for():
