@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: Model-Librarian-Gallery
+          fetch-depth: 0 # all of its history: a test reads an old release's notes
       - uses: actions/checkout@v7 # beside it, as in the suite folder: the files the two share are compared
         with:
           repository: EY4O/ComfyUI-Model-Librarian
