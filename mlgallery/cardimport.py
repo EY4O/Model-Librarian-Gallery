@@ -17,7 +17,7 @@ import os
 import threading
 import time
 
-from . import dates, fileops, scan
+from . import dates, fileops, log, scan
 from .thumbs import find_ffmpeg
 
 LAYOUTS = {"day": "%Y/%Y-%m-%d", "month": "%Y/%Y-%m", "none": ""}
@@ -256,6 +256,7 @@ class Job:
         try:
             index()
         except Exception as ex:  # (indexed later by the watcher or a rescan anyway)
+            log.oops("Taking in an import", ex)
             with self.lock:
                 self.state["failed"].append({"name": "", "error": f"indexing: {ex}"})
         with self.lock:

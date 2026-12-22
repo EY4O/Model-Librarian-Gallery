@@ -209,11 +209,11 @@ export function dayLabel(day) {
 }
 
 // ---------------------------------------------------------------- in-app dialogs (never the browser's grey boxes)
-export function modal(title, body, { ok = "OK", danger = false, cancel = "Cancel", onok } = {}) {
+export function modal(title, body, { ok = "OK", danger = false, cancel = "Cancel", wide = false, onok } = {}) {
   return new Promise((resolve) => {
     let result = null;
     const err = h("p.form-err", { role: "alert" });
-    const dlg = h("dialog.dialog", { "aria-label": title },
+    const dlg = h("dialog.dialog" + (wide ? ".wide" : ""), { "aria-label": title },
       h("form", { method: "dialog", onsubmit: async (e) => {
         e.preventDefault();
         try {

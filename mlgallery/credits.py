@@ -23,7 +23,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from . import pics
+from . import log, pics
 from .characters import norm
 
 SRC = ("user", "note", "file", "download", "name", "folder")  # who wins, first to last
@@ -537,6 +537,7 @@ class CreditReader:
             try:
                 got = {} if r["meta"] == 1 else found(os.path.join(r["path"], *r["rel"].split("/")), r["rel"], r["name"], r["kind"])
             except Exception:  # one file that can't be read doesn't hold up the rest
+                log.oops("Finding who made a picture")
                 got = {}
             done.append((r, got))
         with self.db.write() as c:
@@ -557,6 +558,7 @@ class CreditReader:
             try:
                 n = self.run_once()
             except Exception:
+                log.oops("Finding who made the pictures")
                 n = 0
             if not n:
                 self._wake.wait(5)

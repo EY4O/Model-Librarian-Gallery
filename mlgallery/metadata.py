@@ -13,6 +13,7 @@ import threading
 import time
 import zlib
 
+from . import log
 from .later import Later, passing
 from .meta import imagemeta, recipe_parse, videometa
 
@@ -312,6 +313,7 @@ def reread_stored(db, stop=None) -> int:
                 if now != uses[r["file_id"]] or any((got.get(k) or None) != (r[k] or None) for k in keys):
                     new.append((r["file_id"], r["fp"], got))
             except Exception:  # (one that can't be: as it was)
+                log.oops("Working out a prompt again")
                 continue
         if rows:
             below = rows[-1]["file_id"]
@@ -373,6 +375,7 @@ class MetaReader:
             if (passing(ex) or not os.path.exists(path)) and self._later.again(row["id"], path):
                 return 0  # (its drive gone, or locked: read when it's back, not marked as holding nothing)
             got, ok = None, False
+            log.oops("Reading what made a file", ex)
         self._later.done(row["id"])
         if ok:
             try:
@@ -381,7 +384,7 @@ class MetaReader:
                         return 0  # (another picture there since it was read: that one is read next)
                     return store(c, row["id"], got)
             except Exception:  # what was read couldn't be stored: marked like a file we can't read (rolled back whole)
-                pass
+                log.oops("Storing what made a file")
         with self.db.write() as c:
             c.execute("UPDATE files SET meta=-1 WHERE id=?", (row["id"],))
             refresh_search(c, row["id"])  # unreadable, but still found by its name
@@ -400,7 +403,7 @@ class MetaReader:
                     try:
                         self.db.analyze_if_grown()
                     except Exception:
-                        pass
+                        log.oops("After reading what made the files")
                     from . import stacks
                     stacks.soon(self.db)
                 self._wake.wait(5)
@@ -413,5 +416,6 @@ class MetaReader:
                 try:
                     self.read_one(r)
                 except Exception:  # (the database busy, say): this file waits for the next pass, the reader goes on
+                    log.oops("Reading what made the files")
                     self._stop.wait(1)
                 self.read += 1

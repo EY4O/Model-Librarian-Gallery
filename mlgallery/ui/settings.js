@@ -1,6 +1,6 @@
 // Model Librarian Gallery: Settings - the library, folders, phones and tablets, thumbnails, videos, Model Librarian, ComfyUI, the data folder, updates.
 
-import { KINDS, Pace, api, ask, askText, baseName, cantLoad, fmtDate, fmtLeft, fmtSize, h, icon, job, lib, plural, progressBar, toast } from "./util.js";
+import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, icon, job, lib, modal, plural, progressBar, toast } from "./util.js";
 import { dialog, done } from "./organize.js";
 import { qrSvg } from "./qr.js";
 
@@ -150,9 +150,29 @@ export async function renderSettings(root, ctx) {
           try { await api("/shortcut", { method: "POST" }); toast("Added to the Start menu."); renderSettings(root, ctx); } catch (e) { toast(e.message, true); }
         } }, s.shortcut ? "Make it again" : "Add the Gallery to the Start menu")), "Starts it in its own window, with its icon.")),
     updates(s, () => renderSettings(root, ctx), save),
+    h("section.st-card.set", { "aria-label": "If something goes wrong" },
+      h("div.st-card-head", {}, h("h2", {}, "If something goes wrong")),
+      field("For a bug report", h("button.btn.small", { type: "button", onclick: details }, "Copy details…"),
+        "The versions here, how big the library is and what went wrong lately. You see it before it's copied, and nothing is sent: file names, paths, prompts and keys aren't in it.")),
   );
   const body = h("div.set-body", {}, ...[...root.children].filter((c) => c.matches("section")));
   root.append(h("div.set-layout", {}, index(body, root), body));
+}
+
+// what a bug report needs (log.py), shown first: you see everything that would be copied
+async function details() {
+  let d;
+  try { d = await api("/details"); } catch (e) { toast(e.message, true); return; }
+  const web = /Edg\/([\d.]+)/.exec(navigator.userAgent)?.[1];
+  const text = web ? d.text.replace("\n\n", `\nWindow: Edge ${web}, ${innerWidth} × ${innerHeight} at ${devicePixelRatio}\n\n`) : d.text;
+  const box = h("textarea.details-text", { readOnly: true, rows: 16, wrap: "off", "aria-label": "Details", spellcheck: false });
+  box.value = text;
+  await modal("Details for a bug report", h("div", {}, h("p.note", {}, "This is all that's copied. Paste it into your report, with what you were doing."), box,
+    d.log ? h("p.note", {}, "The whole log is on this PC, in ", h("code", {}, d.log), ".") : null), { ok: "Copy", cancel: "Close", wide: true, onok: async () => {
+    box.select();
+    await copyText(text, "Details copied");
+    return true;
+  } });
 }
 
 // ---------------------------------------------------------------- New downloads: the folders whose pictures are offered for filing

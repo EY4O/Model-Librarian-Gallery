@@ -56,8 +56,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Log
-      description: Anything the Gallery printed or showed when it went wrong.
+      label: Details
+      description: In the Gallery, Settings, If something goes wrong, Copy details (1.36.0 or later). It has no file names, paths or prompts in it. In an older version, anything it showed when it went wrong.
       render: text
   - type: textarea
     id: extra

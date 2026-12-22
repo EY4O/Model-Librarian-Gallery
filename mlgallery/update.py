@@ -25,7 +25,7 @@ import shutil
 import time
 import zipfile
 
-from . import APP_NAME, VERSION
+from . import APP_NAME, VERSION, log
 from .config import write_atomic
 
 REPO = "EY4O/Model-Librarian-Gallery"
@@ -264,7 +264,7 @@ class Updater:
                 try:
                     await self.check()
                 except Exception:  # (UpdateError, or an answer nobody expected: it mustn't end the asking)
-                    pass  # said in Settings; tried again tomorrow
+                    log.oops("The daily look for an update")  # said in Settings; tried again tomorrow
             await asyncio.sleep(3600)
 
 

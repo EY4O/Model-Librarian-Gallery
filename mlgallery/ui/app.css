@@ -649,6 +649,7 @@ select.pick:focus { border-style: solid; border-color: var(--accent); }
 .btn.danger:hover { border-color: #8a4444; color: #ffc1c1; }
 .btn.primary.danger { background: #b4444a; border-color: #b4444a; color: #fff; }
 .dialog.wide { width: min(760px, calc(100vw - 32px)); }
+.details-text { width: 100%; max-height: 50vh; resize: vertical; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre; overflow: auto; margin: 10px 0; }
 /* Edit Rules (smart.js): a smart folder's rules, groups inside groups */
 .sr-dialog { width: min(820px, calc(100vw - 32px)); }
 .sr-name { display: flex; flex-direction: column; gap: 6px; }

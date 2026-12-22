@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 
-from . import pics
+from . import log, pics
 
 BG = (27, 28, 33)  # transparent parts are shown on the grid's own colour
 MAX_RATIO = 4      # a very long image is cropped to 4:1 around its middle, not shrunk to a sliver
@@ -233,6 +233,7 @@ class Thumbnails:
         except pics.TooBig:
             return -3
         except Exception:
+            log.oops("Making a thumbnail")
             return -1
         finally:
             if extra:
@@ -282,6 +283,7 @@ class Thumbnails:
             im.save(tmp, "WEBP", quality=90, method=4)
             os.replace(tmp, dest)
         except Exception:
+            log.oops("Making a picture the window can show")
             return None
         return dest
 

@@ -12,7 +12,7 @@ import time
 
 import json
 
-from . import bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, inuse, looks, recipes
+from . import bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, inuse, log, looks, recipes
 from . import rules as smart_rules
 from . import characters as chars
 from . import metadata
@@ -309,6 +309,7 @@ class Library:
                     later.setdefault(fid, []).extend(counts.pop("later"))
             except Exception as ex:  # one folder failing doesn't stop the others
                 counts = {"error": str(ex)}
+                log.oops("Looking through a folder", ex)
             self.last_scan = {"folder": fid, "path": folder["path"], "at": time.time(), **counts}
             if not counts.get("offline") and not counts.get("error"):
                 self.watcher.add(folder)  # back online (or new): watched from now on
@@ -326,7 +327,7 @@ class Library:
                         self.meta.nudge()
                     self.db.analyze_if_grown()
                 except Exception:
-                    pass
+                    log.oops("After looking through the folders")
 
     # ---------------------------------------------------------------- what's there
     def _from(self, folder: int | None, kind: str | None, q: str = "", sort: str = "newest", stacked: bool = False) -> tuple[str, list]:
@@ -784,6 +785,7 @@ class Library:
                         self.character_save(cid, cur["name"], cur["aliases"], rules + new)
                 n += 1
             except Exception:
+                log.oops("Taking in a character from the shared list")
                 continue  # (the next sync tries again)
         if n:
             self.db.user_change()  # (the Characters list counted afresh: what came from the list shows at once)
@@ -1608,6 +1610,7 @@ class Library:
                 self.duplicates()
                 done = self.db.version
             except Exception:
+                log.oops("Getting the slow pages ready")
                 continue
 
     def _backups(self) -> None:
@@ -1616,7 +1619,7 @@ class Library:
             try:
                 self.backup()
             except Exception:
-                pass
+                log.oops("The daily backup")
             self._stop.wait(6 * 3600)
 
     def backup(self, force: bool = False) -> str | None:
@@ -1673,6 +1676,7 @@ class Library:
         try:
             inbox = self.inbox.count() if "illustrations" in (kinds or []) else 0
         except Exception:
+            log.oops("Counting new downloads")
             inbox = 0
         with self.db.read() as c:
             total = c.execute("SELECT COUNT(*) FROM files WHERE missing=0").fetchone()[0]

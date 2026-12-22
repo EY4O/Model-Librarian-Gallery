@@ -19,7 +19,7 @@ import sys
 import threading
 import webbrowser
 
-from . import APP_NAME, VERSION, libraries, update
+from . import APP_NAME, VERSION, libraries, log, update
 from .library import Library
 from .loop import new_loop
 from .server import serve
@@ -144,6 +144,10 @@ def main(argv=None) -> int:
         _message(str(ex))
         return 1
     data, root = pick["data"], pick["root"]
+    try:
+        log.start(pick["home"])  # what goes wrong from here on, for a bug report (Settings, Copy details)
+    except OSError:
+        pass
     own = bool(args.data or os.environ.get("MLG_DATA"))  # a data folder of its own: never yours
     if own:
         from . import mllink
@@ -169,10 +173,17 @@ def main(argv=None) -> int:
         _message(str(ex))
         lock.release()
         return 1
+    except Exception as ex:  # (a damaged index, a full disk: it said nothing at all, and no window came)
+        log.oops("Opening the library", ex)
+        _message(f"{APP_NAME} couldn't open this library: {log.said(ex)}."
+                 + (f" What happened is in {log.path()}." if log.path() else ""))
+        lock.release()
+        return 1
     lib.note = pick["note"]
     try:
         libraries.prepare(lib)  # opened from another drive letter or place: its folders follow it
     except Exception as ex:  # it still opens, and says so
+        log.oops("Following a library to where it is now", ex)
         lib.note = f"This library's folders couldn't be brought up to where it is now ({ex}): some may show as not reachable."
     if pick["remember"]:
         libraries.remember(root)

@@ -3014,6 +3014,16 @@ function showHelp() {
   dlg.showModal();
 }
 
+// an error in the page itself goes into the log on this PC (log.py), for Copy details in Settings: ten at most, no more often
+let troubles = 0;
+const trouble = (ex, at = "") => {
+  const text = `${ex?.name || "Error"}: ${ex?.message || ex} ${/\/ui\/([\w.-]+)[^:]*:(\d+)/.exec(ex?.stack || at)?.slice(1).join(":") || ""}`;
+  if (ex?.status !== undefined || ex?.offline || /ResizeObserver loop/.test(text) || troubles++ >= 10) return;  // (an answer from the Gallery is in there already)
+  api("/trouble", { method: "POST", body: { text } }).catch(() => {});
+};
+addEventListener("error", (e) => trouble(e.error || e.message, `${e.filename}:${e.lineno}`));
+addEventListener("unhandledrejection", (e) => trouble(e.reason));
+
 document.addEventListener("keydown", (e) => {
   const inField = e.target.closest?.("input, select, textarea");
   if (e.key === "?" && !inField && !document.querySelector("dialog[open], .menu, .preview, .swipe, .cmp")) { e.preventDefault(); showHelp(); return; }

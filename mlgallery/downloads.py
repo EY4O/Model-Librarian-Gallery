@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import credits, fileops, inuse, scan
+from . import credits, fileops, inuse, log, scan
 
 LISTED = 2000          # downloads listed at most, newest first
 EXT_FOLDER = "Model Librarian Gallery"  # Downloads\<this>: where the Chrome extension saves, each picture with its note
@@ -226,6 +226,7 @@ class Inbox:
                                ", ".join(e["name"] for e in new[:3]) + ("…" if len(new) > 3 else "") + " (New downloads, in the Gallery)")
                 seen = keys | (seen or set())
             except Exception:
+                log.oops("Looking for new downloads")
                 continue
 
     def _about(self, e: dict) -> dict:
@@ -406,6 +407,7 @@ class Inbox:
                     scan.index_files(db, {"id": d["id"], "path": d["path"]}, rels, skip_eagle=bool(self.lib.settings.get("skip_eagle")))
                     break
                 except Exception:
+                    log.oops("Taking in a filed download")
                     time.sleep(0.3)
         with db.write() as c:
             done = []
@@ -515,6 +517,7 @@ class Inbox:
             else:
                 data = thumbs.image_thumb(e["path"], size)
         except Exception:
+            log.oops("A download's thumbnail")
             return None
         from .config import write_atomic
         write_atomic(out, data)

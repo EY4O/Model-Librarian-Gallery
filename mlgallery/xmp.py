@@ -28,7 +28,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-from . import VERSION
+from . import VERSION, log
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 XMP = "http://ns.adobe.com/xap/1.0/"
@@ -317,8 +317,7 @@ class Writer:
                 while self.on() and not self._stop.is_set() and self.step():
                     pass
             except Exception:  # (never the end of the writer: the next wake tries again)
-                import logging
-                logging.getLogger(__name__).exception("XMP sidecars")
+                log.oops("Writing the sidecars")
             self._wake.wait(2 if self.on() else 30)  # (on: a look at the small table every 2 s; a burst of changes, written together)
             self._wake.clear()
 

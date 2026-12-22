@@ -252,6 +252,7 @@ Statistics count the files made in a range (7 days to all time): what they were 
   - A model's **Missing** chip opens a CivitAI search for its name in your browser.
   - Recipes reads a CivitAI image or a picture you give it a link to (public `https://` addresses only, never one on your own network). The links you save with the Chrome extension's recipe button wait in your Downloads, and with Recipes on the Gallery reads those by itself while it's open.
   - Nothing else: no account, no statistics, nothing about you or your library.
+- What goes wrong is noted in a small file, `log.txt`, beside the Gallery's settings on your PC (half a megabyte at most). It's never sent. **Settings → If something goes wrong → Copy details** shows it, with the versions and the library's size, to paste into a bug report; file names, paths, prompts and keys are left out as it's written.
   - **Updates**, only if you turn them on, ask GitHub for the latest version: once a day, and when you press **Check now** or **Install**.
 - **Phone and tablet** is off until you turn it on. Then the Gallery also listens on one network, on a port of its own: Tailscale's addresses (answering only your own account's devices) or the home network's address. It answers only devices you've paired and only private addresses: a request from the internet isn't answered, even if a router forwards the port. A paired device can look and organise; it can't change Settings or folders, move, rename or empty anything. Its key changes as it's used, and an old copy that turns up gets the device unpaired. Only the Gallery's own address or name is answered, and the Tailscale command is only ever the one Tailscale installs.
 - **Starting at sign-in** is off until you turn it on in Settings, In the background: it adds the Gallery to your own Windows user's sign-in list (the Run key), and turning it off takes it out again.
@@ -292,6 +293,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.36.0** — Copy details, in Settings: what a bug report needs, from a small log that stays on your PC, with no file names, paths or prompts in it. A library that can't be opened says why.
 - **1.35.9** — A name used again within seconds of its picture moving away is told apart too, and a small PNG can't fill the memory with packed text.
 - **1.35.8** — Setup never leaves half a Gallery: the new version is unpacked beside the old one and swapped in, and if anything goes wrong the old one is back as it was. An update now brings the launcher and the uninstaller too.
 - **1.35.7** — Fixes: folders that are links aren't gone through, the Gallery goes on answering after the network drops, Undo keeps what you changed since, a name used again doesn't pass its marks on, pages that can't load say so and try again, and Phone and tablet finds the home network with a VPN on.

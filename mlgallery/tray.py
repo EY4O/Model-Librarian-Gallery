@@ -15,7 +15,7 @@ import os
 import sys
 import threading
 
-from . import APP_NAME
+from . import APP_NAME, log
 
 WM_APP = 0x8000
 CALLBACK = WM_APP + 1   # the icon's mouse messages
@@ -172,6 +172,7 @@ class Tray:
             size = self._u.GetSystemMetrics(49)  # SM_CXSMICON
             self._icon = self._u.LoadImageW(None, self.icon_path, 1, size, size, 0x10) if os.path.exists(self.icon_path) else None
         except Exception:
+            log.oops("The tray icon")
             self.hwnd = None
         finally:
             self._ready.set()
@@ -232,6 +233,7 @@ class Tray:
                 self._u.PostQuitMessage(0)
                 return 0
         except Exception:
+            log.oops("The tray icon's menu")
             return 0
         return self._u.DefWindowProcW(hwnd, msg, wp, lp)
 

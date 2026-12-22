@@ -27,7 +27,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from . import pics
+from . import log, pics
 from .config import write_atomic
 from .meta import recipe_parse
 
@@ -535,6 +535,7 @@ def pickup(ml_dir: str | None, folder_: str | None, ffmpeg: str | None = None, r
                 except recipe_parse.NoMetadata:
                     unused = True  # (it never will be one)
                 except Exception:
+                    log.oops("Bringing in a recipe")
                     _failed[p] = time.time()
             if gone or unused:
                 try:
@@ -564,4 +565,4 @@ def loop(lib, stop: threading.Event, every: float = EVERY) -> None:
             try:
                 pickup(ml, f, find_ffmpeg(lib.settings.get("ffmpeg")))
             except Exception:
-                pass  # (next time)
+                log.oops("Looking for new recipes")  # (next time)

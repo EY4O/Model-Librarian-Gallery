@@ -10,7 +10,7 @@ import os
 import threading
 import time
 
-from . import scan
+from . import log, scan
 
 QUIET = 1.0           # seconds a file must stay the same size before it's indexed
 OFFLINE_CHECK = 30    # how often a folder that isn't reachable is looked for again
@@ -152,6 +152,7 @@ class Watcher:
                 counts = scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=eagle, settle=False)
                 later += [(fid, counts["later"])] if counts.get("later") else []
             except Exception:
+                log.oops("Taking in new files")
                 continue
             self.lib.thumbs.nudge()
             self.lib.meta.nudge()
@@ -159,6 +160,7 @@ class Watcher:
             try:
                 scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=eagle)
             except Exception:
+                log.oops("Taking in new files, the second look")
                 continue
             self.lib.thumbs.nudge()
             self.lib.meta.nudge()
@@ -194,7 +196,7 @@ class _Handler:
                 try:  # (made, or moved here from another library folder)
                     self.w.dir_made(self.folder, os.fsdecode(event.dest_path) if event.event_type == "moved" else src)
                 except Exception:
-                    pass
+                    log.oops("Taking in a new folder")
             return
         for p in (getattr(event, "src_path", None), getattr(event, "dest_path", None)):
             if p:

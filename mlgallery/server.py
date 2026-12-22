@@ -17,7 +17,7 @@ import time
 from aiohttp import web
 
 from . import APP_NAME, VERSION
-from . import inuse, remote, search, tailnet
+from . import inuse, log, remote, search, tailnet
 from .library import Library
 from .update import Updater
 
@@ -193,6 +193,8 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/recipes/{rid}/comfy", recipe_to_comfy)
     r.add_post("/api/backup", backup_now)
     r.add_post("/api/open-data", open_data)
+    r.add_get("/api/details", details)
+    r.add_post("/api/trouble", trouble)
     r.add_post("/api/shortcut", make_shortcut)
     r.add_post("/api/file/{id}/note", file_note)
     r.add_post("/api/eagle/read", eagle_read)
@@ -361,6 +363,12 @@ def _page(status: int, title: str, text: str, form: bool = True) -> web.Response
                         text=_PAIR_PAGE.format(app=APP_NAME, title=title, text=text, form=_PAIR_FORM if form else ""))
 
 
+def _asked(request) -> str:
+    """What was asked for, for the log: the method and the route, never an id, a search or a key in it."""
+    route = request.match_info.route.resource
+    return f"{request.method} {route.canonical if route else 'somewhere'}"
+
+
 async def _run(request: web.Request, handler):
     try:
         resp = await handler(request)
@@ -368,7 +376,16 @@ async def _run(request: web.Request, handler):
         if not request.path.startswith("/api/"):
             raise
         # a request that makes no sense (an id that isn't a number, a file that isn't there): said so, not a crash
+        if not isinstance(ex, ValueError):  # (more likely ours than the page's)
+            log.oops(_asked(request), ex)
         return _err(f"That request doesn't fit: {ex}"[:300], 400)
+    except (web.HTTPException, ConnectionError):
+        raise
+    except Exception as ex:  # a mistake of ours, or a disk or an index that failed: noted, and said plainly
+        log.oops(_asked(request), ex)
+        if not request.path.startswith("/api/"):
+            raise
+        return _err(f"Something went wrong here ({type(ex).__name__}). Copy details, in Settings on the PC, has what a bug report needs.", 500)
     if request.method != "GET" and request.path.startswith("/api/") and not request.path.endswith("/viewed") and resp.status < 400:
         request.app[LIB].db.user_change()  # something you did: Statistics and the like count it in straight away
     if request.path.startswith("/ui/"):
@@ -554,7 +571,7 @@ async def _renew(app, domain: str, ctx) -> None:
             try:
                 ctx.load_cert_chain(*files)
             except Exception:
-                pass
+                log.oops("The certificate for phones")
 
 
 async def remote_stop(app) -> None:
@@ -816,6 +833,7 @@ async def drag_out(request):
     try:
         effect = await asyncio.to_thread(fn, paths)
     except Exception as ex:  # (the window closing as it starts, say)
+        log.oops("Dragging out of the window", ex)
         return _err(f"The window couldn't start the drag: {ex}", 409)
     return web.json_response({"effect": effect, "n": len(paths)})
 
@@ -2009,6 +2027,18 @@ async def backup_now(request):
     return web.json_response({"path": path})
 
 
+async def details(request):
+    """Settings, Copy details: what a bug report needs (log.py), with nothing about what's in the library."""
+    text = await asyncio.to_thread(log.details, _lib(request), bool(request.app[UPDATER].root))
+    return web.json_response({"text": text, "log": log.path()})
+
+
+async def trouble(request):
+    """An error in the window's own page: into the log with the rest."""
+    log.page(str((await _body(request)).get("text") or "")[:2000])
+    return web.json_response({"ok": True})
+
+
 async def open_data(request):
     if os.name != "nt":
         return _err("Only on Windows.", 501)
@@ -2072,6 +2102,7 @@ async def eagle_read(request):
             _EAGLE.clear()
             _EAGLE.update(state="stopped")
         except Exception as ex:
+            log.oops("Reading an Eagle library", ex)
             _EAGLE.update(state="failed", error=str(ex))
     import threading
     threading.Thread(target=run, name="eagle", daemon=True).start()
@@ -2172,6 +2203,7 @@ async def eagle_apply(request):
             _EAGLE.clear()
             _EAGLE.update(state="done", result=result, ended=f"Brought in {plan['name']}")
         except Exception as ex:
+            log.oops("Bringing in an Eagle library", ex)
             _EAGLE.clear()
             _EAGLE.update(state="failed", error=str(ex)[:300], ended=f"Bringing in {plan['name']}")
     threading.Thread(target=run, name="eagle-import", daemon=True).start()
@@ -2482,6 +2514,7 @@ async def original(request):
         try:
             data = await asyncio.to_thread(jpeg_copy, path)
         except Exception:
+            log.oops("A JPEG for a phone")
             return _err("That picture couldn't be made into a JPEG.", 500)
         return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "no-cache"})
     if os.path.splitext(path)[1].lower() in NOT_IN_BROWSER and request.query.get("raw") != "1":
