@@ -2,6 +2,7 @@
 after later changes, the Trash of a folder taken out and added again, sidecars that couldn't be written, big pictures,
 and the port that stopped answering."""
 import asyncio
+import ctypes
 import os
 import shutil
 import socket
@@ -86,31 +87,52 @@ def test_deleting_a_folder_leaves_whats_behind_a_link(lib, media, tmp_path):
 
 
 # ---------------------------------------------------------------- names used again
-def reuse(old, new, seed):
-    """The picture at old moved to new (Explorer), and another made under its name since."""
+def made(path, like):
+    """Gives a file the very date `like` was made: what Windows does by itself on most C: drives when a name is used again
+    within 15 seconds (and not on every drive, so not here for sure)."""
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.SetFileTime.argtypes = k.GetFileTime.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    t = wintypes.FILETIME()
+    for p, access, do in ((like, 0x80, k.GetFileTime), (path, 0x100, k.SetFileTime)):  # (read, then write, its attributes)
+        f = k.CreateFileW(str(p), access, 7, None, 3, 0, None)
+        assert do(f, ctypes.byref(t), None, None)
+        k.CloseHandle(f)
+    assert os.stat(path).st_birthtime == os.stat(like).st_birthtime
+
+
+def reuse(old, new, seed, soon=False):
+    """The picture at old moved to new (Explorer), and another made under its name since. soon: with the old one's date (made)."""
     os.makedirs(os.path.dirname(new), exist_ok=True)
     os.rename(old, new)
     time.sleep(0.02)
     image(old, seed=seed)
+    if soon:
+        made(old, new)
 
 
 @windows
-@pytest.mark.parametrize("to", ["keep", "a"])  # (found after the name used again, and before it)
-def test_a_name_used_again_isnt_the_old_picture(lib, media, to):
+@pytest.mark.parametrize("soon", [False, True])
+@pytest.mark.parametrize("to", ["keep", "z"])  # (found before the name used again, and after it)
+def test_a_name_used_again_isnt_the_old_picture(lib, media, to, soon):
     image(media / "out" / "c_00001_.png", seed=1)
     fid, _ = add(lib, media)
     i = files(lib)["out/c_00001_.png"]["id"]
     lib.mark(i, rating=5)
     time.sleep(0.05)
-    reuse(str(media / "out" / "c_00001_.png"), str(media / to / "c_00001_.png"), 2)
+    reuse(str(media / "out" / "c_00001_.png"), str(media / to / "c_00001_.png"), 2, soon)
     scan_now(lib, fid)
     assert files(lib)[f"{to}/c_00001_.png"]["id"] == i and rating(lib, f"{to}/c_00001_.png") == (5,)
     assert files(lib)["out/c_00001_.png"]["id"] != i and rating(lib, "out/c_00001_.png") is None
 
 
 @windows
+@pytest.mark.parametrize("soon", [False, True])
 @pytest.mark.parametrize("first", [0, 1])
-def test_a_name_used_again_when_it_went_to_another_library_folder(lib, tmp_path, first):
+def test_a_name_used_again_when_it_went_to_another_library_folder(lib, tmp_path, first, soon):
     out, keep = tmp_path / "out", tmp_path / "keep"
     keep.mkdir()
     image(out / "c_00001_.png", seed=1)
@@ -118,7 +140,7 @@ def test_a_name_used_again_when_it_went_to_another_library_folder(lib, tmp_path,
     i = files(lib)["c_00001_.png"]["id"]
     lib.mark(i, rating=5)
     time.sleep(0.05)
-    reuse(str(out / "c_00001_.png"), str(keep / "best.png"), 2)
+    reuse(str(out / "c_00001_.png"), str(keep / "best.png"), 2, soon)
     lib._queue[:] = [ids[first], ids[1 - first]]  # (the queue, as at the start, in either order)
     t = threading.Thread(target=lib._scan_loop, daemon=True)
     t.start()
@@ -146,7 +168,41 @@ def test_a_picture_saved_over_is_still_the_same_one(lib, media):
     assert counts["changed"] == 1 and files(lib)["a.png"]["id"] == i and rating(lib, "a.png") == (4,) and rating(lib, "a before.png") is None
 
 
-def test_the_watcher_decides_it_too(lib, tmp_path, monkeypatch):
+@windows
+def test_an_edited_picture_beside_a_copy_keeps_its_marks(lib, media):
+    image(media / "b.png", seed=1)
+    fid, _ = add(lib, media)
+    i = files(lib)["b.png"]["id"]
+    lib.mark(i, rating=4)
+    time.sleep(0.05)
+    for name in ("a before.png", "z before.png"):
+        shutil.copy2(media / "b.png", media / name)
+    image(media / "tmp.png", (80, 80), 2)
+    with open(media / "tmp.png", "rb") as f, open(media / "b.png", "r+b") as g:  # (written into the same file: it keeps its date)
+        g.write(f.read())
+        g.truncate()
+    os.remove(media / "tmp.png")
+    scan_now(lib, fid)
+    assert files(lib)["b.png"]["id"] == i and rating(lib, "b.png") == (4,) and rating(lib, "a before.png") is None and rating(lib, "z before.png") is None
+
+
+@windows
+def test_a_picture_made_while_the_folder_is_looked_through(lib, media, monkeypatch):
+    """Known since it was made, not since the look began: else, moved later, it counted as a copy."""
+    image(media / "a.png", seed=1)
+    monkeypatch.setattr(scan.time, "time", lambda real=time.time: real() - 5)  # (the look began 5 seconds before)
+    fid, _ = add(lib, media)
+    monkeypatch.undo()
+    with lib.db.read() as c:
+        i, first = c.execute("SELECT id, first_seen FROM files").fetchone()
+    assert first == os.stat(media / "a.png").st_birthtime
+    reuse(str(media / "a.png"), str(media / "z.png"), 2)
+    scan_now(lib, fid)
+    assert files(lib)["z.png"]["id"] == i and files(lib)["a.png"]["id"] != i
+
+
+@pytest.mark.parametrize("soon", [False, True] if os.name == "nt" else [False])
+def test_the_watcher_decides_it_too(lib, tmp_path, monkeypatch, soon):
     monkeypatch.setattr(watch, "QUIET", 0)
     out, keep = tmp_path / "out", tmp_path / "keep"
     keep.mkdir()
@@ -154,7 +210,7 @@ def test_the_watcher_decides_it_too(lib, tmp_path, monkeypatch):
     fid, kid = add(lib, out)[0], add(lib, keep)[0]
     i = files(lib)["a.png"]["id"]
     time.sleep(0.05)
-    reuse(str(out / "a.png"), str(keep / "a2.png"), 2)
+    reuse(str(out / "a.png"), str(keep / "a2.png"), 2, soon)
     by = {f["id"]: f for f in lib.folders()}
     lib.watcher.touched(by[fid], str(out / "a.png"))
     lib.watcher.touched(by[kid], str(keep / "a2.png"))

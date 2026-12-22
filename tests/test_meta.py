@@ -4,21 +4,25 @@ import json
 import os
 import random
 import shutil
+import struct
 import subprocess
 import time
+import tracemalloc
+import zlib
 
 import pytest
 
 from conftest import HAVE_FFMPEG, image
 from mlgallery import metadata, scan, search
+from mlgallery.meta import imagemeta
 from sample_media import generation, make_image, make_video
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ML_CANDIDATES = [os.environ.get("MLG_ML_REPO") or "", os.path.join(HERE, "..", "..", "ComfyUI-Model-Librarian")]  # beside it in the suite folder
 # The files the Gallery and Model Librarian share: the commit of Model Librarian's they were copied from, and what they were there
 # (the SHA-256, with plain line ends). Copied again: the commit and the sums changed here.
-SHARED_FROM = "a3049c356fbaae2859a0f98d738a6cc675650fb1"
-SHARED = {"meta/imagemeta.py": "0a9257dec58d694237adbe4ad15134f8a73c04f6a9d419fb253a8cfb47e96264",
+SHARED_FROM = "89237fd86f4d17efcfd3ca80fcc00f9ad0ef64d8"
+SHARED = {"meta/imagemeta.py": "ab133786c10758c724c3b851af8a28b67c81bb9f9ee7d8a5c2cdfded5d412f7a",
           "meta/videometa.py": "f108b49f9cde532957c9485bb19a3b74af01979fe183e9a88b1c7e3324e647e0",
           "meta/recipe_parse.py": "7fe8ed249823f248f086cbd0b030297f4dc2afaff7afc3b93c5159f5958c44b3",
           "charstore.py": "90f0508a8ed2c707bd33169610f816e213a2eda9e9226455f963175ff835284f"}
@@ -45,6 +49,22 @@ def test_shared_files_are_model_librarians(name):
     if not r or r.returncode:
         pytest.skip(f"Model Librarian's {SHARED_FROM[:7]} isn't here (no checkout beside this one, or it isn't pushed)")
     assert _sum(r.stdout) == SHARED[name]
+
+
+def test_png_text_that_unpacks_to_gigabytes_is_dropped():
+    """A few KB of a PNG's packed text can unpack to far more than there's memory for: read up to a limit, then left out."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    c = zlib.compressobj(9)
+    bomb = b"".join(c.compress(b"a" * 1024 * 1024) for _ in range(200)) + c.flush()
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"zTXt", b"workflow\0\0" + bomb)
+           + chunk(b"zTXt", b"prompt\0\0" + zlib.compress(b"{}")) + chunk(b"tEXt", b"parameters\0a fox") + chunk(b"IEND", b""))
+    tracemalloc.start()
+    try:
+        got, most = imagemeta.read(png)["text"], tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert got == {"prompt": "{}", "parameters": "a fox"} and most < 100 * 1024 * 1024
 
 
 # ---------------------------------------------------------------- one file

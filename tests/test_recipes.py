@@ -50,7 +50,7 @@ def test_store_round_trip_and_ids_never_replaced(ml, tmp_path):
     assert rec["prompt"]["positive"] == g["graph"]["10"]["inputs"]["text"] and thumb[:4] == b"RIFF"
     rec["id"] = "aaaaaaaaaaaa"  # (one carrying an id of its own)
     a = recipes.save(ml, rec, thumb)
-    b = recipes.save(ml, {**rec, "id": a["id"]}, None)
+    b = recipes.save(ml, {**rec, "id": a["id"], "created": a["created"] + 1}, None)
     assert a["id"] != "aaaaaaaaaaaa" and b["id"] != a["id"] and recipes.ID.match(a["id"])
     assert sorted(os.listdir(os.path.join(ml, "recipes"))) == sorted([f"{a['id']}.json", f"{a['id']}.webp", f"{b['id']}.json"])
     got = recipes.get(ml, a["id"])

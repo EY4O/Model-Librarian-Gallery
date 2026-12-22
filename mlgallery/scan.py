@@ -349,7 +349,9 @@ _KNOWN = "id, rel, size, mtime, missing, fp, gone, trash_rel, first_seen"
 
 
 def _born(st) -> float:
-    """When this very file was made (Windows): kept when it's renamed or moved on its drive; a copy, or one saved anew, has its own."""
+    """When this very file was made (Windows): kept when it's renamed or moved on its drive; a copy, or one saved anew, has its
+    own. Except that Windows gives a file made within 15 seconds of another leaving that name the other one's date, on
+    drives that keep short names (C:, as a rule): see _replaced."""
     return getattr(st, "st_birthtime", st.st_ctime)
 
 
@@ -380,8 +382,8 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
             touched.append(old["id"])
         return
     fp = fingerprint(full, size)
-    if later is not None and old and not old["missing"] and old["fp"] and old["fp"] != fp and _born(st) > old["first_seen"]:
-        later.append((rel, old))  # (a file made since, with another picture: saved over, or the old one was moved away)
+    if later is not None and old and not old["missing"] and old["fp"] and old["fp"] != fp:
+        later.append((rel, old))  # (another picture: saved over, or the old one was moved away)
         return
     name = os.path.basename(rel)
     ext = os.path.splitext(name)[1].lower()
@@ -403,7 +405,8 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
     else:
         from .dates import from_name
         taken = from_name(name, mtime)
-        pending.append(("insert", (fid, rel, name, ext, kind, size, mtime, fp, w, h, now, now, taken, taken or mtime)))
+        first = max(now, _born(st)) if _born(st) < now + 86400 else now  # (one made while this ran: known since it was made, not before; see _moved_from)
+        pending.append(("insert", (fid, rel, name, ext, kind, size, mtime, fp, w, h, first, now, taken, taken or mtime)))
         counts["added"] += 1
 
 
@@ -535,17 +538,19 @@ def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None
             return r["id"]
         if r["online"] and not exists_exact(r["path"], r["rel"], names) and os.path.isdir(r["path"]):  # (on a drive that's away it's still there: this is a copy)
             return r["id"]
-        if born is not None and born <= r["first_seen"] and _replaced(r):
+        if born is not None and born <= r["first_seen"] and _replaced(r, born):
             return r["id"]
     return None
 
 
-def _replaced(r) -> bool:
-    """Is another file where this record's was: made since, with another picture? (ComfyUI starting again at 00001, say.)"""
+def _replaced(r, born: float) -> bool:
+    """Is another file where this record's was: made since, with another picture? (ComfyUI starting again at 00001, say.)
+    born: when the file found elsewhere with this record's picture was made. The one here made at that very moment too is
+    no older one: it was given that date with the name (_born), as a copy never is."""
     full = os.path.join(r["path"], *r["rel"].split("/"))
     try:
         st = os.stat(full)
-        if st.st_size == r["size"] and abs(st.st_mtime - r["mtime"]) < 1e-6 or _born(st) <= r["first_seen"]:
+        if st.st_size == r["size"] and abs(st.st_mtime - r["mtime"]) < 1e-6 or _born(st) <= r["first_seen"] and _born(st) != born:
             return False
         return fingerprint(full, st.st_size) != r["fp"]
     except OSError:
