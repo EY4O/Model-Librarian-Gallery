@@ -503,6 +503,12 @@ async function copyInRun(entries, loose, f, rel) {
     for (const e of entries) await walk(e, rel);
   } catch (e) { return toast(e.message, true); }
   for (const file of loose) { if (COPY_EXT.test(file.name)) jobs.push({ file, sub: rel }); else skipped++; }
+  // the hidden ._name.png a Mac leaves beside a picture on a USB stick (scan.py: mac_extra) stays behind too
+  for (let i = jobs.length - 1; i >= 0; i--) {
+    if (!jobs[i].file.name.startsWith("._")) continue;
+    const at = new Uint8Array(await jobs[i].file.slice(0, 4).arrayBuffer().catch(() => new ArrayBuffer(0)));
+    if (String(at) === "0,5,22,7") jobs.splice(i, 1);
+  }
   const ids = [], failed = [];
   let next = 0, n = 0;
   const one = async () => {

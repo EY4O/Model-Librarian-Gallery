@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 from conftest import HAVE_FFMPEG, image
-from mlgallery import dates, fileops, scan
+from mlgallery import dates, fileops, moves, scan
 
 T2020 = time.mktime((2020, 1, 1, 12, 0, 0, 0, 0, -1))
 T2021 = time.mktime((2021, 7, 4, 9, 30, 15, 0, 0, -1))
@@ -365,13 +365,13 @@ def test_a_live_photo_never_comes_apart_when_a_half_cant_go(lib, media, monkeypa
     assert r["moved"] == 0 and [x["id"] for x in r["failed"]] == [heic["id"]]
     assert (media / "IMG_4.MOV").exists() and not (dest / "IMG_4.MOV").exists()  # its video didn't go alone
     monkeypatch.setattr(fileops, "_move_file", real_move)
-    real_rename = os.rename
+    real_rename = moves.rename
 
     def busy_video(src, dst):
         if src.endswith(".MOV"):
             raise OSError("in use")
         real_rename(src, dst)
-    monkeypatch.setattr(os, "rename", busy_video)
+    monkeypatch.setattr(moves, "rename", busy_video)
     r = fileops.trash(lib.db, [heic["id"]])
     assert r["trashed"] == 0 and [x["id"] for x in r["failed"]] == [heic["id"]]
     assert (media / "IMG_4.HEIC").exists() and set(items(lib)) == {"IMG_4.HEIC"}  # the photo stays, still a Live Photo

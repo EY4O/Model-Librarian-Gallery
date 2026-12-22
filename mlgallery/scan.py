@@ -33,6 +33,19 @@ def kind_of(name: str) -> str | None:
     return "image" if ext in IMAGE_EXTS else "video" if ext in VIDEO_EXTS else None
 
 
+def mac_extra(path: str) -> bool:
+    """The hidden ._name.png a Mac keeps beside name.png on a drive that isn't its own kind (most USB sticks and memory
+    cards): what macOS knows about the file, not a picture. Told by how it starts, so a picture you named that way is
+    still one; one that can't be read isn't known to be anything else."""
+    if not os.path.basename(path).startswith("._"):
+        return False
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x00\x05\x16\x07"  # (AppleDouble)
+    except OSError:
+        return False
+
+
 def fingerprint(path: str, size: int) -> str:
     """Size + first and last 64 KB: fast on a hard drive, and a match is the same file in practice."""
     h = hashlib.blake2b(str(size).encode(), digest_size=16)
@@ -121,7 +134,7 @@ def walk(root: str, skip_eagle: bool = True, empty: set | None = None):
                         continue
                     if not skip_dir(e.name, skip_eagle) and not os.path.isfile(os.path.join(e.path, APP_EXE)):  # the portable Gallery kept in a library
                         stack.append(rel)
-                elif e.is_file(follow_symlinks=False) and kind_of(e.name):
+                elif e.is_file(follow_symlinks=False) and kind_of(e.name) and not mac_extra(e.path):
                     yield e.path, rel, e
             except OSError:
                 continue
@@ -164,13 +177,13 @@ def exists_exact(root: str, rel: str, cache: dict | None = None) -> bool:
 def _there(root: str, rel: str, skip_eagle: bool, cache: dict | None = None) -> bool:
     """Is this file there now, where a walk would find it? (One the walk missed because it came back while the walk went
     on, from the Trash say, is; one in a folder the walk leaves out, an Eagle library, a link or the portable Gallery,
-    isn't; nor is one whose name now has other capitals.)"""
+    isn't; nor is one whose name now has other capitals, or a Mac's own ._ file.)"""
     parts = rel.split("/")
     for k in range(1, len(parts)):
         d = os.path.join(root, *parts[:k])
         if skip_dir(parts[k - 1], skip_eagle) or os.path.isfile(os.path.join(d, APP_EXE)) or is_link(d):
             return False
-    return exists_exact(root, rel, cache)
+    return exists_exact(root, rel, cache) and not mac_extra(os.path.join(root, *parts))
 
 
 def _recased(root: str, rel: str, candidates: list | None, cache: dict) -> dict | None:
@@ -273,7 +286,7 @@ def _in_trash(root: str):
             dirs[:] = [x for x in dirs if x != "edits"]
             continue
         for n in names:
-            if kind_of(n):
+            if kind_of(n) and not mac_extra(os.path.join(d, n)):
                 yield os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/")
 
 
@@ -518,7 +531,7 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, s
             full = os.path.join(root, *rel.split("/"))
             try:
                 st = os.stat(full)
-                if not exists_exact(root, rel, names):  # (there only with other capitals: this name is gone)
+                if not exists_exact(root, rel, names) or mac_extra(full):  # (there only with other capitals: this name is gone)
                     raise FileNotFoundError(full)
             except OSError:
                 if rel in known and known[rel]["missing"] in (0, PAIRED):
@@ -536,7 +549,7 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, s
         if gone:
             with db.write() as c:  # still gone, and not put in the Trash meanwhile (its move is what we saw)
                 for g, rel in gone:
-                    if not exists_exact(root, rel):  # (and still at that name: not one just given other capitals)
+                    if not exists_exact(root, rel) or mac_extra(os.path.join(root, *rel.split("/"))):  # (and still at that name: not one just given other capitals)
                         n = c.execute(f"UPDATE files SET missing=1, gone=? WHERE id=? AND rel=? AND missing IN (0, {PAIRED})", (time.time(), g, rel)).rowcount
                         if n:
                             stacks.leave(c, [g])
