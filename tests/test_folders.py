@@ -47,8 +47,9 @@ def test_new_folder_is_listed_while_empty_and_undo_removes_it(lib, tmp_path):
     assert rels(lib, fb) == {"Empty top": 0}
     agrees(lib)
     assert "sub/Coast" in rels(lib, fa)  # (a rescan keeps an empty folder listed)
-    with pytest.raises(OpError, match="already a folder called Coast"):
-        folders.make(lib.db, fa, "sub", "coast")
+    if (a / "sub" / "coast").is_dir():  # (a disk that doesn't mind capitals: Linux's do)
+        with pytest.raises(OpError, match="already a folder called Coast"):
+            folders.make(lib.db, fa, "sub", "coast")
     for bad, says in (("a/b", "can't have"), ("", "name"), (".hidden", "dot"), ("con", "keeps the name"), ("what?", "can't have")):
         with pytest.raises(OpError, match=says):
             folders.make(lib.db, fa, "", bad)

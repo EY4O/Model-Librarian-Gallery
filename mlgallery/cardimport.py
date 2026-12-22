@@ -17,7 +17,7 @@ import os
 import threading
 import time
 
-from . import dates, fileops, log, scan
+from . import dates, fileops, log, moves, scan
 from .thumbs import find_ffmpeg
 
 LAYOUTS = {"day": "%Y/%Y-%m-%d", "month": "%Y/%Y-%m", "none": ""}
@@ -178,7 +178,7 @@ def _copy_checked(src: str, dest_dir: str, name: str, size: int, fp: str) -> str
         if not fileops.copy_checked(src, tmp):
             raise OSError(f"the copy of {name} didn't match the original")
         try:
-            os.rename(tmp, dest)  # (never over a file that appeared meanwhile)
+            moves.rename(tmp, dest)  # (never over a file that appeared meanwhile)
         except FileExistsError:
             fileops.remove(tmp)
             continue

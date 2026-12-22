@@ -17,7 +17,7 @@ import threading
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, pics, scan
+from . import fileops, moves, pics, scan
 from .fileops import OpError
 from .thumbs import _hidden, find_ffmpeg
 
@@ -130,7 +130,7 @@ def save_frame(lib, fid: int, at: float) -> dict:
         dest = os.path.join(os.path.dirname(src), name)
         im.save(dest + ".mlg-edit", "PNG", pnginfo=meta)
         try:
-            os.rename(dest + ".mlg-edit", dest)
+            moves.rename(dest + ".mlg-edit", dest)
             break
         except FileExistsError:
             os.remove(dest + ".mlg-edit")

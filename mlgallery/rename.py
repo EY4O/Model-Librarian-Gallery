@@ -12,7 +12,7 @@ import os
 import re
 import time
 
-from . import fileops, inuse, scan
+from . import fileops, inuse, moves, scan
 
 TOKEN = re.compile(r"\{(artist|date|n|name|model|seed|lora)(?::(\d))?\}")
 BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -90,7 +90,7 @@ def plan(db, ids, pattern: str, start: int = 1) -> dict:
             folder = os.path.join(f["root"], *sub.split("/")) if sub else f["root"]
             if stem + ext == f["name"]:
                 same += 1
-                taken.add(os.path.normcase(os.path.join(folder, f["name"])))
+                taken.add(fileops._planned(folder, f["name"]))
                 continue
             held = fileops._held(c, f["folder_id"], sub)
             video = fileops._row(c, f["motion"]) if f["motion"] else None
@@ -98,7 +98,7 @@ def plan(db, ids, pattern: str, start: int = 1) -> dict:
                 new, vnew = fileops._free_pair(folder, stem + ext, video["name"], taken, held)
             elif (stem + ext).lower() == f["name"].lower():  # only the case changes: the name is its own already
                 video, new = None, stem + ext
-                taken.add(os.path.normcase(os.path.join(folder, new)))
+                taken.add(fileops._planned(folder, new))
             else:
                 video, new = None, fileops._free_name(folder, stem + ext, taken, held)
             items.append({"id": fid, "folder": f["folder_id"], "from_rel": f["rel"], "to_rel": f"{sub}/{new}" if sub else new})
@@ -117,14 +117,14 @@ def _move(db, it: dict, wait: inuse.Patience, back: bool = False) -> bool:
     if not root or not cur or cur["folder_id"] != it["folder"] or cur["rel"] != src_rel:
         return False  # moved, renamed or gone since: left alone
     src, dst = fileops._full(root[0], src_rel), fileops._full(root[0], dst_rel)
-    if os.path.exists(dst) and os.path.normcase(src) != os.path.normcase(dst):
+    if os.path.exists(dst) and not moves.same_file(src, dst):  # (the same file: only its capitals change)
         return False
     try:
-        wait(os.rename, src, dst)
+        wait(moves.rename, src, dst)
     except OSError:
         return False
     if not fileops._relocate(db, it["id"], it["folder"], dst_rel, recredit=False):
-        wait(os.rename, dst, src)
+        wait(moves.rename, dst, src)
         return False
     return True
 
