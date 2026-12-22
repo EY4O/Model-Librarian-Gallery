@@ -361,9 +361,10 @@ function background(s, save) {
 
 // ---------------------------------------------------------------- updates from GitHub Releases
 function updates(s, again, save) {
-  const u = s.update;
-  const act = (path, label, busyText, okText) => {
-    const b = h("button.btn.small", { type: "button", onclick: async () => {
+  const u = s.update, off = !s.settings.updates;
+  // asks: it asks GitHub, so only with Updates on (the server refuses it too)
+  const act = (path, label, busyText, okText, asks = false) => {
+    const b = h("button.btn.small", { type: "button", disabled: asks && off, title: asks && off ? "Updates are off: turn them on below first" : null, onclick: async () => {
       b.disabled = true;
       b.textContent = busyText;
       try {
@@ -382,7 +383,7 @@ function updates(s, again, save) {
       u.can_restart ? act("/update/restart", "Restart now", "Restarting…", "Restarting with the new version…") : null);
   } else if (v) {
     state = h("div.row", {}, h("span", {}, `${v} is out (you have ${u.current}).`),
-      u.portable ? act("/update/install", `Install ${v}`, "Downloading…", `${v} is ready: it's used the next time the Gallery starts.`) : null);
+      u.portable ? act("/update/install", `Install ${v}`, "Downloading…", `${v} is ready: it's used the next time the Gallery starts.`, true) : null);
   } else {
     state = h("span", {}, u.checked && !u.error ? `${u.current} is the newest (looked ${fmtDate(u.checked)}).` : `${u.current}${u.checked ? "" : ", not checked yet"}.`);
   }
@@ -390,9 +391,10 @@ function updates(s, again, save) {
   const how = !u.portable ? "This Gallery runs from a checkout: bring it up to date with git pull, then start it again."
     : "Installing downloads the new version from GitHub (about 1 MB), checks it, and swaps it in when the Gallery next starts. A version that needs a full download says so.";
   return h("section.st-card.set", { "aria-label": "Updates" },
-    h("div.st-card-head", {}, h("h2", {}, "Updates"), act("/update/check", "Check now", "Checking…")),
+    h("div.st-card-head", {}, h("h2", {}, "Updates"), act("/update/check", "Check now", "Checking…", null, true)),
     field("Check for updates", h("label.check", { for: "set-updates" }, on, " Ask GitHub once a day whether there's a newer version"),
-      "Only GitHub's list of releases is read: nothing about you or your library is sent."),
+      off ? "Updates are off: the Gallery never asks GitHub, and Check now and Install wait until you turn this on. Then only GitHub's list of releases is read: nothing about you or your library is sent."
+        : "Only GitHub's list of releases is read: nothing about you or your library is sent."),
     field("This Gallery", h("div", {}, state, notes), u.error ? `The last check didn't work: ${u.error}` : how));
 }
 

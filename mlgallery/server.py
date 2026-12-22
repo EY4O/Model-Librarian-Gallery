@@ -2263,18 +2263,22 @@ async def _stop_daily(app):
 
 
 async def update_check(request):
-    from .update import UpdateError
+    from .update import UpdateError, UpdatesOff
     try:
         await request.app[UPDATER].check()
+    except UpdatesOff as ex:
+        return _err(str(ex), 409)
     except UpdateError as ex:
         return _err(str(ex), 502)
     return web.json_response(await asyncio.to_thread(_settings_view, request))
 
 
 async def update_install(request):
-    from .update import UpdateError
+    from .update import UpdateError, UpdatesOff
     try:
         await request.app[UPDATER].install()
+    except UpdatesOff as ex:
+        return _err(str(ex), 409)
     except UpdateError as ex:
         return _err(str(ex), 502)
     except OSError as ex:

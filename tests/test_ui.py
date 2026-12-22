@@ -1211,6 +1211,36 @@ def test_video_scrubbing(server, tmp_path):
         urllib.request.urlopen(urllib.request.Request(f"{api.base}/api/folders/{fid}", headers={"X-MLG-Token": api.token}, method="DELETE"))
 
 
+def test_check_now_waits_for_updates_to_be_on(server):
+    """Settings, Updates off: Check now can't be pressed and the card says why; turned on, it asks (nobody's there: conftest)."""
+    url, api = server
+    check = "[...document.querySelectorAll('section[aria-label=\"Updates\"] button')].find(b => b.textContent === 'Check now')"
+
+    async def go():
+        async with page(url) as e:
+            await e.js("document.getElementById('view-settings').click(); true")
+            await e.wait(check)
+            assert await e.js(f"{check}.disabled") and not await e.js("document.getElementById('set-updates').checked")
+            assert await e.js(f"{check}.title") == "Updates are off: turn them on below first"
+            assert "Updates are off: the Gallery never asks GitHub" in await e.js("document.querySelector('section[aria-label=\"Updates\"]').textContent")
+            if SHOTS:
+                await e.js("document.querySelector('section[aria-label=\"Updates\"]').scrollIntoView({block: 'center'}); true")
+                await e.shot(os.path.join(SHOTS, "updates-off.png"))
+            await e.js("document.getElementById('set-updates').click(); true")
+            await e.wait(f"{check} && !{check}.disabled")
+            assert not await e.js(f"{check}.title")
+            assert "Updates are off" not in await e.js("document.querySelector('section[aria-label=\"Updates\"]').textContent")
+            await e.js(f"{check}.click(); true")
+            await e.wait("document.querySelector('.toast.err')?.textContent.includes('reach GitHub')")
+            await e.js("document.getElementById('set-updates').click(); true")
+            await e.wait(f"{check}?.disabled")
+            assert not await e.js("window.__errors.length")
+    try:
+        asyncio.run(go())
+    finally:
+        api("/settings", {"updates": False})
+
+
 def test_xmp_sidecars(server, sample_dir, tmp_path):
     """Settings, Write sidecars: a rated file gets its name.ext.xmp within seconds; off again, nothing more is written."""
     url, api = server

@@ -251,10 +251,10 @@ Statistics count the files made in a range (7 days to all time): what they were 
   - **Open in ComfyUI**, **Queue variations** and **Get it with Model Librarian** talk to the ComfyUI address you set, and **Send to Eagle** to Eagle at the address in Settings (this PC's own, unless you change it).
   - A model's **Missing** chip opens a CivitAI search for its name in your browser.
   - Recipes reads a CivitAI image or a picture you give it a link to (public `https://` addresses only, never one on your own network).
-  - Updates ask GitHub for the latest version: once a day if you turn them on, or when you press **Check now** or **Install**.
+  - **Updates**, only if you turn them on, ask GitHub for the latest version: once a day, and when you press **Check now** or **Install**.
 - **Phone and tablet** is off until you turn it on. Then the Gallery also listens on one network, on a port of its own: Tailscale's addresses (answering only your own account's devices) or the home network's address. It answers only devices you've paired and only private addresses: a request from the internet isn't answered, even if a router forwards the port. A paired device can look and organise; it can't change Settings or folders, move, rename or empty anything. Its key changes as it's used, and an old copy that turns up gets the device unpaired. Only the Gallery's own address or name is answered, and the Tailscale command is only ever the one Tailscale installs.
 - **Starting at sign-in** is off until you turn it on in Settings, In the background: it adds the Gallery to your own Windows user's sign-in list (the Run key), and turning it off takes it out again.
-- **Updates** are off until you turn them on. Checking only reads GitHub's list of releases. An update is checked against its SHA-256 before it's unpacked beside the app, and the Gallery swaps it in at its next start, while it's closed.
+- **Updates** are off until you turn them on, and while they're off the Gallery never asks GitHub (**Check now** and **Install** wait for the switch). Checking only reads GitHub's list of releases. An update is checked against its SHA-256 before it's unpacked beside the app, and the Gallery swaps it in at its next start, while it's closed.
 </details>
 
 ---
@@ -291,6 +291,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.35.3** — With Updates off, nothing asks GitHub: Check now and Install wait until you turn them on.
 - **1.35.2** — Save this frame keeps the exact frame on screen, the last one too; emptying the Trash and filing New downloads wait for a file that's in use.
 - **1.35.1** — Delete, move, rename and Undo work on a picture that's still loading or a video that's playing.
 - **1.35.0** — An installer: one download that installs the Gallery for you (no administrator), in the Start menu and Settings → Apps, with an uninstaller.

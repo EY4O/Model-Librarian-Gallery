@@ -101,10 +101,12 @@ def with_github(monkeypatch, fn, **kw):
     return asyncio.run(go())
 
 
-def updater(tmp_path, root=None):
+def updater(tmp_path, root=None, on=True):
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
-    return update.Updater(str(data), Settings(str(data)), root=root)
+    settings = Settings(str(data))
+    settings.update({"updates": on})
+    return update.Updater(str(data), settings, root=root)
 
 
 # ---------------------------------------------------------------- checking
@@ -157,12 +159,36 @@ def test_check_when_github_cant_be_reached(tmp_path, monkeypatch):
 
 
 def test_daily_only_with_the_switch_on(tmp_path):
-    up = updater(tmp_path)
-    assert not up.due()  # off unless you turn it on
+    assert Settings(str(tmp_path / "new")).get("updates") is False  # off unless you turn it on
+    up = updater(tmp_path, on=False)
+    assert not up.due()
     up.settings.update({"updates": True})
     assert up.due()
     up.state["checked"] = 1000.0
     assert not up.due(now=1000.0 + 3600) and up.due(now=1000.0 + update.DAY)
+
+
+def test_nothing_is_asked_of_github_with_updates_off(tmp_path, monkeypatch):
+    up = updater(tmp_path, portable(tmp_path))
+
+    async def fn(seen):
+        await up.check()  # (on: a newer one is known, and could be installed)
+        assert up.available() == NEXT and len(seen) == 1
+        up.settings.update({"updates": False})
+        before = json.dumps(up.state)
+
+        def session(*a):
+            raise AssertionError("asked GitHub with Updates off")
+        with monkeypatch.context() as m:
+            m.setattr(up, "_session", session)
+            for go in (up.check, up.install):
+                with pytest.raises(update.UpdatesOff, match="Updates are off"):
+                    await go()
+        assert len(seen) == 1 and up.staged() is None and not up.busy
+        assert json.dumps(up.state) == before and up.available() is None  # (nor mentioned; nothing noted as a failed check)
+        up.settings.update({"updates": True})
+        assert up.available() == NEXT and (await up.install())["staged"] == NEXT  # (on again: as before)
+    with_github(monkeypatch, fn)
 
 
 # ---------------------------------------------------------------- installing
@@ -248,12 +274,17 @@ def test_update_routes(lib, monkeypatch):
     from mlgallery.server import make_app
     H = {"X-MLG-Token": "t"}
 
-    async def fn(_):
+    async def fn(seen):
         client = TestClient(TestServer(make_app(lib, "t"), host="127.0.0.1"))
         await client.start_server()
         try:
             s = await (await client.get("/api/settings", headers=H)).json()
             assert s["settings"]["updates"] is False and s["update"]["current"] == VERSION and s["update"]["can_restart"] is False
+            for path in ("check", "install"):  # off, as it comes: refused here, not only in the page
+                r = await client.post(f"/api/update/{path}", headers=H)
+                assert r.status == 409 and "Updates are off" in (await r.json())["error"]
+            assert not seen
+            assert (await client.post("/api/settings", json={"updates": True}, headers=H)).status == 200
             r = await client.post("/api/update/check", headers=H)
             assert r.status == 200 and (await r.json())["update"]["newer"]["version"] == NEXT
             assert (await (await client.get("/api/status", headers=H)).json())["update"] == NEXT

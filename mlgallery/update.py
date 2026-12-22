@@ -1,7 +1,9 @@
-"""Updates from GitHub Releases: off unless you turn them on in Settings (or press Check now).
+"""Updates from GitHub Releases: off unless you turn them on in Settings.
+
+* Off, nothing here asks GitHub for anything: not once a day, nor for Check now or Install, whoever asks (Updater.off).
 
 * Checking asks GitHub's API which release of EY4O/Model-Librarian-Gallery is the newest. Nothing about you or
-  your library is sent; with the switch on it asks once a day.
+  your library is sent; it asks once a day, and when you press Check now.
 * A release carries mlgallery-<version>.zip: the portable folder's app\\ (mlgallery\\, start.pyw, requirements.txt).
   Installing downloads it, checks its SHA-256 (GitHub's own digest of the asset, or the .sha256 file beside it),
   unpacks it into update\\app beside app\\ and marks it ready. Model Librarian Gallery.exe swaps it in at the next
@@ -31,6 +33,10 @@ MAX_ZIP = 64 * 1024 * 1024  # the app is about 1 MB; anything near this isn't on
 
 class UpdateError(Exception):
     pass
+
+
+class UpdatesOff(UpdateError):
+    """Asked to check or install with Updates off in Settings: nothing was sent."""
 
 
 def api_base() -> str:
@@ -117,7 +123,9 @@ class Updater:
         return rel if version_tuple(rel["version"]) > version_tuple(VERSION) else None
 
     def available(self) -> str | None:
-        """A newer version worth mentioning: not the one already waiting for the next start."""
+        """A newer version worth mentioning: not the one already waiting for the next start, nor any with Updates off."""
+        if self.off():
+            return None
         rel = self.newer()
         return rel["version"] if rel and rel["version"] != self.staged() else None
 
@@ -129,6 +137,10 @@ class Updater:
 
     def due(self, now: float | None = None) -> bool:
         return bool(self.settings.get("updates")) and (now or time.time()) - float(self.state.get("checked") or 0) >= DAY
+
+    def off(self) -> str | None:
+        """Why GitHub isn't asked: Updates are off in Settings. None when they're on."""
+        return None if self.settings.get("updates") else "Updates are off, so the Gallery doesn't ask GitHub: turn them on in Settings, Updates."
 
     # ---------------------------------------------------------------- GitHub
     async def _get(self, session, url: str, headers=None):
@@ -154,7 +166,9 @@ class Updater:
                                      max_field_size=65536, max_line_size=65536)
 
     async def check(self) -> dict:
-        """Ask GitHub for the newest release; remembered for Settings and the daily check."""
+        """Ask GitHub for the newest release (only with Updates on); remembered for Settings and the daily check."""
+        if self.off():
+            raise UpdatesOff(self.off())
         try:
             async with self._session(20) as s:
                 data = json.loads(await self._get(s, f"{api_base()}/repos/{REPO}/releases/latest", {"Accept": "application/vnd.github+json"}))
@@ -168,7 +182,9 @@ class Updater:
         return self.info()
 
     async def install(self) -> dict:
-        """Download the newer release's app zip, check it and leave it ready for the next start."""
+        """Download the newer release's app zip (only with Updates on), check it and leave it ready for the next start."""
+        if self.off():
+            raise UpdatesOff(self.off())
         if not self.root:
             raise UpdateError("Only the portable Gallery updates itself: in a checkout, use git pull.")
         rel = self.newer()
