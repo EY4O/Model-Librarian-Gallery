@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from conftest import image
-from mlgallery import bulk, edit, fileops, later, scan, search, stacks
+from mlgallery import bulk, edit, fileops, later, moves, scan, search, stacks
 from test_compare import a1111, read_all
 from test_edges import rel, rescan, setup
 from test_photos import T2021, photo
@@ -164,17 +164,17 @@ def test_a_copy_doesnt_take_an_away_drives_record(lib, tmp_path):
 # ---------------------------------------------------------------- the Trash
 def test_ended_in_the_middle_of_deleting(lib, tmp_path, monkeypatch):
     a, b, fa, fb, ids = setup(lib, tmp_path)
-    real, n = os.rename, []
+    real, n = moves.rename, []
 
     def rename(x, y):
         n.append(x)
         if len(n) == 3:
             raise KeyboardInterrupt  # (the PC goes off)
         return real(x, y)
-    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(moves, "rename", rename)
     with pytest.raises(KeyboardInterrupt):
         fileops.trash(lib.db, list(ids.values()))
-    monkeypatch.setattr(os, "rename", real)
+    monkeypatch.setattr(moves, "rename", real)
     rescan(lib)
     assert lib.files()["total"] == 2 and lib.files(sort="trashed")["total"] == 2
     assert fileops.restore(lib.db, [i["id"] for i in lib.files(sort="trashed")["items"]])["restored"] == 2
