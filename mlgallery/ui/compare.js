@@ -1,8 +1,8 @@
 // Compare and Survey: two to eight pictures side by side, filling the window, zoomed and panned together (the
 // wheel, a drag, a double-click), each with what made it different from the others (compare.py on the server).
 // Survey: drop the ones you don't want (X) until the ones you do are left, then put the dropped ones in the Trash or
-// keep the rest selected. Rate the one under the pointer (or picked with ← →) with 1-5, favourite it with F.
-import { api, fmtDate, fmtSize, h, icon, media, plural, toast } from "./util.js";
+// keep the rest selected. Rate the one under the pointer (or picked with the arrows) with 1-5, favourite it with F.
+import { api, fmtDate, fmtSize, h, holdFocus, icon, media, plural, toast } from "./util.js";
 
 const ZOOM_MAX = 16;
 
@@ -16,7 +16,6 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
   const dropped = new Set();
   let active = 0, touched = false;
   const z = { s: 1, x: 0.5, y: 0.5 };  // the zoom shared by all: scale, and the point of the picture at the middle (0-1)
-  const before = document.activeElement;
 
   // ---------------------------------------------------------------- one picture
   const valueOf = (d, i) => {
@@ -42,7 +41,7 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
       own.slice(0, 12).map((p) => h("span.chip.small", {}, p)), own.length > 12 ? h("span.cmpx-more", {}, `+${own.length - 12}`) : null) : null;
     const neg = (data.neg_own[i] || []).length ? h("p.cmpx-own", {}, h("span.cmpx-k", {}, "Negative, only here: "),
       data.neg_own[i].slice(0, 8).map((p) => h("span.chip.small", {}, p))) : null;
-    const el = h("figure.cmpx-one", { tabIndex: -1, "aria-label": f.name, onpointerenter: () => setActive(i, false), onclick: () => setActive(i) },
+    const el = h("figure.cmpx-one", { tabIndex: -1, "aria-label": f.name, onpointerenter: () => setActive(i, false), onfocusin: () => setActive(i, false), onclick: () => setActive(i) },
       stage,
       h("figcaption", {},
         h("div.cmpx-head", {},
@@ -71,9 +70,15 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
     zoomLabel.textContent = z.s === 1 ? "Fit" : `${Math.round(z.s * 100)}%`;
   };
   const clamp = (v) => Math.max(0, Math.min(1, v));
+  const pan = (dx, dy) => {  // by keyboard, a quarter of what's shown at a time
+    if (z.s === 1) return;
+    z.x = clamp(z.x + dx * 0.25 / z.s);
+    z.y = clamp(z.y + dy * 0.25 / z.s);
+    apply();
+  };
   const zoomAt = (p, factor, cx, cy) => {
     const r = p.pic.getBoundingClientRect();
-    const ready = r.width > 0 && r.height > 0;  // (not loaded yet: about the middle of what's shown)
+    const ready = cx !== null && r.width > 0 && r.height > 0;  // (not loaded yet, or by keyboard: about the middle of what's shown)
     const u = ready ? clamp((cx - r.left) / r.width) : z.x, v = ready ? clamp((cy - r.top) / r.height) : z.y;  // the point under the pointer, in the picture
     const s2 = Math.max(1, Math.min(ZOOM_MAX, z.s * factor));
     if (s2 === 1) Object.assign(z, { s: 1, x: 0.5, y: 0.5 });
@@ -138,7 +143,7 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
         const gone = files.filter((_, i) => dropped.has(i)).map((f) => f.id);
         if (await trash(gone)) { touched = true; shut(); }
       } }, icon("trash"), `Delete the ${dropped.size.toLocaleString()} dropped`) : null,
-    ] : [h("span.cmpx-hint", {}, "X drops one, 1-5 rates, wheel zooms them all")]));
+    ] : [h("span.cmpx-hint", {}, "X drops one, 1-5 rates, the wheel or + zooms them all")]));
   };
   const differ = data.differs.length ? null : h("span.cmpx-hint", {}, files.some((f) => f.has_generation) ? "Made the same way" : "");
 
@@ -154,11 +159,17 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
       h("button.icon-btn", { type: "button", "aria-label": "Close", title: "Close (Esc)", onclick: () => shut() }, icon("remove"))),
     row, common);
 
+  const vids = panes.filter((p) => p.pic.tagName === "VIDEO").map((p) => p.pic);
   const keys = (e) => {
     if (e.target.closest?.("input, textarea, select")) return;
-    const k = e.key.toLowerCase();
+    const k = e.key.toLowerCase(), move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (e.key === "Escape") shut();
-    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") setActive(active + (e.key === "ArrowLeft" ? -1 : 1));
+    else if (move && e.shiftKey && !e.ctrlKey && !e.altKey) pan(...move);
+    else if (move && !e.ctrlKey && !e.altKey) { const to = active + move[0] + move[1] * cols; if (to >= 0 && to < files.length) setActive(to); }
+    else if (["+", "=", "-"].includes(e.key) && !e.altKey) zoomAt(panes[active], e.key === "-" ? 1 / 1.25 : 1.25, null, null);
+    else if (e.key === " " && vids.length && !e.target.closest?.("button, summary")) {  // (on a button it presses it)
+      if (vids.some((v) => !v.paused)) vids.forEach((v) => v.pause()); else vids.forEach((v) => v.play().catch(() => {}));
+    }
     else if (/^[0-5]$/.test(e.key) && !e.ctrlKey && !e.altKey) { if (e.key === "0") { Object.assign(z, { s: 1, x: 0.5, y: 0.5 }); apply(); } else rate(active, files[active].rating === Number(e.key) ? 0 : Number(e.key)); }
     else if (k === "f" && !e.ctrlKey) favourite(active);
     else if (k === "x" || e.key === "Delete") toggleDrop(active);
@@ -170,11 +181,12 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
     for (const p of panes) if (p.pic.tagName === "VIDEO") p.pic.pause();
     box.remove();
     document.removeEventListener("keydown", keys, true);
-    before?.focus?.({ preventScroll: true });
+    release();
     if (touched) changed?.();
   }
   document.addEventListener("keydown", keys, true);
   document.body.append(box);
+  const release = holdFocus(box);  // (Tab stays in here, not in the grid behind it)
   bar();
   apply();
   setActive(0);

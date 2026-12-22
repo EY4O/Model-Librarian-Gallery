@@ -294,6 +294,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.38.0** — The keyboard in more places: arrows and letters in Characters, Artists and Recipes, F2 and Delete on albums and folders in the sidebar, and zoom, pan and up and down in Compare.
 - **1.37.0** — Undo in the viewer, back to the picture it was about; a way back after a jump (a button, Alt+← or the mouse's back button); Find similar looks in the whole library; and Try again where something didn't go through.
 - **1.36.1** — Statistics opens at once in the range you last looked at, All time in a big library too: it's counted ahead while nothing else is going on.
 - **1.36.0** — Copy details, in Settings: what a bug report needs, from a small log that stays on your PC, with no file names, paths or prompts in it. A library that can't be opened says why.

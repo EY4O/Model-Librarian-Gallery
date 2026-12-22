@@ -1,6 +1,6 @@
 // Model Librarian Gallery: characters - the list, one character's page, the editor, and To review.
 
-import { api, ask, askText, cantLoad, emptyArt, fmtNum, h, has, icon, initial, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
+import { api, ask, askText, cantLoad, cardKeys, emptyArt, fmtNum, h, has, icon, initial, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
 
 const KIND = { lora: "LORA", word: "WORD", tag: "TAG" };
 const KIND_HELP = {
@@ -49,11 +49,14 @@ export async function renderCharacters(root, ctx) {
   root.setAttribute("aria-busy", "true");
   let data;
   try { data = await api("/characters"); } catch (e) { cantLoad(root, e, () => renderCharacters(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
-  const cards = data.characters.map((c) => h("button.c-card", { type: "button", onclick: () => ctx.show("character", c.id) },
+  const grid = h("div.c-grid");
+  const cards = data.characters.map((c) => h("button.c-card", { type: "button", "data-id": c.id, onclick: () => ctx.show("character", c.id) },
     thumb(c.cover, c.name, c.picture ? listPicture(c.id) : null),
     h("span.c-name", {}, c.name, mixedWho() ? h("span.c-who", {}, c.who === "person" ? "Person" : "Character") : null),
     h("span.c-n", {}, plural(c.n, "file")),
     c.review ? h("span.c-review", { title: "Waiting for a yes or no" }, `${c.review} to review`) : null));
+  grid.append(...cards);
+  cardKeys(grid);
   root.replaceChildren(...[
     h("header.st-head", {}, h("h1", {}, who()),
       h("div.row", {}, data.review ? h("button.btn", { type: "button", onclick: () => ctx.show("review") }, `To review (${data.review.toLocaleString()})`) : null,
@@ -62,7 +65,7 @@ export async function renderCharacters(root, ctx) {
       h("div.st-card-head", {}, h("h2", {}, "From your workflows"), h("span", {}, "Names your Gallery Info nodes used that aren't characters yet")),
       h("div.c-sugg", {}, data.suggestions.map((s) => h("button.btn", { type: "button", title: `Make ${s.name} a character (${plural(s.n, "file")})`,
         onclick: () => editCharacter(null, ctx, { name: s.name }) }, icon("plus"), s.name, h("span.lg-n", {}, s.n.toLocaleString()))))) : null,
-    cards.length ? h("div.c-grid", {}, cards)
+    cards.length ? grid
       : h("div.c-empty", {}, emptyArt("person"), h("h2", {}, `No ${who(true, false)} yet`),
         h("p", {}, mixedWho()
           ? "Someone in your photos (a person) or someone made up (a character): a name you add to files, plus, for a character, what gives it away (its LoRA, trigger words or prompt tags). Each gets a page with every file they're in, and the Gallery asks you about the ones it isn't sure of."

@@ -2,7 +2,7 @@
 // (the file, its name, where it was downloaded from, an Artists\<name> folder) or typed by you; another name of theirs
 // (a handle on another site) makes two into one.
 
-import { api, ask, cantLoad, emptyArt, h, icon, initial, media, menu, modal, plural, stacks, toast } from "./util.js";
+import { api, ask, cantLoad, cardKeys, emptyArt, h, icon, initial, media, menu, modal, plural, stacks, toast } from "./util.js";
 import { preview } from "./characters.js";
 import { done } from "./organize.js";
 
@@ -27,16 +27,17 @@ export async function renderArtists(root, ctx) {
   let data;
   try { data = await api("/artists"); } catch (e) { cantLoad(root, e, () => renderArtists(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
   const find = h("input.a-find", { type: "search", placeholder: "Find an artist", "aria-label": "Find an artist", autocomplete: "off", spellcheck: false });
-  const grid = h("div.c-grid");
+  const grid = h("div.c-grid"), fresh = cardKeys(grid);
   const show = () => {
     const q = find.value.trim().toLowerCase();
     const list = data.artists.filter((a) => !q || a.name.toLowerCase().includes(q) || a.aliases.some((x) => x.toLowerCase().includes(q)));
-    grid.replaceChildren(...list.map((a) => h("button.c-card", { type: "button", onclick: () => ctx.show("artist", a.id),
+    grid.replaceChildren(...list.map((a) => h("button.c-card", { type: "button", "data-id": a.id, onclick: () => ctx.show("artist", a.id),
       oncontextmenu: (e) => { e.preventDefault(); artistMenu(e, a, data.artists, ctx, () => renderArtists(root, ctx)); } },
       thumb(a.cover, a.name),
       h("span.c-name", {}, a.name),
       h("span.c-n", {}, plural(a.n, "picture")),
       a.sites.length ? h("span.a-sites", {}, a.sites.join(" · ")) : null)));
+    fresh();
   };
   find.addEventListener("input", show);
   find.addEventListener("keydown", (e) => e.stopPropagation());

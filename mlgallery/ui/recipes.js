@@ -1,7 +1,7 @@
 // Model Librarian Gallery: Recipes - Model Librarian's recipes (what made a picture), brought in, looked through, and
 // opened in ComfyUI. They're Model Librarian's own files (recipes.py): the same list as its Recipes tab.
 
-import { TOKEN, api, ask, askText, cantLoad, copyText, emptyArt, fmtDate, fmtNum, h, icon, initial, media, plural, reach, store, toast } from "./util.js";
+import { TOKEN, api, ask, askText, cantLoad, cardKeys, copyText, emptyArt, fmtDate, fmtNum, h, icon, initial, media, plural, reach, store, toast } from "./util.js";
 
 const KIND = { checkpoint: "CKPT", lora: "LORA", vae: "VAE" };
 const ACCEPT = "image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.json,application/json";
@@ -103,7 +103,7 @@ export async function renderRecipes(root, ctx) {
   try { data = await api("/recipes"); } catch (e) { cantLoad(root, e, () => renderRecipes(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
   const again = (saved) => { ctx.counts(); if (saved?.length === 1) ctx.show("recipe", saved[0].id); else renderRecipes(root, ctx); };
   const pick = h("input", { type: "file", multiple: true, accept: ACCEPT, hidden: true, onchange: () => { importFiles(pick.files, again); pick.value = ""; } });
-  const grid = h("div.c-grid.rc-grid");
+  const grid = h("div.c-grid.rc-grid"), fresh = cardKeys(grid);
   const search = h("input.rc-search", { type: "search", placeholder: "Search titles, prompts, models", "aria-label": "Search recipes", value: filter.q, autocomplete: "off" });
   search.spellcheck = false;
   const favBtn = h("button.btn.small" + (filter.fav ? ".on" : ""), { type: "button", "aria-pressed": String(filter.fav), title: "Only favourites" }, icon("heart"), "Favourites");
@@ -115,10 +115,11 @@ export async function renderRecipes(root, ctx) {
     const hits = data.recipes.filter((r) => (!filter.fav || r.fav) && (!filter.tag || r.tags.includes(filter.tag)) && words.every((w) =>
       [r.title, r.prompt, r.model, r.base_model, ...r.loras, ...r.tags].some((s) => String(s || "").toLowerCase().includes(w))));
     shown.textContent = hits.length === data.recipes.length ? plural(hits.length, "recipe") : `${hits.length.toLocaleString()} of ${plural(data.recipes.length, "recipe")}`;
-    grid.replaceChildren(...hits.map((r) => h("button.c-card.rc-card", { type: "button", onclick: () => ctx.show("recipe", r.id) },
+    grid.replaceChildren(...hits.map((r) => h("button.c-card.rc-card", { type: "button", "data-id": r.id, onclick: () => ctx.show("recipe", r.id) },
       thumb(r, r.title),
       h("span.c-name", { title: r.title }, r.fav ? h("span.rc-fav", { "aria-label": "Favourite" }, icon("heart")) : null, r.title),
       h("span.c-n", {}, [r.model || r.base_model, r.loras.length ? plural(r.loras.length, "LoRA") : ""].filter(Boolean).join(" · ") || "No models named"))));
+    fresh();
     if (!hits.length && data.recipes.length) grid.replaceChildren(h("p.st-none", {}, "No recipe matches."));
   };
   const keep = () => { store.set("recipes-filter", filter); draw(); };

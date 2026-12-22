@@ -201,6 +201,46 @@ export function holdFocus(el, { keep = [], also = [] } = {}) {
   };
 }
 
+// letters typed on a list go to the next name that starts with them, as in File Explorer (the same letter again: the one after)
+export function typeTo() {
+  let typed = "", at = 0;
+  return (key, names, i) => {  // -> the place to go to, or -1
+    if (Date.now() - at > 800) typed = "";
+    at = Date.now();
+    typed += key.toLowerCase();
+    const again = [...typed].every((c) => c === typed[0]), want = again ? typed[0] : typed, from = again ? i + 1 : i;
+    for (let k = 0; k < names.length; k++) if (names[(from + k) % names.length].toLowerCase().startsWith(want)) return (from + k) % names.length;
+    return -1;
+  };
+}
+export const letter = (e) => e.key.length === 1 && !/[\s/?]/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey;
+
+// a grid of cards by keyboard (Characters, Artists, Recipes): one of them in the Tab order, the arrows, Home, End, Page Up and
+// Page Down between them, letters to a name; Enter opens it, as on any button. -> call it when the cards have been drawn again
+export function cardKeys(el) {
+  const cards = () => [...el.querySelectorAll(".c-card")], to = typeTo();
+  const rove = (c) => { for (const x of cards()) x.tabIndex = x === c ? 0 : -1; };
+  el.addEventListener("focusin", (e) => { const c = e.target.closest(".c-card"); if (c) rove(c); });
+  el.addEventListener("keydown", (e) => {
+    const at = e.target.closest?.(".c-card");
+    if (!at || e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && !letter(e))) return;
+    const list = cards(), i = list.indexOf(at), last = list.length - 1;
+    const cols = Math.max(1, list.filter((c) => c.offsetTop === list[0].offsetTop).length);
+    const down = (n) => (i + n * cols <= last ? i + n * cols : Math.floor(i / cols) < Math.floor(last / cols) ? last : i);  // (a short last row: its last card)
+    const up = (n) => { let j = i; while (n-- > 0 && j - cols >= 0) j -= cols; return j; };
+    const page = Math.max(1, Math.floor((el.closest(".stats")?.clientHeight || innerHeight) / Math.max(1, at.offsetHeight)) - 1);
+    const j = { ArrowRight: i + 1, ArrowLeft: i - 1, ArrowDown: down(1), ArrowUp: up(1), Home: 0, End: last, PageDown: down(page), PageUp: up(page) }[e.key]
+      ?? (letter(e) ? to(e.key, list.map((c) => c.querySelector(".c-name")?.textContent.trim() || ""), i) : null);
+    if (j === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (list[j] && j !== i) { list[j].focus({ preventScroll: true }); list[j].scrollIntoView({ block: "nearest" }); }
+  });
+  const fresh = () => rove(cards()[0]);
+  fresh();
+  return fresh;
+}
+
 export async function copyText(text, what = "Copied") {
   try { await navigator.clipboard.writeText(text); toast(`${what}.`); } catch { toast("Couldn't copy here: select the text and press Ctrl+C.", true); }
 }

@@ -216,3 +216,123 @@ def test_try_again_where_it_failed(server):  # noqa: F811
             await button(e, "Try again", "document.getElementById('empty')")
             await e.wait(f"{TILES} === {N} && document.getElementById('empty').hidden")
     asyncio.run(go())
+
+
+async def in_front(e):  # as a window you're in: without it, no focus event comes
+    await e.call("Emulation.setFocusEmulationEnabled", enabled=True)
+
+
+ON = "document.activeElement"
+CARD = f"({ON}.querySelector('.c-name')?.textContent || '')"
+ROW = f"({ON}.querySelector('.label')?.textContent || '')"
+
+
+def test_characters_by_keyboard(server):  # noqa: F811
+    url, api, g = server
+    names = ["Anya", "Aurelia", "Bea", "Cass", "Dov", "Ember", "Fen", "Gil", "Hana", "Ivo", "Juno"]
+    for n in names:
+        api("/characters", {"name": n, "rules": []})
+
+    async def go():
+        async with Edge(url, 1000, 700) as e:
+            await e.wait(f"{TILES} >= 1")
+            await in_front(e)
+            await view(e, "characters")
+            await e.wait(f"document.querySelectorAll('.c-card').length === {len(names)}")
+            assert await e.js("[...document.querySelectorAll('.c-card')].filter(c => c.tabIndex === 0).length") == 1
+            await e.js("document.querySelector('.c-card[tabindex=\"0\"]').focus(); true")
+            cols = await e.js("[...document.querySelectorAll('.c-card')].filter((c, i, all) => c.offsetTop === all[0].offsetTop).length")
+            assert 2 <= cols < len(names)
+            for key, name in (("ArrowRight", names[1]), ("ArrowDown", names[1 + cols]), ("ArrowUp", names[1]), ("End", "Juno"), ("ArrowRight", "Juno"),
+                              ("Home", "Anya"), ("ArrowLeft", "Anya"), ("a", "Aurelia"), ("a", "Anya"), ("PageDown", None), ("PageUp", None)):
+                await press(e, key)
+                if name:
+                    assert await e.js(CARD) == name, key
+            await asyncio.sleep(0.9)
+            for k in "em":
+                await press(e, k)
+            assert await e.js(CARD) == "Ember"
+            assert await e.js("[...document.querySelectorAll('.c-card')].filter(c => c.tabIndex === 0).map(c => c.querySelector('.c-name').textContent).join()") == "Ember"
+            # into it, and back onto its card
+            await e.js(f"{ON}.click(); true")
+            await e.wait("document.querySelector('.c-title h1')?.textContent === 'Ember' && document.querySelector('.c-crumb .link')")
+            assert not await e.js("!!document.querySelector('.page-back')")  # (the way to the list is on the page already)
+            await press(e, "ArrowLeft", altKey=True)
+            await e.wait(f"{CARD} === 'Ember'")
+            await e.js(f"{ON}.click(); true")
+            await e.wait("document.querySelector('.c-crumb .link')")
+            await e.js("document.querySelector('.c-crumb .link').click(); true")
+            await e.wait(f"{CARD} === 'Ember' && !document.querySelector('.page-back')")
+    asyncio.run(go())
+
+
+def test_albums_by_keyboard(server):  # noqa: F811
+    url, api, g = server
+    for n in ("Coast", "Night", "Trips", "Zoo"):
+        api("/albums", {"name": n})
+    rows = "[...document.querySelectorAll('#albums [role=treeitem] .label')].map(l => l.textContent).join()"
+
+    async def go():
+        async with Edge(url) as e:
+            await e.wait(f"{TILES} === {N} && {rows} === 'Coast,Night,Trips,Zoo'")
+            await e.js("document.querySelector('#albums [role=treeitem]').focus(); true")
+            await press(e, "t")
+            assert await e.js(ROW) == "Trips"
+            await press(e, "F2")
+            await e.wait("document.querySelector('dialog[open] input')")
+            await e.js("document.querySelector('dialog[open] input').value = 'Holidays'; document.querySelector('dialog[open] button[type=submit]').click(); true")
+            await e.wait(f"{rows} === 'Coast,Holidays,Night,Zoo' && {ROW} === 'Holidays'")
+            await press(e, "Delete")
+            await e.wait(f"{rows} === 'Coast,Night,Zoo' && {ROW} === 'Night'")
+            await press(e, "z", ctrlKey=True)
+            await e.wait(f"{rows} === 'Coast,Holidays,Night,Zoo'")
+            assert api("/status")["files"] == N
+            # a library folder: neither does anything to it
+            await e.js("document.querySelector('#folders [role=treeitem]').focus(); true")
+            await press(e, "Delete")
+            await press(e, "F2")
+            await asyncio.sleep(0.5)
+            assert not await e.js("!!document.querySelector('dialog[open]')") and len(api("/folders")["folders"]) == 1
+    asyncio.run(go())
+
+
+def test_compare_by_keyboard(server):  # noqa: F811
+    url, api, g = server
+    at = "[...document.querySelectorAll('.cmpx-one')].findIndex(p => p.classList.contains('active'))"
+    style = "document.querySelector('.cmpx-stage img').style.transform"
+
+    async def go():
+        async with Edge(url) as e:
+            await e.wait(f"{TILES} === {N}")
+            await in_front(e)
+            for n in range(6):
+                await e.js(f"[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label').includes('p{n:02}')).dispatchEvent(new MouseEvent('click', {{bubbles: true, ctrlKey: true}})); true")
+            await e.wait("document.querySelector('.sel-n')?.textContent === '6 selected'")
+            await e.js("document.querySelector('.tile').focus(); true")
+            await press(e, "c")
+            await e.wait("document.querySelectorAll('.cmpx-one').length === 6")
+            assert await e.js(at) == 0  # (three across, two down)
+            for key, i in (("ArrowDown", 3), ("ArrowRight", 4), ("ArrowDown", 4), ("ArrowUp", 1), ("ArrowUp", 1), ("ArrowLeft", 0), ("ArrowLeft", 0)):
+                await press(e, key)
+                assert await e.js(at) == i, key
+            # zoom and pan, all of them together
+            await press(e, "ArrowRight", shiftKey=True)
+            assert await e.js(style) == ""  # (nothing to pan at Fit)
+            await press(e, "+", shiftKey=True)
+            await press(e, "+", shiftKey=True)
+            zoomed = await e.js(style)
+            assert "scale(1.56" in zoomed and await e.js(at) == 0
+            await press(e, "ArrowRight", shiftKey=True)
+            moved = await e.js(style)
+            assert moved != zoomed and await e.js(f"[...document.querySelectorAll('.cmpx-stage img')].every(i => i.style.transform === {json.dumps(moved)})")
+            for _ in range(3):
+                await press(e, "-")
+            assert await e.js(style) == ""
+            # the focus stays in here; a button inside a picture makes that one the one the keys are for
+            assert await e.js("document.getElementById('app').inert")
+            await e.js("document.querySelectorAll('.cmpx-one')[2].querySelector('.cmpx-fav').focus(); true")
+            assert await e.js(at) == 2
+            await press(e, "Escape")
+            await e.wait("!document.querySelector('.cmpx')")
+            assert not await e.js("document.getElementById('app').inert") and await e.js(f"{ON}.classList.contains('tile')")
+    asyncio.run(go())

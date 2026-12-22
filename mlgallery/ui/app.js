@@ -3,7 +3,7 @@
 // scrolls the same at 200 files or 250,000. Day headings come from a per-day count (one small request),
 // so every tile's place is known without fetching the pages above it.
 
-import { $, KINDS, allOf, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, cantLoad, closeMenu, copyText, dayLabel, failed, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, reach, sameName, showToast, stars, store, toast, who } from "./util.js";
+import { $, KINDS, allOf, emptyArt, letter, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, cantLoad, closeMenu, copyText, dayLabel, failed, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, reach, sameName, showToast, stars, store, toast, typeTo, who } from "./util.js";
 import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
@@ -270,6 +270,7 @@ function roving(box, had) {
   else if (had && at) at.focus({ preventScroll: true });  // (the row it was on is gone: the one shown)
 }
 
+const toName = typeTo();
 for (const box of [$("folders"), $("smart"), $("albums")]) {
   box.setAttribute("role", "tree");
   box.setAttribute("aria-label", { folders: "Folders", smart: "Smart Folders", albums: "Albums" }[box.id]);
@@ -282,7 +283,10 @@ for (const box of [$("folders"), $("smart"), $("albums")]) {
     const toggle = (on) => { setOpen(key, on); renderSide(); box.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus(); };
     if (e.key === "ContextMenu") return;  // (its own contextmenu event comes to the row)
     if (e.shiftKey && e.key === "F10") row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    else if (letter(e)) go(rows[toName(e.key, rows.map((r) => r.querySelector(".label").textContent.trim()), i)]);
     else if (e.shiftKey) return;
+    else if (e.key === "F2") row.dispatchEvent(new Event("rename"));  // (each row says what these do to it; a library folder: nothing)
+    else if (e.key === "Delete") row.dispatchEvent(new Event("remove"));
     else if (e.key === "ArrowDown") go(rows[i + 1]);
     else if (e.key === "ArrowUp") go(rows[i - 1]);
     else if (e.key === "Home") go(rows[0]);
@@ -316,6 +320,7 @@ function dirRows(f, node, depth) {
       onclick: () => selectView("folder", f.id, d.rel),
       oncontextmenu: (e) => { e.preventDefault(); dirMenu(e.currentTarget, f, d); },
       draggable: "true",
+      onrename: () => renameDir(f, d), onremove: () => deleteDir(f, d),
       ondragstart: (e) => { draggingDir = { fid: f.id, rel: d.rel }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", d.rel); },
       ondragend: () => { draggingDir = null; },
       ...folderDrop(f, d.rel) },
@@ -534,6 +539,12 @@ function albumRows(node, depth, nested, pre = "a") {  // (pre: the tree's own ke
     const row = h("div.nav-item" + (sel ? ".sel" : ""), { ...treeRow(key, parentName(n.path) ? `${pre}:${parentName(n.path).toLowerCase()}` : null, depth + 1, n.kids.size > 0, sel),
       draggable: "true", style: indent(depth), title: n.path, onclick: () => selectView("album", n.path),
       oncontextmenu: (e) => { e.preventDefault(); a ? lookMenu(e.currentTarget, "album", a) : parentMenu(e.currentTarget, n.path); },
+      onrename: () => (a ? renameAlbum(a) : renameParent(n.path)),
+      onremove: (e) => {  // (then the keyboard's on the row beside it, not back at the first)
+        const rows = [...e.currentTarget.parentElement.querySelectorAll("[role=treeitem]")], i = rows.indexOf(e.currentTarget);
+        if (a) treeNext = (rows[i + 1] || rows[i - 1])?.dataset.key ?? null;
+        a ? deleteAlbum(a) : deleteBranch(n.path);
+      },
       ondragstart: (e) => { dragging = n.path; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", n.path); },
       ondragend: () => { dragging = null; },
       ondragover: (e) => {
@@ -806,7 +817,7 @@ const isPage = () => PAGES.has(state.view);
 const PAGE_LABELS = { stats: "Statistics", characters: "Characters", character: "Character", review: "To review", artists: "Artists", artist: "Artist",
   downloads: "New downloads", recipes: "Recipes", recipe: "Recipe", duplicates: "Duplicates", history: "History", settings: "Settings" };
 let pageRoot = null;  // (the container the page on show draws into: see selectView)
-const pageCtx = { open: (chips) => jump(() => openFromStats(chips)), show: (view, id) => jump(() => selectView(view, id)),
+const pageCtx = { open: (chips) => jump(() => openFromStats(chips)), show: (view, id) => (id == null && ownList(view) ? goBack() : jump(() => selectView(view, id))),
   gone: (view) => { hopping = true; try { selectView(view); } finally { hopping = false; } showBack(); },  // (what the page was about is gone: its list, and no way back to it)
   refresh: () => loadCharacters(),
   counts: () => pollSoon(), folders: () => state.folders };
@@ -825,19 +836,22 @@ function placeNow() {
   return { view: state.view, folder: state.folder, sub: state.sub, album: state.album, albumId: state.albumId, arg: state.arg, chips: [...state.chips], text: state.text,
     seed: state.seed, name: open ? shown.name : isPage() ? PAGE_LABELS[state.view] : queryString() ? `${$("view-title").textContent}: ${[...state.chips.map((c) => c.label || c.value), state.text.trim()].filter(Boolean).join(" ")}` : $("view-title").textContent,
     at: open ? { id: shown.id, i: viewing, open: true } : isPage() ? null : topTile(), focus: open || tile < 0 ? null : itemAt(tile)?.id ?? null,
-    scroll: isPage() ? $("stats").scrollTop : 0 };
+    scroll: isPage() ? $("stats").scrollTop : 0, card: isPage() ? document.activeElement?.closest?.(".c-card")?.dataset.id ?? null : null };
 }
 function leave(place, jump) {
   trail.push({ ...place, jump });
   if (trail.length > TRAIL_MAX) trail.shift();
   showBack();
 }
+// (Characters / Anya: the page says the way to its own list already, and that link goes back to where you were in it)
+const ownList = (view) => LISTS[state.view] === view && trail[trail.length - 1]?.view === view;
+const LISTS = { character: "characters", artist: "artists", recipe: "recipes" };
 function showBack() {
   const to = trail[trail.length - 1], on = !!to?.jump, title = on ? `Back to ${to.name} (Alt+←)` : "";
   $("back").hidden = !on;
   $("back").title = title;
   $("stats").querySelector(":scope > .page-back")?.remove();
-  if (on && isPage()) $("stats").prepend(h("button.link.page-back", { type: "button", title, onclick: goBack }, icon("back"), `Back to ${to.name}`));
+  if (on && isPage() && !ownList(to.view)) $("stats").prepend(h("button.link.page-back", { type: "button", title, onclick: goBack }, icon("back"), `Back to ${to.name}`));
 }
 
 // go somewhere from what's on show: `fn` changes the view, the search or both
@@ -871,7 +885,7 @@ async function goBack() {
   let ready;
   try { state.seed = p.seed; ready = selectView(p.view, p.view === "folder" ? p.folder : p.view === "album" ? p.album : p.arg, p.sub); } finally { hopping = false; }
   showBack();
-  if (isPage()) return scrollBack(pageRoot, p.scroll);
+  if (isPage()) return scrollBack(pageRoot, p.scroll, p.card);
   const gen = state.gen;
   await ready;
   if (gen !== state.gen || isPage()) return;
@@ -887,11 +901,12 @@ async function goBack() {
   if (i >= 0) focusTile(i);
 }
 // a page fills in as its answer comes: down to where it was once it's long enough
-function scrollBack(root, top, tries = 30) {
-  const box = $("stats");
-  if (!top || pageRoot !== root || !tries) return;
-  if (box.scrollHeight - box.clientHeight >= top) box.scrollTop = top;
-  else setTimeout(() => scrollBack(root, top, tries - 1), 100);
+function scrollBack(root, top, card, tries = 30) {
+  const box = $("stats"), on = card && root.querySelector(`.c-card[data-id="${CSS.escape(card)}"]`);
+  if (pageRoot !== root || !tries || !(top || card)) return;
+  if (box.scrollHeight - box.clientHeight < top || (card && !on)) { setTimeout(() => scrollBack(root, top, card, tries - 1), 100); return; }
+  box.scrollTop = top;
+  on?.focus({ preventScroll: true });
 }
 $("back").onclick = goBack;
 addEventListener("mouseup", (e) => {  // the mouse's own back button
@@ -3120,8 +3135,9 @@ function showHelp() {
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
     ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["Alt+←", "back to where you were"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
+    ["Folders, albums, characters", [["Arrows, Home, End", "move between them"], ["A letter, or a few", "to a name that starts so"], ["Enter", "open"], ["F2", "rename a folder or an album"], ["Delete", "delete it (an album's files stay)"], ["Shift+F10", "its menu"]]],
     ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], [", .", "a video: a frame back, on"], ["Shift+S", "a video: save this frame"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
-    ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← →", "the next picture"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["0", "fit them all"], ["Esc", "back"]]],
+    ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← → ↑ ↓", "the next picture"], ["+ −", "zoom them all"], ["Shift+arrows", "pan them all, zoomed in"], ["0", "fit them all"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["Space", "play or pause the videos"], ["Esc", "back"]]],
     ["Swipe", [["A or ←", "delete (to the Trash)"], ["D or →", "keep"], ["W or ↑", "favourite and keep"], ["1 – 5", "rate and keep"], ["Z", "take the last one back"]]],
     ["To review", [["Y / N", "yes, it's them / no"], ["← →", "next card"]]]];
   const words = [["lighthouse dusk", "words in the prompt, name, models or tags"], ['"paper cut"', "a phrase"], ["model:  lora:  vae:", "a model by (part of) its name"],
