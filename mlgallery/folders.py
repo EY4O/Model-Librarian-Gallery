@@ -343,6 +343,8 @@ def copy_finish(db, target: dict, mtime, skip_eagle: bool = True) -> dict:
     """A dropped file that has all come: under its name (or a free one) there, its date modified kept, and in the index.
     -> {id, rel, name}"""
     d, sub, folder = target["folder"], target["sub"], target["dir"]
+    if scan.mac_extra(target["tmp"]):
+        raise OpError(f"{target['name']} is a file a Mac keeps beside a picture, not a picture.")
     try:
         when = float(mtime) if mtime not in (None, "") else None
     except ValueError:
