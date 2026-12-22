@@ -1,0 +1,70 @@
+# Changelog
+
+The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
+
+- **1.38.0** — The keyboard in more places: arrows and letters in Characters, Artists and Recipes, F2 and Delete on albums and folders in the sidebar, and zoom, pan and up and down in Compare.
+- **1.37.0** — Undo in the viewer, back to the picture it was about; a way back after a jump (a button, Alt+← or the mouse's back button); Find similar looks in the whole library; and Try again where something didn't go through.
+- **1.36.1** — Statistics opens at once in the range you last looked at, All time in a big library too: it's counted ahead while nothing else is going on.
+- **1.36.0** — Copy details, in Settings: what a bug report needs, from a small log that stays on your PC, with no file names, paths or prompts in it. A library that can't be opened says why.
+- **1.35.9** — A name used again within seconds of its picture moving away is told apart too, and a small PNG can't fill the memory with packed text.
+- **1.35.8** — Setup never leaves half a Gallery: the new version is unpacked beside the old one and swapped in, and if anything goes wrong the old one is back as it was. An update now brings the launcher and the uninstaller too.
+- **1.35.7** — Fixes: folders that are links aren't gone through, the Gallery goes on answering after the network drops, Undo keeps what you changed since, a name used again doesn't pass its marks on, pages that can't load say so and try again, and Phone and tablet finds the home network with a VPN on.
+- **1.35.6** — Fixes: tagging several files at once works again, a search with OR stays in the album or filter you're in, an export says when it's done, AnimateDiff pictures show their checkpoint, sidecars are never thrown away or written over, and setup and uninstall keep to the Gallery's own files.
+- **1.35.5** — Safer edges: Home Wi-Fi only answers on the network you agreed to, uninstalling deletes only what's the Gallery's, a drive that doesn't answer no longer freezes the window, and prompts from more ComfyUI node packs are read.
+- **1.35.4** — Fixes: a search with OR stays in the folder you're in; marks, the Trash, Undo, card imports and sidecars never lose what you or another program did; the viewer, the keyboard and the selection stay on the picture you're on while files arrive.
+- **1.35.3** — With Updates off, nothing asks GitHub: Check now and Install wait until you turn them on.
+- **1.35.2** — Save this frame keeps the exact frame on screen, the last one too; emptying the Trash and filing New downloads wait for a file that's in use.
+- **1.35.1** — Delete, move, rename and Undo work on a picture that's still loading or a video that's playing.
+- **1.35.0** — An installer: one download that installs the Gallery for you (no administrator), in the Start menu and Settings → Apps, with an uninstaller.
+- **1.34.0** — Import from a camera card: copied by day taken into a library folder, checked, what's there already skipped.
+- **1.33.0** — Video scrubbing on the tiles, a frame back or on with `,` and `.`, and Save this frame (a PNG with the video's workflow).
+- **1.32.0** — XMP sidecars (off unless turned on): ratings, tags, notes and characters beside each file for other programs; bring theirs in.
+- **1.31.0** — Queue variations: a ComfyUI picture's graph back in ComfyUI's queue with new seeds, from its details.
+- **1.30.0** — Export: the selection as copies in a folder, as JPEG, PNG or WebP, smaller, with or without the prompt and workflow.
+- **1.29.0** — Pick and reject in the viewer: ↑ picks, ↓ or X rejects, and on to the next; `is:picked`, `is:rejected`.
+- **1.28.0** — Stack batches (View): each batch, the same prompt and settings made minutes apart in one folder, as one tile with its count; click the count, or Show the batch in the details, for all of them.
+- **1.27.0** — Find similar: S on a picture (or its right-click menu) lists the ones that look most like it, most alike first (`similar:` in the search).
+- **1.26.0** — Models you have or don't: in the details, each checkpoint and LoRA is ticked or marked Missing, and Get it with Model Librarian downloads what's missing (in ComfyUI, Model Librarian 1.29.0 or newer).
+- **1.25.0** — Group by: the grid under a heading for each checkpoint, LoRA, character or folder instead of each day (View, Group by).
+- **1.24.0** — Compare and Survey: two to eight pictures side by side, zoomed together, with what made each one different.
+- **1.23.1** — Fixes from an audit: metadata reading no longer stops at a badly written file, renames in capitals only keep their records, Statistics and the grid stay fast on a new library, and the viewer and pages no longer act on the wrong file or page.
+- **1.23.0** — Artists: right-click one in the list to edit it, show its pictures, open its pages, merge it into another or delete it; deleting leaves its pictures with no artist, and Undo brings it back.
+- **1.22.0** — Smart folders: rules that keep collecting what meets them, edited as in Eagle (with groups inside), and Eagle's own brought in; brackets and OR in the search.
+- **1.21.1** — New downloads: several artists' downloads filed together each go into their own artist's folder.
+- **1.21.0** — Recipes: Model Librarian's recipes in the sidebar, brought in from pictures, files, CivitAI links and the Chrome extension, and opened in ComfyUI.
+- **1.20.1** — Swipe: a star lights every star up to it, and the picture stays a moment with its rating before the next one.
+- **1.20.0** — Make, rename, move and delete folders from the sidebar; drag pictures onto a folder to move them, and drop files from Explorer to copy them in.
+- **1.19.1** — Fixes for linking characters: one with a tag of its own, two of a name in other series, Add clicked twice.
+- **1.19.0** — A picture saved from Danbooru offers its characters to add or link to yours, and counts as theirs once filed.
+- **1.18.1** — A character's name counts in either order (family name first, as Danbooru writes it, or last).
+- **1.18.0** — Save a picture or video to your phone's photos, over Tailscale with HTTPS.
+- **1.17.1** — Fixes and polish for the character sync with Model Librarian.
+- **1.17.0** — Link a LoRA to a character, and get hair, eye and clothing tags suggested from your images.
+- **1.16.0** — One character list shared with ComfyUI's Character Select, kept in step both ways.
+- **1.15.0** — Characters added from the Chrome extension arrive even while ComfyUI is off.
+- **1.14.1** — The Gallery's own icon on an iPhone's home screen.
+- **1.14.0** — The phone page as an app on your home screen, with shortcuts to Swipe, Favourites and Recently viewed.
+- **1.13.0** — Phones and tablets over Tailscale: your account only, with HTTPS.
+- **1.12.0** — A warmer darkroom look, a menu on every picture, and To review one at a time.
+- **1.11.0** — Drag pictures out to Explorer, the desktop or ComfyUI.
+- **1.10.0** — Undo for album moves and To review, the sidebar by keyboard.
+- **1.9.1** — Statistics for AI generations, photos or illustrations, and fixes from a QA pass.
+- **1.9.0** — Keep running in the tray, and start there when you sign in.
+- **1.8.1** — Tidying up albums, keeping both of a duplicate, and comparing videos.
+- **1.8.0** — Your library on a phone or tablet, nested folders and albums, and a new Swipe.
+- **1.7.0** — Pictures saved from the browser, with their page, artist, title and tags.
+- **1.6.0** — Swipe, smart albums, renaming by a pattern, a slideshow, and duplicates side by side.
+- **1.5.1** — A progress bar and time left for long jobs, and Stop for an Eagle import.
+- **1.5.0** — Who made each picture and where it's from, an Artists list, and new downloads offered for filing.
+- **1.4.0** — Photos and illustrations as well as AI generations, and libraries that hold all three.
+- **1.3.2** — Each library listed once, and the window opens where you left it.
+- **1.3.1** — Pinning the Gallery to the taskbar pins the Gallery, not Python.
+- **1.3.0** — Leaving Eagle: an Eagle library brought in as plain files, and colour sets for every picture.
+- **1.2.0** — Libraries you can take anywhere: a folder that carries its own index, even on an external drive.
+- **1.1.4** — Installing an update from GitHub works.
+- **1.1.3** — The portable Gallery starts from its own .exe and can update itself from GitHub Releases.
+- **1.1.2** — Emptying the Trash also clears the originals kept for undoing edits.
+- **1.1.1** — Windows' own typeface, Waterfall by default, and Save as copy as the main way to save an edit.
+- **1.1.0** — Eagle-style viewing: a charcoal theme, a zoom bar, Waterfall, folder icons and colours, and a viewer with flip, rotate and crop.
+- **1.0.1** — Fixes from a bug hunt, a QA pass and a design review.
+- **1.0.0** — The first release: the viewer and search, Statistics, Characters, albums with undo, the portable package, and the Eagle bridge.

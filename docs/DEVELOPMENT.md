@@ -8,7 +8,7 @@ mlgallery/        the app: server, index, scanner, thumbnails, metadata, search,
 tests/            pytest suites, the sample media generator and the headless Edge driver
 tools/            helper scripts: the icon, screenshots on sample media (shots.py), timings at 250k (perf.py), the portable build
                   and its launcher (launcher.cs), the installer (build_installer.py, installer.cs), releases (release.py)
-docs/             the plan, this file, README images
+docs/             the guide (GUIDE.md: everything the app does), the plan, this file, README images
 ```
 
 ## Run it locally
@@ -85,7 +85,9 @@ The installer's test (`test_installer`) builds it and installs, starts, updates 
 
 `test_remote` compares the QR code with [segno](https://pypi.org/project/segno/) (in `requirements-dev.txt`; skipped without it or without `node`). No test listens on the network: they act as a device by standing in for the address a request comes from, and `MLG_REMOTE_HOST=127.0.0.1` keeps Phone and tablet's listener on this PC when trying it by hand (so Windows Firewall doesn't ask). The tests never ask this PC's own Tailscale anything: `conftest.py` sets `MLG_NO_TAILSCALE`, and they stand in for what Tailscale would answer (`tailnet.status`, `tailnet.whois`).
 
-`MLG_SHOTS=<folder>` makes `test_ui` save screenshots there; `python tools/shots.py <folder>` takes the README's on a fresh sample library (its docstring says which; `--only compare,hero` for some).
+`MLG_SHOTS=<folder>` makes `test_ui` save screenshots there; `python tools/shots.py <folder>` takes the same views as the README's on a fresh sample library (its docstring says which; `--only compare,hero` for some).
+
+The README's own (hero, viewer, compare, similar, grouped, phone) were taken in 1.38.0 with a changed copy of that script, on 46 sample pictures made for it in ComfyUI. Neither is in this repository: in the suite's folder, the pictures are in `ComfyUI-portable/_work/pictures/site` and the copy is `website/.impeccable/review/readme/shots_krea.py`. `stats.png` is still `tools/shots.py`'s.
 
 ## The shared metadata readers
 
@@ -123,7 +125,7 @@ It installs for the user alone into `%LOCALAPPDATA%\Programs\Model Librarian Gal
 
 ## Releasing
 
-1. Bump `VERSION` in `mlgallery/__init__.py`.
+1. Bump `VERSION` in `mlgallery/__init__.py`, and add the version's line at the top of the list in [CHANGELOG.md](../CHANGELOG.md) (not in the README). A new feature is described in [GUIDE.md](GUIDE.md); the README changes only when its short list does.
 2. Commit and push to `main`, and wait for GitHub's tests on that commit. The commit message becomes the release notes (or `--notes FILE`).
 3. Build the files in `dist/` and read what the release would say. Nothing is published yet:
    - `.venv/Scripts/python tools/release.py --portable dist/Model-Librarian-Gallery-<earlier>-portable.zip` when the packages are the same as that release's;

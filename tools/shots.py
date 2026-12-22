@@ -3,8 +3,8 @@
     python tools/shots.py OUT_DIR [--url URL] [--media DIR] [--only swipe,review,phone]
 
 Without --url it starts its own server on a throwaway data folder and a fresh sample library (so nothing of
-yours is ever in a screenshot). Needs Microsoft Edge; ffmpeg on PATH for the sample videos. The README's: hero, viewer,
-compare, grouped, stats, similar, character, selection; phone-grid and phone-viewer (--only phone), side by side as phone.png.
+yours is ever in a screenshot). Needs Microsoft Edge; ffmpeg on PATH for the sample videos. The README's views: hero, viewer,
+compare, grouped, stats, similar (and character, selection, which it no longer shows); phone-grid and phone-viewer (--only phone), side by side as phone.png.
 """
 from __future__ import annotations
 
