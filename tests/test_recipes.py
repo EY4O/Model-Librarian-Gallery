@@ -198,7 +198,7 @@ def test_pickup_of_what_the_extension_left(ml, tmp_path, monkeypatch):
         loop.call_soon_threadsafe(loop.stop)
         t.join(5)
     assert sorted(r["title"] for r in saved) == ["CivitAI image 4242", "lighthouse"]
-    assert recipes.waiting(str(inbox)) == [] and os.listdir(inbox) == ["keep.png"]  # (the bad and the missing ones go too)
+    assert recipes.waiting(str(inbox)) == [] and sorted(os.listdir(inbox)) == ["c.mlrecipe-unused.json", "d.mlrecipe-unused.json", "keep.png"]  # (no recipe in those: put aside, never lost)
     assert recipes.count(ml) == 2
 
 
@@ -285,3 +285,70 @@ def test_phones_cant_reach_recipes():
                     ("POST", "/api/recipes/import"), ("POST", "/api/recipes/from-files"), ("POST", "/api/recipes/abcdefabcdef"),
                     ("DELETE", "/api/recipes/abcdefabcdef"), ("POST", "/api/recipes/abcdefabcdef/comfy")):
         assert not remote.allowed(m, path)
+
+
+def test_a_recipe_written_wrong_never_costs_the_list(ml, tmp_path):
+    rec, _ = recipes.from_file(comfy_png(tmp_path)[0], "image", "lighthouse.png")
+    good = recipes.save(ml, rec)
+    d = recipes.folder(ml)
+    odd = {"title": ["a"], "created": "yesterday", "source": "https://x", "prompt": "just text", "loras": 5, "tags": "a, b", "model": 7, "comfy": "no"}
+    for i, r in enumerate([odd, {"prompt": {"positive": {"a": 1}}, "loras": [3, {"name": "ink"}], "tags": [1, None]}, {}]):
+        with open(os.path.join(d, f"{i:012x}.json"), "w", encoding="utf-8") as f:
+            json.dump(r, f)
+    with open(os.path.join(d, "00000000000f.json"), "w", encoding="utf-8") as f:
+        f.write("[" * 100_000)
+    got = {r["id"]: r for r in recipes.list_all(ml)}
+    assert len(got) == 4 and got[good["id"]]["title"] == "lighthouse"
+    assert got["000000000000"]["prompt"] == "just text" and got["000000000000"]["tags"] == ["a", "b"]
+    one = recipes.get(ml, "000000000000")
+    assert one["loras"] == [] and one["prompt"]["positive"] == "just text" and one["id"] == "000000000000"
+    # what only Model Librarian keeps in a recipe stays when it's changed here
+    p = os.path.join(d, good["id"] + ".json")
+    r = json.load(open(p, encoding="utf-8"))
+    r["source"]["output"], r["its_own"] = "out/a.png", {"x": 1}
+    json.dump(r, open(p, "w", encoding="utf-8"))
+    recipes.update(ml, good["id"], {"title": "New name"})
+    r = json.load(open(p, encoding="utf-8"))
+    assert r["title"] == "New name" and r["its_own"] == {"x": 1} and r["source"]["output"] == "out/a.png"
+
+
+def test_a_name_that_leads_home_is_never_fetched(monkeypatch):
+    for a in ("192.168.1.1", "10.0.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "::1", "::ffff:192.168.1.1", "fe80::1%3", "0.0.0.0", "224.0.0.1"):
+        assert not recipes.public_ip(a), a
+    assert recipes.public_ip("93.184.216.34") and recipes.public_ip("2606:4700::1111") and recipes.public_ip("198.18.0.9")
+    assert not recipes.public_https("https://100.64.0.1/a.png") and not recipes.public_https("https://[::ffff:10.0.0.1]/a.png")
+    import socket
+    asked = []
+
+    def lookup(host, port, *a, **kw):
+        asked.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.1", port))]
+
+    async def go():
+        async with recipes._session() as s:
+            loop = asyncio.get_running_loop()
+
+            async def fake(host, port, **kw):
+                return lookup(host, port)
+            monkeypatch.setattr(loop, "getaddrinfo", fake)
+            import aiohttp
+            with pytest.raises(aiohttp.ClientError) as ex:
+                await s.get("https://router.example/a.png")
+            assert "private network" in str(ex.value)
+    asyncio.run(go())
+    assert asked == ["router.example"]
+
+
+def test_a_note_that_cant_be_read_now_waits(ml, tmp_path, monkeypatch):
+    inbox = tmp_path / "in"
+    inbox.mkdir()
+    rec, _ = recipes.from_file(comfy_png(tmp_path)[0], "image", "lighthouse.png")
+    (inbox / "a.mlrecipe.json").write_text(json.dumps({"v": 1, "url": "", "recipe": rec}), encoding="utf-8")
+    real = recipes.read_note
+
+    def held(p):
+        raise PermissionError("in use")
+    monkeypatch.setattr(recipes, "read_note", held)
+    assert recipes.pickup(ml, str(inbox)) == [] and os.listdir(inbox) == ["a.mlrecipe.json"]
+    monkeypatch.setattr(recipes, "read_note", real)
+    assert len(recipes.pickup(ml, str(inbox), retry_after=0)) == 1 and os.listdir(inbox) == []

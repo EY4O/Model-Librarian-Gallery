@@ -218,7 +218,7 @@ class Updater:
             if self.due():
                 try:
                     await self.check()
-                except UpdateError:
+                except Exception:  # (UpdateError, or an answer nobody expected: it mustn't end the asking)
                     pass  # said in Settings; tried again tomorrow
             await asyncio.sleep(3600)
 

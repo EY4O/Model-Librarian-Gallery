@@ -226,7 +226,7 @@ function phones(r, again) {
   const ways = h("div.set-ways", { role: "radiogroup", "aria-label": "How phones and tablets reach it" },
     way("tailscale", "Over Tailscale", tsNote, !ts.found && r.mode !== "tailscale"),
     way("wifi", "Home Wi-Fi", "Phones and tablets on the same network as this PC. Only on a network you trust."));
-  const waiting = r.waiting ? h("div.set-ask", {}, h("p", {}, ts.found ? "On, but not listening yet: Tailscale is running now, or Home Wi-Fi needs your OK first."
+  const waiting = r.waiting ? h("div.set-ask", {}, h("p", {}, r.away ? "Not listening here: this isn't the network you agreed to Home Wi-Fi on. Back on that one it goes on by itself; to use it here too, say so." : ts.found ? "On, but not listening yet: Tailscale is running now, or Home Wi-Fi needs your OK first."
       : "On, but not listening yet: Tailscale isn't running on this PC, and Home Wi-Fi needs your OK first."),
     h("div.row", {}, h("button.btn.small.primary", { type: "button", onclick: wifi }, "Use Home Wi-Fi…"),
       ts.found ? h("button.btn.small", { type: "button", onclick: () => set("/remote", { mode: "tailscale" }) }, "Use Tailscale") : null)) : null;

@@ -285,3 +285,43 @@ def test_scans_alike_at_the_edges_arent_duplicates(lib, media):
     scan.scan_folder(lib.db, lib.add_folder(str(media)))
     got = [sorted(f["name"] for f in g["files"]) for g in lib._duplicates()["groups"] if g["kind"] == "copies"]
     assert got == [["s2.bmp", "s3.bmp"]]
+
+
+def test_a_year_is_a_date():
+    a, b = search._date_span("2026")
+    assert time.localtime(a)[:3] == (2026, 1, 1) and time.localtime(b)[:3] == (2027, 1, 1)
+    assert search._date_span("0000") is None and search._date_span("9999") is None
+
+
+def test_workflows_in_the_index_are_read_again_by_a_newer_parser(lib, media, monkeypatch):
+    """From the copy in the index: the file isn't opened, what you marked stays, and it's done once."""
+    import json, random, zlib
+    from mlgallery import metadata
+    from sample_media import generation, make_image
+    g = generation(5, random.Random(5), (320, 256))
+    p = str(media / "wf.png")
+    make_image(p, (320, 256), 5, g)
+    lib.add_folder(str(media))
+    scan.scan_folder(lib.db, lib.folders()[0])
+    with lib.db.read() as c:
+        row = c.execute("SELECT f.id, f.rel, f.kind, f.fp, d.path FROM files f JOIN folders d ON d.id=f.folder_id").fetchone()
+    lib.meta.read_one(row)
+    fid = row["id"]
+
+    def read():
+        with lib.db.read() as c:
+            return dict(c.execute("SELECT * FROM generations WHERE file_id=?", (fid,)).fetchone())
+    was = read()
+    assert was["source"] == "comfyui" and was["positive"]
+    lib.mark(fid, rating=4)
+    with lib.db.write() as c:  # as an older parser left it: the prompt in the wrong place
+        c.execute("UPDATE generations SET positive=negative, negative='', steps=NULL WHERE file_id=?", (fid,))
+        c.execute("DELETE FROM uses WHERE file_id=?", (fid,))
+    os.remove(p)  # (a drive that's off)
+    assert metadata.reread_stored(lib.db) == 1
+    got = read()
+    assert {k: v for k, v in got.items() if k != "workflow"} == {k: v for k, v in was.items() if k != "workflow"}
+    assert json.loads(zlib.decompress(got["workflow"])) == json.loads(zlib.decompress(was["workflow"]))
+    assert lib.info(fid)["rating"] == 4 and lib.files(kind=None, q="rating:4")["total"] == 1
+    monkeypatch.setattr(metadata, "made", None)  # (not again)
+    assert metadata.reread_stored(lib.db) == 0

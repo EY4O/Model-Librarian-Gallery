@@ -94,6 +94,9 @@ static class Launcher
     static string ApplyUpdate(string pkg, string[] locks, bool wait)
     {
         string upd = Path.Combine(pkg, "update"), staged = Path.Combine(upd, "app"), ready = Path.Combine(upd, "ready");
+        string app = Path.Combine(pkg, "app"), old = Path.Combine(upd, "app.old");
+        if (!Directory.Exists(app) && File.Exists(Path.Combine(old, "start.pyw")))  // (the PC went off between the two renames below: the version before, back)
+            try { Directory.Move(old, app); } catch (Exception) { }
         if (!File.Exists(ready) || !File.Exists(Path.Combine(staged, "start.pyw")))
             return null;
         for (int tries = wait ? 120 : 1; !Array.TrueForAll(locks, LockFree); )
@@ -101,7 +104,7 @@ static class Launcher
             if (--tries <= 0) return null;
             Thread.Sleep(250);
         }
-        string version = File.ReadAllText(ready).Trim(), app = Path.Combine(pkg, "app"), old = Path.Combine(upd, "app.old");
+        string version = File.ReadAllText(ready).Trim();
         try
         {
             if (Directory.Exists(old)) Directory.Delete(old, true);

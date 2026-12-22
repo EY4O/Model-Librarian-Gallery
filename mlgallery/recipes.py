@@ -35,6 +35,7 @@ THUMB_PX = 512
 MAX_IMAGE = 40 * 1024 * 1024      # a picture fetched or dropped in (as Model Librarian's limit)
 MAX_JSON = 8 * 1024 * 1024        # a recipe file (a big ComfyUI workflow fits easily)
 SUFFIX = ".mlrecipe.json"         # what the Chrome extension leaves for the Gallery
+UNUSED = ".mlrecipe-unused.json"  # ... and what it's renamed to when there's no recipe behind it
 NOTE_MAX = 600_000                # ... a link and perhaps a small picture: anything much bigger isn't one
 EVERY = 20                        # seconds between looks for them
 EDITABLE = ("title", "tags", "notes", "fav")
@@ -96,7 +97,7 @@ def _read(p: str) -> dict | None:
         with open(p, encoding="utf-8") as f:
             r = json.load(f, parse_constant=lambda _c: None)
         return r if isinstance(r, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -114,14 +115,16 @@ def summary(ml_dir: str, r: dict) -> dict:
         thumb_v = st.st_mtime_ns // 1_000_000
     except (OSError, RecipeError):
         thumb_v = 0
-    loras = [l for l in r.get("loras") or [] if isinstance(l, dict)]
+    comfy = r.get("comfy") if isinstance(r.get("comfy"), dict) else {}
+    r = recipe_parse.normalize({k: v for k, v in r.items() if k != "comfy"})  # (one written wrong shows what's right in it, and never costs the list)
+    loras = r["loras"]
     return {
         "id": rid, "title": r.get("title") or "Untitled recipe", "created": r.get("created"), "format": r.get("format"),
         "base_model": r.get("base_model"), "source_url": (r.get("source") or {}).get("url"),
         "model": _name(r.get("model")), "loras": [n for n in (_name(l) for l in loras) if n],
         "prompt": str((r.get("prompt") or {}).get("positive") or "")[:400],
         "tags": [str(t) for t in r.get("tags") or []], "fav": bool(r.get("fav")), "media": r.get("media") or "image",
-        "workflow": bool(isinstance(r.get("comfy"), dict) and (r["comfy"].get("workflow") or r["comfy"].get("prompt"))),
+        "workflow": bool(comfy.get("workflow") or comfy.get("prompt")),
         "thumb_v": thumb_v,
     }
 
@@ -148,7 +151,12 @@ def count(ml_dir: str | None) -> int:
 
 def get(ml_dir: str, rid: str) -> dict | None:
     r = _read(_path(ml_dir, rid))
-    return {**recipe_parse.clean(r), "id": rid} if r is not None else None
+    if r is None:
+        return None
+    n = recipe_parse.normalize(r)  # (each field as the type it should be; what only Model Librarian keeps in it stays)
+    if isinstance(r.get("source"), dict) and isinstance(r["source"].get("output"), str):
+        n["source"]["output"] = r["source"]["output"]
+    return {**recipe_parse.clean(r), **n, "id": rid}
 
 
 def _dump(r: dict) -> bytes:
@@ -322,10 +330,38 @@ def public_https(url: str) -> bool:
     if u.scheme != "https" or not host or host == "localhost" or host.endswith((".local", ".localhost", ".internal", ".lan", ".home")):
         return False
     try:
-        ip = ipaddress.ip_address(host)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+        ipaddress.ip_address(host)
     except ValueError:
-        return True  # (a name)
+        return True  # (a name: where it leads is looked at when it's asked for, _public_only)
+    return public_ip(host)
+
+
+FAKE_IPS = ipaddress.ip_network("198.18.0.0/15")  # (what some VPN and proxy apps answer for every name: never a home network's)
+
+
+def public_ip(addr: str) -> bool:
+    """Is this address out on the internet (not this PC's, the home network's, Tailscale's)?"""
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%")[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (ip.is_global and not ip.is_multicast) or (ip.version == 4 and ip in FAKE_IPS)
+
+
+def _public_only():
+    """A connector that never goes to a private address, whatever name leads there (a public name can be pointed at the router)."""
+    import aiohttp
+    from aiohttp.resolver import ThreadedResolver
+
+    class Public(ThreadedResolver):
+        async def resolve(self, host, port=0, family=0):
+            found = [a for a in await super().resolve(host, port, family) if public_ip(a["host"])]
+            if not found:
+                raise OSError(None, "that name leads into a private network")
+            return found
+    return aiohttp.TCPConnector(resolver=Public())
 
 
 def civitai_still(url: str, width: int = 512) -> str:
@@ -336,7 +372,7 @@ def civitai_still(url: str, width: int = 512) -> str:
 def _session():
     import aiohttp
     from . import VERSION
-    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), headers={"User-Agent": f"ModelLibrarianGallery/{VERSION}"})
+    return aiohttp.ClientSession(connector=_public_only(), timeout=aiohttp.ClientTimeout(total=30), headers={"User-Agent": f"ModelLibrarianGallery/{VERSION}"})
 
 
 async def _get_json(s, url: str):
@@ -439,13 +475,13 @@ def waiting(folder_: str | None) -> list[str]:
 
 
 def read_note(path: str) -> dict | None:
-    """{url, page, image, recipe, thumb} from one file the extension left, or None when it isn't one."""
+    """{url, page, image, recipe, thumb} from one file the extension left, or None when it isn't one. OSError: it can't be read now."""
+    if os.path.getsize(path) > NOTE_MAX:
+        return None
     try:
-        if os.path.getsize(path) > NOTE_MAX:
-            return None
         with open(path, encoding="utf-8-sig") as f:
             d = json.load(f)
-    except (OSError, ValueError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(d, dict) or d.get("v") != 1:
         return None
@@ -474,7 +510,8 @@ async def _from_note(note: dict, ffmpeg: str | None) -> tuple[dict, bytes | None
 
 def pickup(ml_dir: str | None, folder_: str | None, ffmpeg: str | None = None, retry_after: float = 600) -> list[dict]:
     """Saves each recipe the extension left into Model Librarian's recipes and removes its file -> the recipes saved.
-    A link that can't be read now (CivitAI down) is tried again later; one that will never be a recipe is removed."""
+    A link that can't be read now (CivitAI down) is tried again later; one that will never be a recipe stays beside
+    them under another name (UNUSED), its link still in it."""
     if not ml_dir or not waiting(folder_):
         return []
     saved = []
@@ -482,8 +519,12 @@ def pickup(ml_dir: str | None, folder_: str | None, ffmpeg: str | None = None, r
         for p in waiting(folder_):
             if time.time() - _failed.get(p, 0) < retry_after:
                 continue
-            note = read_note(p)
-            gone = note is None
+            try:
+                note = read_note(p)
+            except OSError:  # (still being written, or held by another program)
+                _failed[p] = time.time()
+                continue
+            gone, unused = False, note is None
             if note:
                 try:
                     rec, thumb = asyncio.run(_from_note(note, ffmpeg))
@@ -492,12 +533,15 @@ def pickup(ml_dir: str | None, folder_: str | None, ffmpeg: str | None = None, r
                     saved.append(save(ml_dir, rec, thumb))
                     gone = True
                 except recipe_parse.NoMetadata:
-                    gone = True  # (it never will be one)
+                    unused = True  # (it never will be one)
                 except Exception:
                     _failed[p] = time.time()
-            if gone:
+            if gone or unused:
                 try:
-                    os.remove(p)
+                    if gone:
+                        os.remove(p)
+                    else:
+                        os.replace(p, p[:-len(SUFFIX)] + UNUSED)
                     _failed.pop(p, None)
                 except OSError:
                     _failed[p] = time.time()

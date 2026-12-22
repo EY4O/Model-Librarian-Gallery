@@ -30,6 +30,7 @@ DEFAULTS = {
     "remote_mode": "",          # ... "tailscale" or "wifi" ("" until it's first turned on: Tailscale when it runs here)
     "remote_https": "",         # ... over Tailscale, HTTPS with a certificate for this PC's tailnet name: "yes", "no" ("" not asked yet)
     "remote_wifi_ok": False,    # ... Home Wi-Fi agreed to (it's unencrypted: asked the first time)
+    "remote_wifi_net": "",      # ... for this network (remote.network): on another one it doesn't listen until that's agreed to too
     "remote_alerts": [],        # ... what you're told in Settings: {at, text} (a device unpaired because its key turned up elsewhere)
     "remote_port": 8766,        # ... on this port (it stays the same, so a paired device's address does)
     "remote_devices": [],       # ... these: {id, name, hash of its key, the last few hashes, rotated, via, added, seen} (remote.py)

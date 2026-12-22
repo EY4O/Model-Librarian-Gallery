@@ -20,11 +20,14 @@ Swipe; never change Settings or folders, move or rename files, bring in an Eagle
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import ipaddress
+import os
 import re
 import secrets
 import socket
+import struct
 import time
 
 PORT = 8766
@@ -110,6 +113,35 @@ def addresses() -> list[dict]:
     return sorted(out, key=lambda a: (["home", "tailscale", "other"].index(a["kind"]), a["ip"]))
 
 
+def network() -> str | None:
+    """The network the PC is on, told by its router ("mac:..."), or by its addresses when the router doesn't say ("net:192.168.1").
+    None: no network, or it can't be told just now."""
+    if os.environ.get("MLG_REMOTE_HOST"):
+        return "net:test"  # (the tests: never this PC's own network)
+    if os.name != "nt":
+        return None
+    try:
+        api = ctypes.WinDLL("iphlpapi")
+        api.GetBestRoute.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32 * 14)]
+        api.SendARP.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        row = (ctypes.c_uint32 * 14)()
+        if api.GetBestRoute(struct.unpack("=I", socket.inet_aton("192.0.2.1"))[0], 0, ctypes.byref(row)) == 0 and row[3]:
+            mac, n = (ctypes.c_ubyte * 8)(), ctypes.c_ulong(8)
+            if api.SendARP(row[3], 0, mac, ctypes.byref(n)) == 0 and 0 < n.value <= 8 and any(mac[:n.value]):
+                return "mac:" + bytes(mac[:n.value]).hex()
+    except (OSError, AttributeError):
+        pass
+    home = next((a["ip"] for a in addresses() if a["kind"] == "home"), None)
+    return "net:" + home.rsplit(".", 1)[0] if home else None
+
+
+def elsewhere(agreed: str) -> bool:
+    """Is the PC on another network than the one Home Wi-Fi was agreed to for? (Not known just now, or by another kind
+    of sign than then: not said to be.)"""
+    now = network() if agreed else None
+    return bool(now) and now[:4] == agreed[:4] and now != agreed
+
+
 def _hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
@@ -160,7 +192,7 @@ class Devices:
             return None
         if self.tries.get(peer, 0) >= CODE_TRIES:
             return None
-        if not secrets.compare_digest(typed, self.code[0]):
+        if not secrets.compare_digest(typed.encode("utf-8", "replace"), self.code[0].encode()):
             self.tries[peer] = self.tries.get(peer, 0) + 1
             if sum(self.tries.values()) >= CODE_TRIES_ALL:  # (guessed at from all sides: this code is done)
                 self.code, self.stopped = None, "So many wrong codes were typed that this code was cancelled."

@@ -126,3 +126,24 @@ def test_not_into_a_folder_of_other_things(setup_exe, where, tmp_path):
     assert code == 1 and "other things in it" in err and os.listdir(busy) == ["photo.jpg"]
     code, err = run(setup_exe, "/S", "--dir=" + os.path.splitdrive(str(tmp_path))[0] + "\\", "--no-launch", *where["common"])
     assert code == 1 and "whole drive" in err
+
+
+def test_only_the_gallerys_own_data_is_deleted(setup_exe, where, tmp_path):
+    """A data folder that holds other things too (MLG_DATA can be any folder): those stay, and so does the folder."""
+    d, data = where["dir"], where["data"]
+    assert run(setup_exe, "/S", f"--dir={d}", "--no-launch", *where["common"]) == (0, "")
+    for p in ("library.db", "library.db-wal", "settings.json", "libraries.json", "thumbs/ab/x.webp", "backups/library-2026-01-01.db", "webview/x", "photo.jpg", "My things/a.txt"):
+        (data / p).parent.mkdir(parents=True, exist_ok=True)
+        (data / p).write_text("x")
+    assert run(str(d / "uninstall.exe"), "/S", "--delete-data", f"--data={data}", *where["common"]) == (0, "")
+    assert gone(d) and gone(data / "library.db")
+    time.sleep(1)
+    assert sorted(os.listdir(data)) == ["My things", "photo.jpg"]
+    # the program alone among other things (a copy in Downloads) isn't a Gallery folder: nothing of it is replaced
+    busy = tmp_path / "busy"
+    (busy / "python").mkdir(parents=True)
+    (busy / "python" / "mine.py").write_text("mine")
+    (busy / f"{NAME}.exe").write_bytes(b"MZ")
+    (busy / "photo.jpg").write_bytes(b"x")
+    code, err = run(setup_exe, "/S", f"--dir={busy}", "--no-launch", *where["common"])
+    assert code == 1 and "other things in it" in err and (busy / "python" / "mine.py").read_text() == "mine"

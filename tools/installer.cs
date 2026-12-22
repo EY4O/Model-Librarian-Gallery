@@ -167,9 +167,17 @@ static class Setup
                 return "Pick a folder of its own for the Gallery, not " + p + " itself.";
         }
         if (File.Exists(dir)) return dir + " is a file.";
-        if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length > 0 && !File.Exists(Path.Combine(dir, AppName + ".exe")))
+        if (Directory.Exists(dir) && !GalleryIn(dir))
             return dir + " already has other things in it: pick an empty folder (or one with the Gallery in it).";
         return null;
+    }
+
+    // Is what's in the folder a Gallery: its program and its code (the program alone may sit among your downloads), or nothing but
+    // parts of one (an install cut short)?
+    static bool GalleryIn(string dir)
+    {
+        if (File.Exists(Path.Combine(dir, AppName + ".exe")) && File.Exists(Path.Combine(dir, "app", "mlgallery", "__init__.py"))) return true;
+        return Array.TrueForAll(Directory.GetFileSystemEntries(dir), e => Array.Exists(Parts, p => string.Equals(p, Path.GetFileName(e), StringComparison.OrdinalIgnoreCase)));
     }
 
     static string InstalledVersion(string dir)
@@ -258,7 +266,7 @@ static class Setup
         if (o.From == null)
         {
             string dir = Path.GetDirectoryName(me);
-            if (!File.Exists(Path.Combine(dir, AppName + ".exe")))
+            if (!File.Exists(Path.Combine(dir, AppName + ".exe")) || !GalleryIn(dir))
             {
                 Tell(o, "There's no Gallery beside this uninstaller.", true);
                 return 1;
@@ -319,12 +327,22 @@ static class Setup
             }
             catch (Exception) { }
         }
+        if (!o.NoRegistry)  // starting at sign-in, when it's this Gallery that does
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                    if (k != null && (k.GetValue(AppName) as string ?? "").StartsWith("\"" + target + "\\", StringComparison.OrdinalIgnoreCase))
+                        k.DeleteValue(AppName, false);
+            }
+            catch (Exception) { }
+        }
         if (o.DeleteData)
         {
             string data = DataDir(o);
             if (File.Exists(Path.Combine(data, "library.db")) || File.Exists(Path.Combine(data, "settings.json")))  // (only ever the Gallery's own)
             {
-                try { Directory.Delete(data, true); }
+                try { RemoveData(data); }
                 catch (Exception ex) { error = error ?? ("its data folder couldn't all go: " + ex.Message); }
             }
         }
@@ -347,6 +365,20 @@ static class Setup
             else if (File.Exists(p)) File.Delete(p);
         }
         if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir);  // (anything of yours put in it stays, and the folder with it)
+    }
+
+    // What the Gallery keeps in its data folder, by name: anything else in there is someone's own, and stays (MLG_DATA can be any folder).
+    static readonly string[] DataFolders = { "thumbs", "backups", "webview" };
+    static readonly string[] DataFiles = { "library.db", "library.db-wal", "library.db-shm", "library.db-journal", "settings.json", "update.json", "window.json",
+                                           "libraries.json", "gallery.lock", "tailscale-cert*", "settings.json.*.tmp", "update.json.*.tmp", "window.json.*.tmp", "libraries.json.*.tmp" };
+
+    static void RemoveData(string data)
+    {
+        foreach (string name in DataFolders)
+            if (Directory.Exists(Path.Combine(data, name))) Directory.Delete(Path.Combine(data, name), true);
+        foreach (string name in DataFiles)
+            foreach (string f in Directory.GetFiles(data, name)) File.Delete(f);
+        if (Directory.GetFileSystemEntries(data).Length == 0) Directory.Delete(data);
     }
 
     // Only a shortcut to this Gallery (not one to a checkout or another copy).

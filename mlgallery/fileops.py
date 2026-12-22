@@ -107,6 +107,11 @@ def copy_checked(src: str, tmp: str) -> bool:
     """Copy src to tmp (its dates with it), then compare the two from start to end. False: they differ (tmp is gone again)."""
     try:
         shutil.copy2(src, tmp)
+        try:  # (on the disk itself, not in its memory: the original goes next)
+            with open(tmp, "rb+") as f:
+                os.fsync(f.fileno())
+        except PermissionError:  # (a read-only file's copy is read-only too)
+            pass
         if filecmp.cmp(src, tmp, shallow=False):
             return True
     except OSError:

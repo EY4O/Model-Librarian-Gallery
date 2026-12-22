@@ -381,3 +381,19 @@ def test_the_installers_entry_follows_the_version(monkeypatch, tmp_path):
     assert values["DisplayVersion"] == VERSION and opened == [upd.UNINSTALL_KEY] * 2
     monkeypatch.setattr(upd, "UNINSTALL_KEY", "not there")
     upd.note_installed(str(tmp_path / "Gallery"))  # (no entry: unzipped by hand) - nothing happens
+
+
+def test_launcher_puts_back_the_app_after_a_cut_short_swap(tmp_path, launcher):
+    """The PC went off between "the old one aside" and "the new one in": there's no app\\ at all."""
+    root = portable(tmp_path)
+    (tmp_path / "data").mkdir()
+    os.makedirs(os.path.join(root, "update"))
+    shutil.move(os.path.join(root, "app"), os.path.join(root, "update", "app.old"))
+    assert run_launcher(launcher, root, tmp_path / "data") == "nothing applied"
+    assert VERSION in open(os.path.join(root, "app", "mlgallery", "__init__.py"), encoding="utf-8").read()
+    # and with the update still waiting: it goes in
+    b = app_zip()
+    update.stage(root, b, hashlib.sha256(b).hexdigest(), NEXT)
+    shutil.move(os.path.join(root, "app"), os.path.join(root, "update", "app.old"))
+    assert run_launcher(launcher, root, tmp_path / "data") == NEXT
+    assert f'VERSION = "{NEXT}"' in open(os.path.join(root, "app", "mlgallery", "__init__.py"), encoding="utf-8").read()

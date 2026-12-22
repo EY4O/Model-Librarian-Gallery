@@ -161,7 +161,7 @@ def items(lib: str):
             continue
         name, ext = str(m.get("name") or ""), str(m.get("ext") or "").lower()
         f = os.path.join(base, d, f"{name}.{ext}")
-        if not os.path.isfile(f):  # Eagle sometimes keeps a different file name: the one that isn't the thumbnail
+        if re.search(r"[\\/:]", f"{name}.{ext}") or not os.path.isfile(f):  # a name with a path in it is never followed; and Eagle sometimes keeps a different file name: the one that isn't the thumbnail
             cands = [n for n in os.listdir(os.path.join(base, d)) if n.lower().endswith("." + ext) and "_thumbnail" not in n] if ext else []
             if not cands:
                 continue

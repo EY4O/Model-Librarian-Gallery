@@ -212,3 +212,39 @@ def test_dragging_files_out_of_the_window(lib, media):
     assert sorted(os.path.basename(p) for p in dragged[0]) == ["0.png", "1.png"] and all(os.path.isfile(p) for p in dragged[0])
     native, status, _ = asyncio.run(go(None))  # (in a browser: no file drag of its own)
     assert not native and status == 501
+
+
+def test_odd_requests_are_refused_not_errors(lib):
+    async def go(client):
+        assert (await client.get("/?t=%C3%A9t%C3%A9")).status == 403
+        assert (await client.get("/m?t=%C3%A9t%C3%A9")).status == 403
+        assert (await client.get("/api/status?t=%C3%A9")).status == 403
+        r = await client.post("/api/select", data="[" * 200_000, headers={**H, "Content-Type": "application/json"})
+        assert r.status < 500
+    run(lib, go)
+
+
+def test_a_drive_that_is_off_is_not_waited_for(lib, media, monkeypatch):
+    indexed(lib, media, 1)
+    fid = lib.files()["items"][0]["id"]
+    real = os.path.isfile
+
+    def slow(p):  # (a network drive that doesn't answer)
+        if str(p).startswith(str(media)):
+            time.sleep(1.5)
+        return real(p)
+    monkeypatch.setattr(os.path, "isfile", slow)
+
+    async def go(client):
+        asked = asyncio.create_task(client.get(f"/api/file/{fid}", headers=H))
+        await asyncio.sleep(0.3)
+        t = time.monotonic()
+        assert (await client.get("/api/settings", headers=H)).status == 200
+        assert time.monotonic() - t < 1  # (the rest of the Gallery goes on meanwhile)
+        assert (await asked).status == 200
+        with lib.db.write() as c:
+            c.execute("UPDATE folders SET online=0")
+        t = time.monotonic()
+        r = await client.get(f"/api/file/{fid}", headers=H)
+        assert r.status == 404 and "isn't connected" in (await r.json())["error"] and time.monotonic() - t < 1
+    run(lib, go)

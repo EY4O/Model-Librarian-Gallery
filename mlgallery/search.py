@@ -649,7 +649,7 @@ def _frange(v: str):
 
 
 def _date_span(v: str):
-    """date:today / yesterday / 7d / 30d / 2026-10 / 2026-10-23 -> [start, end) as timestamps, in local time."""
+    """date:today / yesterday / 7d / 30d / 2026 / 2026-10 / 2026-10-23 -> [start, end) as timestamps, in local time."""
     try:
         return _span(v.strip().lower())
     except (OverflowError, ValueError):  # date:0000-01, date:9999-12, date:99999d: no such days
@@ -666,6 +666,8 @@ def _span(v: str):
     m = re.fullmatch(r"(\d{1,4})d", v)
     if m:  # the last N days, today included
         return [start(today - datetime.timedelta(days=int(m.group(1)) - 1)), start(today + datetime.timedelta(days=1))]
+    if re.fullmatch(r"\d{4}", v):
+        return [start(datetime.date(int(v), 1, 1)), start(datetime.date(int(v) + 1, 1, 1))]
     m = re.fullmatch(r"(\d{4})-(\d{1,2})", v)
     if m:
         y, mo = int(m.group(1)), int(m.group(2))

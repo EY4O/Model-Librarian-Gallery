@@ -416,3 +416,13 @@ def test_note_for_eagle():
                            "uses": [{"name": "sample_xl", "strength": None}, {"name": "aurelia", "strength": 0.7}]})
     assert note.splitlines() == ["a lighthouse", "Negative: blurry", "Seed 1, Steps 8, CFG 1.0, Sampler euler", "Models: sample_xl, aurelia 0.7"]
     assert eagle.note_for({}) == ""
+
+
+def test_an_item_named_as_a_path_opens_nothing_outside_the_library(tmp_path):
+    outside = image(tmp_path / "private" / "secret.png", (64, 64), seed=3)
+    stem = os.path.splitext(outside)[0]
+    eag = make_eagle(tmp_path / "eagle", [{"id": "BAD1", "file": "one.png", "seed": 1, "eagle_name": stem},
+                                          {"id": "BAD2", "file": "two.png", "seed": 2, "eagle_name": "../../../../private/secret"}])
+    files = [it["file"] for it in eagle.items(str(eag))]
+    assert sorted(os.path.basename(f) for f in files) == ["one.png", "two.png"]
+    assert all(os.path.realpath(f).startswith(os.path.realpath(str(eag))) for f in files)

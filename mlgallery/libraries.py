@@ -350,6 +350,8 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         fp_of = {r["id"]: r["fp"] for r in src.execute("SELECT id, fp FROM files WHERE fp IS NOT NULL")}
         q = lambda sql, ids: [r for ch in _chunks(list(ids)) for r in src.execute(sql % ",".join("?" * len(ch)), ch)]  # noqa: E731
         s_marks = q("SELECT file_id, rating, favorite, source FROM marks WHERE source != 'workflow' AND file_id IN (%s)", sid_to)
+        s_flags = (q("SELECT file_id, flag, at FROM flags WHERE file_id IN (%s)", sid_to)
+                   if src.execute("SELECT 1 FROM sqlite_master WHERE name='flags'").fetchone() else [])  # (picks and rejects: none before 1.30.0)
         s_tags = q("SELECT ft.file_id, t.name, ft.source, ft.removed FROM file_tags ft JOIN tags t ON t.id=ft.tag_id"
                    " WHERE (ft.source != 'workflow' OR ft.removed = 1) AND ft.file_id IN (%s)", sid_to)
         s_albums = q("SELECT af.file_id, a.name, a.icon, a.color, a.cover, af.source, af.removed FROM album_files af JOIN albums a ON a.id=af.album_id"
@@ -374,7 +376,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         return ids[0] if ids else None
     now = time.time()
     rec = {"marks": [], "tags": [], "albums": [], "notes": [], "new_albums": [], "new_characters": [], "decided": [], "folders": [],
-           "credits": [], "new_artists": []}
+           "credits": [], "new_artists": [], "flags": []}
     touched = set()
     with db.write() as c:
         for m in s_marks:
@@ -386,6 +388,11 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
                           (fid, m["rating"], m["favorite"], m["source"], now))
                 touched.add(fid)
+        for fl in s_flags:
+            for fid in here(fl["file_id"]):
+                if not c.execute("SELECT 1 FROM flags WHERE file_id=?", (fid,)).fetchone():  # (yours here win)
+                    c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,?,?)", (fid, fl["flag"], fl["at"]))
+                    rec["flags"].append({"file_id": fid})
         for t in s_tags:
             tid = metadata.tag_id(c, t["name"])
             for fid in here(t["file_id"]):
@@ -465,7 +472,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         for fid in touched:
             metadata.refresh_search(c, fid)
         files = len({fid for _, ids in pairs for fid in ids})
-        changed = sum(len(rec[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters", "new_albums", "folders", "credits", "new_artists"))
+        changed = sum(len(rec[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters", "new_albums", "folders", "credits", "new_artists", "flags"))
         op = fileops.record(c, "carry", f"Brought ratings, tags, albums, characters, notes and artists from {name} ({files:,} file{'s' if files != 1 else ''} matched)",
                             rec) if changed else None
     return {"op": op, "files": files, "ratings": len(rec["marks"]), "tags": len(rec["tags"]), "albums": len(rec["albums"]),
@@ -524,6 +531,7 @@ def undo_bring(db, data: dict) -> dict:
                 w = it["was"]
                 c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
                           (it["file_id"], w["rating"], w["favorite"], w["source"], w.get("updated") or time.time()))
+        c.executemany("DELETE FROM flags WHERE file_id=?", [(it["file_id"],) for it in data.get("flags") or []])
         for fid in data["folders"]:
             c.execute("UPDATE folders SET icon=NULL, color=NULL WHERE id=?", (fid,))
         for fid in {i["file_id"] for k in ("marks", "tags", "albums", "notes") for i in data[k]}:

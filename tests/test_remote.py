@@ -432,3 +432,86 @@ def test_the_phone_app_installs_and_keeps_only_its_own_files(lib, media, monkeyp
         finally:
             await c.close()
     asyncio.run(go())
+
+
+def test_tailscale_on_path_is_not_taken(tmp_path, monkeypatch):
+    from mlgallery import tailnet
+    monkeypatch.delenv("MLG_NO_TAILSCALE")
+    (tmp_path / "tailscale.exe").write_text("not really")
+    (tmp_path / "tailscale").write_text("not really")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for k in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        monkeypatch.setenv(k, str(tmp_path / "none"))
+    assert tailnet.cli() is None
+
+
+def test_letters_outside_ascii_are_a_wrong_code_not_an_error(lib):
+    d = remote.Devices(lib.settings)
+    d.new_code()
+    assert d.pair("ÄÖÜßéñ42", "x") is None and d.tries
+
+
+def test_home_wifi_is_for_the_network_agreed_to(lib, monkeypatch):
+    from mlgallery import server, tailnet
+    import socket
+    from test_server import H, run
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setenv("MLG_REMOTE_HOST", "127.0.0.1")
+    monkeypatch.setattr(tailnet, "status", lambda fresh=False: None)
+    monkeypatch.setattr(remote, "addresses", lambda: [{"ip": "192.168.1.5", "kind": "home"}])
+    monkeypatch.setattr(server, "FOLLOW", 0.1)
+    at = {"net": "mac:home"}
+    monkeypatch.setattr(remote, "network", lambda: at["net"])
+    lib.settings.update({"remote_port": port})
+
+    async def go(client):
+        app = client.app
+        app[server.REMOTE]["runner"] = client.server.runner
+        R = app[server.REMOTE]
+
+        async def until(fn):
+            for _ in range(100):
+                if fn():
+                    return
+                await asyncio.sleep(0.05)
+            raise AssertionError("it never happened")
+        r = await (await client.post("/api/remote", json={"on": True, "mode": "wifi", "wifi_ok": True}, headers=H)).json()
+        assert r["running"] and r["wifi_ok"] and not r["away"] and lib.settings.get("remote_wifi_net") == "mac:home"
+        # taken to a café (its addresses the same as home's, as they often are): it stops listening, and asks there
+        R["watch"] = asyncio.get_running_loop().create_task(server._follow_lan(app, {"192.168.1.5"}))
+        at["net"] = "mac:cafe"
+        await until(lambda: not R["sites"] and R["away"])
+        r = await (await client.get("/api/remote", headers=H)).json()
+        assert r["on"] and not r["running"] and r["waiting"] and r["away"] and not r["wifi_ok"]
+        # the router not answering for a moment isn't another network; home again: it goes on by itself
+        at["net"] = "mac:home"
+        await until(lambda: R["sites"] and not R["away"])
+        assert not remote.elsewhere("mac:home") and not remote.elsewhere("")
+        at["net"] = None
+        assert not remote.elsewhere("mac:home")
+        # agreed to on another one: that one's the network now
+        await server.remote_stop(app)
+        at["net"] = "mac:cafe"
+        r = await (await client.post("/api/remote", json={"on": True}, headers=H)).json()
+        assert r["waiting"] and r["away"] and lib.settings.get("remote") is True
+        r = await (await client.post("/api/remote", json={"mode": "wifi", "wifi_ok": True}, headers=H)).json()
+        assert r["running"] and not r["away"] and lib.settings.get("remote_wifi_net") == "mac:cafe"
+    run(lib, go)
+
+
+def test_agreed_to_before_networks_were_remembered(lib, monkeypatch):
+    """The network the PC is on the first time is taken for the one agreed to."""
+    from mlgallery import server, tailnet
+    from test_server import run
+    monkeypatch.setenv("MLG_REMOTE_HOST", "127.0.0.1")
+    monkeypatch.setattr(tailnet, "status", lambda fresh=False: None)
+    monkeypatch.setattr(remote, "addresses", lambda: [{"ip": "192.168.1.5", "kind": "home"}])
+    lib.settings.update({"remote": True, "remote_mode": "wifi", "remote_wifi_ok": True, "remote_port": 0})
+
+    async def go(client):
+        client.app[server.REMOTE]["runner"] = client.server.runner
+        await server.remote_start(client.app)
+        assert lib.settings.get("remote_wifi_net") == "net:test"
+    run(lib, go)

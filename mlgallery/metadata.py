@@ -95,7 +95,11 @@ _MADE = re.compile(r"\bSteps:\s*\d|\bNegative prompt:")  # what A1111 and Forge 
 
 def parse(path: str, kind: str) -> dict | None:
     """-> what made this file, or None when it holds no generation data."""
-    text = read_text(path, kind)
+    return made(read_text(path, kind))
+
+
+def made(text: dict) -> dict | None:
+    """What a file's metadata says made it (parse, less the reading of the file)."""
     said = text.get("UserComment")
     if isinstance(said, str) and not text.get("parameters") and not _MADE.search(said) and not said.lstrip().startswith("{"):
         text = {k: v for k, v in text.items() if k != "UserComment"}  # (a photo's comment, "Screenshot" say: not a prompt)
@@ -274,6 +278,57 @@ def backfill_prompt_tags(db) -> int:
             c.executemany("INSERT INTO prompt_tags (file_id, tag) VALUES (?, ?)",
                           [(r["file_id"], t) for r in rows[i:i + 500] for t in prompt_tags(r["positive"])])
     return len(rows)
+
+
+PARSER = "2"  # raised when recipe_parse.py understands workflows it didn't: those already in the index are read again
+
+
+def reread_stored(db, stop=None) -> int:
+    """ComfyUI workflows read before the parser knew their nodes, read again from the copy in the index (no file is
+    opened, so a drive that's off doesn't matter), the newest first. It goes on where it was when the Gallery closed. -> how many changed."""
+    keys = ("positive", "negative", "seed", "steps", "cfg", "sampler", "scheduler", "width", "height", "denoise", "clip_skip", "model")
+    with db.read() as c:
+        r = c.execute("SELECT value FROM library_meta WHERE key='parser'").fetchone()
+        at = str(r[0]) if r else ""
+        if at == PARSER:
+            return 0
+        below = int(at.split("@")[1]) if at.startswith(PARSER + "@") else 2 ** 62
+    changed = 0
+    while True:
+        with db.read() as c:
+            rows = c.execute("SELECT g.*, f.fp FROM generations g JOIN files f ON f.id=g.file_id WHERE g.source='comfyui' AND g.workflow IS NOT NULL"
+                             " AND f.meta=1 AND g.file_id < ? ORDER BY g.file_id DESC LIMIT 50", (below,)).fetchall()
+            uses = {r["file_id"]: [tuple(u) for u in c.execute("SELECT kind, name, file, hash, strength, clip FROM uses WHERE file_id=? ORDER BY rowid", (r["file_id"],))]
+                    for r in rows}
+        new = []
+        for r in rows:
+            try:
+                comfy = json.loads(zlib.decompress(r["workflow"]))
+                got = made({k: json.dumps(v) for k, v in comfy.items()})
+                if not got or got.get("source") != "comfyui":
+                    continue
+                got["comfy"], got["info"] = comfy, json.loads(r["info"]) if r["info"] else None  # (what the file itself said: as it was read)
+                now = [(u["kind"], u["name"], u.get("file"), u.get("hash"), u.get("strength"), u.get("clip")) for u in got["uses"]]
+                if now != uses[r["file_id"]] or any((got.get(k) or None) != (r[k] or None) for k in keys):
+                    new.append((r["file_id"], r["fp"], got))
+            except Exception:  # (one that can't be: as it was)
+                continue
+        if rows:
+            below = rows[-1]["file_id"]
+        with db.write() as c:
+            for fid, fp, got in new:
+                if c.execute("SELECT 1 FROM files WHERE id=? AND meta=1 AND fp IS ?", (fid, fp)).fetchone():  # (not one that has changed meanwhile)
+                    store(c, fid, got)
+                    changed += 1
+            c.execute("INSERT OR REPLACE INTO library_meta (key, value) VALUES ('parser', ?)", (f"{PARSER}@{below}" if rows else PARSER,))
+        if not rows:
+            break
+        if stop and stop.wait(0.02):  # (closing; and room for everything else meanwhile)
+            return changed
+    if changed:
+        from . import stacks
+        stacks.soon(db)
+    return changed
 
 
 def workflow(db, file_id: int) -> dict | None:

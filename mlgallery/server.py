@@ -66,7 +66,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     from . import cardimport as _cardimport
     app[IMPORT] = _cardimport.Job()
     app[REMOTE] = {"runner": None, "sites": [], "mode": None, "ts": None, "https": False, "https_error": None, "renew": None,
-                   "watch": None, "hosts": set(), "lock": asyncio.Lock(), "boot": None, "why": None}  # (filled in as it runs)
+                   "watch": None, "hosts": set(), "lock": asyncio.Lock(), "boot": None, "why": None, "away": False}  # (filled in as it runs)
     app.on_cleanup.append(_remote_cleanup)
     app[TRAY] = tray
     app[DRAG] = drag_files
@@ -233,6 +233,11 @@ def _is_local(request) -> bool:
     return _peer(request) in ("127.0.0.1", "::1")
 
 
+def _same(a, b) -> bool:
+    """Two secrets compared in the same time whatever they are (letters outside ASCII too, which compare_digest refuses in text)."""
+    return secrets.compare_digest(str(a).encode("utf-8", "replace"), str(b).encode("utf-8", "replace"))
+
+
 @web.middleware
 async def _guard(request: web.Request, handler):
     if not _is_local(request):  # another device: a paired phone or tablet on a private network, or nothing
@@ -242,7 +247,7 @@ async def _guard(request: web.Request, handler):
         return _err("Only this PC can use the Gallery.", 403)
     if request.path.startswith("/api/"):
         given = request.headers.get("X-MLG-Token") or request.query.get("t") or ""
-        if not secrets.compare_digest(given, request.app[TOKEN]):
+        if not _same(given, request.app[TOKEN]):
             return _err("Open the Gallery from its own window.", 403)
     return await _run(request, handler)
 
@@ -376,7 +381,7 @@ async def _run(request: web.Request, handler):
 async def index(request: web.Request):
     if not _is_local(request):
         return await phone_page(request)  # (a paired device: the phone layout)
-    if not secrets.compare_digest(request.query.get("t", ""), request.app[TOKEN]):
+    if not _same(request.query.get("t", ""), request.app[TOKEN]):
         return web.Response(text=f"<!doctype html><title>{APP_NAME}</title><p>Open the Gallery from its own window.", content_type="text/html", status=403)
     with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
         html = f.read()
@@ -387,7 +392,7 @@ async def index(request: web.Request):
 async def phone_page(request: web.Request):
     """The layout made for phones (ui/phone.html): a paired device's, and on the PC at /m?t=<token> to see it."""
     local = _is_local(request)
-    if local and not secrets.compare_digest(request.query.get("t", ""), request.app[TOKEN]):
+    if local and not _same(request.query.get("t", ""), request.app[TOKEN]):
         return web.Response(text=f"<!doctype html><title>{APP_NAME}</title><p>Open the Gallery from its own window.", content_type="text/html", status=403)
     with open(os.path.join(UI_DIR, "phone.html"), encoding="utf-8") as f:
         html = f.read()
@@ -478,6 +483,12 @@ async def _remote_start(app) -> str | None:
     else:
         if not lib.settings.get("remote_wifi_ok"):
             return remote.NEED_WIFI_OK
+        agreed = lib.settings.get("remote_wifi_net")
+        R["away"] = await asyncio.to_thread(remote.elsewhere, agreed)
+        if R["away"]:  # (a café's Wi-Fi isn't the home's: agreed to by itself, or back home it goes on by itself)
+            return remote.NEED_WIFI_OK
+        if not agreed:  # (agreed to before the network was remembered: this one)
+            await asyncio.to_thread(lambda: lib.settings.update({"remote_wifi_net": remote.network() or ""}))
         hosts = [a["ip"] for a in await asyncio.to_thread(remote.addresses) if a["kind"] == "home"]
         if not hosts:
             return "This PC isn't on a home network right now."
@@ -543,7 +554,10 @@ async def _remote_stop(app) -> None:
             R[k].cancel()
         R[k] = None
     for site in sites:
-        await site.stop()
+        try:
+            await site.stop()
+        except RuntimeError:  # (the Gallery closing has stopped it already)
+            pass
     R.update(mode=None, ts=None, https=False, https_error=None, hosts=set())
 
 
@@ -557,25 +571,32 @@ def _tell_upgraders(lib) -> None:
         lib.settings.update({"remote_mode": "tailscale"})  # (said once: from now on it's the way chosen)
 
 
+FOLLOW = 60.0  # seconds between looks at the network
+
+
 async def _follow_lan(app, hosts: set) -> None:
-    """On the home Wi-Fi: the PC's address on it changes (a new lease, another network, waking up): listened on anew."""
+    """On the home Wi-Fi: the PC's address on it changes (a new lease, waking up): listened on anew. On another network:
+    not at all, until it's back (or that one is agreed to)."""
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(FOLLOW)
         now = {a["ip"] for a in await asyncio.to_thread(remote.addresses) if a["kind"] == "home"}
-        if now and now != hosts and app[LIB].settings.get("remote"):
+        away = await asyncio.to_thread(remote.elsewhere, app[LIB].settings.get("remote_wifi_net"))
+        if (away or (now and now != hosts)) and app[LIB].settings.get("remote"):
             await remote_stop(app)
-            await remote_start(app)
+            app[REMOTE]["boot"] = asyncio.get_running_loop().create_task(_remote_boot(app))  # (which asks until it can)
             return
 
 
 async def _remote_boot(app) -> None:
-    """Phone and tablet was on when the Gallery started: listening again, asked again for a while if Tailscale or the
-    network is still coming up (at sign-in, say)."""
-    for _ in range(40):
+    """Phone and tablet was on when the Gallery started (or the network changed): listening again, asked again while
+    Tailscale or the network is still coming up (at sign-in, say), or the PC is away from home: often at first, then now and then."""
+    n = 0
+    while app[LIB].settings.get("remote"):
         why = await remote_start(app)
-        if not why or not ("Tailscale isn't running" in why or "isn't on a home network" in why) or not app[LIB].settings.get("remote"):
+        if not why or not ("Tailscale isn't running" in why or "isn't on a home network" in why or (why == remote.NEED_WIFI_OK and app[REMOTE]["away"])):
             return
-        await asyncio.sleep(15)
+        n += 1
+        await asyncio.sleep(FOLLOW / 4 if n < 40 else FOLLOW * 2)
 
 
 async def _remote_cleanup(app) -> None:
@@ -597,11 +618,11 @@ def _remote_view(request) -> dict:
     else:
         addrs = [dict(a, url=f"http://{a['ip']}:{port}/") for a in remote.addresses() if a["kind"] == "home"]
     return {"on": bool(lib.settings.get("remote")), "running": bool(R["sites"]), "port": port, "devices": app[DEVICES].list(),
-            "mode": mode, "chosen": lib.settings.get("remote_mode") in ("tailscale", "wifi"), "wifi_ok": bool(lib.settings.get("remote_wifi_ok")),
+            "mode": mode, "chosen": lib.settings.get("remote_mode") in ("tailscale", "wifi"), "wifi_ok": bool(lib.settings.get("remote_wifi_ok")) and not R["away"], "away": bool(R["away"]),
             "tailscale": {"found": bool(st), "installed": bool(tailnet.cli()), "name": st and st.get("name"), "login": st and st.get("login"),
                           "tagged": bool(st and st.get("tagged")), "https_possible": bool(st and st.get("https"))},
             "https": lib.settings.get("remote_https"), "https_on": bool(R["https"]), "https_error": R["https_error"],
-            "waiting": bool(lib.settings.get("remote")) and not R["sites"] and mode == "wifi" and not lib.settings.get("remote_wifi_ok"),
+            "waiting": bool(lib.settings.get("remote")) and not R["sites"] and mode == "wifi" and (R["away"] or not lib.settings.get("remote_wifi_ok")),
             "why": R["why"],
             "alerts": [a for a in lib.settings.get("remote_alerts") or [] if isinstance(a, dict)],
             "code_stopped": app[DEVICES].stopped, "addresses": addrs}
@@ -635,6 +656,8 @@ async def remote_set(request):
         patch["remote_mode"] = b["mode"]
     if b.get("wifi_ok") is True:
         patch["remote_wifi_ok"] = True
+        patch["remote_wifi_net"] = await asyncio.to_thread(remote.network) or ""  # (for the network the PC is on now)
+        app[REMOTE]["away"] = False
     if isinstance(b.get("https"), bool):
         patch["remote_https"] = "yes" if b["https"] else "no"
     if b.get("dismiss") is True:
@@ -696,9 +719,14 @@ async def remote_rename(request):
 async def _body(request: web.Request) -> dict:
     try:
         b = await request.json()
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):  # (not JSON; or brackets inside brackets without end)
         return {}
     return b if isinstance(b, dict) else {}
+
+
+def _is_file(path) -> "asyncio.Future":
+    """os.path.isfile off the loop: a drive that doesn't answer holds up this one request, not the whole Gallery."""
+    return asyncio.to_thread(os.path.isfile, path)
 
 
 def _lib(request) -> Library:
@@ -1232,7 +1260,7 @@ async def inbox_thumb(request):
 
 async def inbox_original(request):
     e = await asyncio.to_thread(_lib(request).inbox.path_of, request.match_info["key"])
-    if not e or not os.path.isfile(e["path"]):
+    if not e or not await _is_file(e["path"]):
         return _err("That download isn't there any more.", 404)
     return inuse.Sent(e["path"], headers={"Cache-Control": "no-cache"})
 
@@ -1616,7 +1644,7 @@ async def save_recipe(request):
     lib = _lib(request)
     info = await asyncio.to_thread(lib.info, fid) if fid is not None else None
     path = await asyncio.to_thread(lib.file_path, fid) if info else None
-    if not path or not os.path.isfile(path):
+    if not path or not await _is_file(path):
         return _err("not found", 404)
     try:
         from .thumbs import find_ffmpeg
@@ -1752,7 +1780,7 @@ async def get_models(request):
     lib = _lib(request)
     info = await asyncio.to_thread(lib.info, fid) if fid is not None else None
     path = await asyncio.to_thread(lib.file_path, fid) if info else None
-    if not path or not os.path.isfile(path):
+    if not path or not await _is_file(path):
         return _err("not found", 404)
     d = lib.models.data_dir()
     try:
@@ -2375,7 +2403,7 @@ async def reveal_folder(request):
         inside = bool(f) and os.path.commonpath([path, os.path.normpath(f["path"])]) == os.path.normpath(f["path"])
     except ValueError:  # (another drive)
         inside = False
-    if not inside or not os.path.isdir(path):
+    if not inside or not await asyncio.to_thread(os.path.isdir, path):
         return _err("That folder isn't reachable right now.", 404)
     import subprocess
     subprocess.Popen(["explorer", path])
@@ -2389,7 +2417,7 @@ async def reveal(request):
     except ValueError:
         return _err("bad id")
     path = await asyncio.to_thread(_lib(request).file_path, fid)
-    if not path or not os.path.isfile(path):
+    if not path or not await _is_file(path):
         return _err("That file isn't there any more.", 404)
     if os.name != "nt":
         return _err("Only on Windows.", 501)
@@ -2415,15 +2443,17 @@ async def original(request):
         fid = int(request.match_info["id"])
     except ValueError:
         return _err("bad id")
+    if await asyncio.to_thread(_lib(request).away, fid):  # (its drive is off: said at once, without asking a drive that doesn't answer)
+        return _err("That file's drive isn't connected.", 404)
     path = await asyncio.to_thread(_lib(request).file_path, fid)
     moving = False
     for _ in range(100):  # (being moved, renamed or put in the Trash right now: from its new place, once it's there)
-        if not path or not (inuse.leaving(path) or (moving and not os.path.isfile(path))):
+        if not path or not (inuse.leaving(path) or (moving and not await _is_file(path))):
             break
         moving = True
         await asyncio.sleep(0.05)
         path = await asyncio.to_thread(_lib(request).file_path, fid)
-    if not path or not os.path.isfile(path):
+    if not path or not await _is_file(path):
         return _err("That file isn't there any more.", 404)
     from .thumbs import NOT_IN_BROWSER, jpeg_copy
     if os.path.splitext(path)[1].lower() in NOT_IN_BROWSER and request.query.get("save") == "1":  # saved to a phone's photos: a JPEG of it

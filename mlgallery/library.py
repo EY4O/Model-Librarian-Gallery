@@ -174,6 +174,7 @@ class Library:
     # ---------------------------------------------------------------- lifecycle
     def start(self, rescan: bool = True) -> None:
         threading.Thread(target=metadata.backfill_prompt_tags, args=(self.db,), name="prompt-tags", daemon=True).start()
+        threading.Thread(target=metadata.reread_stored, args=(self.db, self._stop), name="reread", daemon=True).start()
         threading.Thread(target=self.thumbs.backfill_fingerprints, name="fingerprints", daemon=True).start()
         threading.Thread(target=self._backups, name="backups", daemon=True).start()
         threading.Thread(target=self._warm, name="warm", daemon=True).start()
@@ -1294,6 +1295,12 @@ class Library:
         if not r:
             return None
         return os.path.join(r["path"], *(r["trash_rel"] if r["missing"] == 2 else r["rel"]).split("/"))
+
+    def away(self, file_id: int) -> bool:
+        """Is the file on a drive that isn't connected (as the watcher last saw it)?"""
+        with self.db.read() as c:
+            r = c.execute("SELECT d.online FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?", (int(file_id),)).fetchone()
+        return bool(r) and not r["online"]
 
     # ---------------------------------------------------------------- organising
     def resolve(self, sel) -> list[int]:

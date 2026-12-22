@@ -27,17 +27,12 @@ _status: tuple[float, dict | None] | None = None
 
 def cli() -> str | None:
     """The tailscale command where Tailscale installs it, or None (not installed, or MLG_NO_TAILSCALE: the tests).
-    Never one found in the current folder, or a script by that name on PATH."""
+    Never one found by its name (on PATH, in the current folder)."""
     if os.environ.get("MLG_NO_TAILSCALE"):
         return None
     for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles(x86)")):
         p = os.path.join(base or "", "Tailscale", "tailscale.exe")
         if base and os.path.isabs(p) and os.path.isfile(p):
-            return p
-    for d in os.environ.get("PATH", "").split(os.pathsep):  # (installed elsewhere: an .exe in a folder named in full)
-        d = d.strip().strip('"')
-        p = os.path.join(d, "tailscale.exe" if os.name == "nt" else "tailscale")
-        if d and os.path.isabs(d) and os.path.isfile(p):
             return p
     return None
 

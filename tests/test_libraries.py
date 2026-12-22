@@ -570,3 +570,28 @@ def test_launcher_reads_library_arguments_like_the_gallery(tmp_path, home, launc
         assert r.stdout.strip() == "nothing applied"
     finally:
         hold.release()
+
+
+def test_picks_and_rejects_are_brought_too(tmp_path, home):
+    a, b = media_lib(tmp_path / "A"), tmp_path / "B"
+    shutil.copytree(a, b)
+    libs = []
+    for root in (a, b):
+        libraries.create(str(root), root.name)
+        lib = open_lib(root)
+        scan_all(lib)
+        libs.append(lib)
+    src, dst = libs
+    s, d = ids_by_name(src), ids_by_name(dst)
+    with src.db.write() as c:
+        c.executemany("INSERT INTO flags (file_id, flag, at) VALUES (?,?,1)", [(s["0.png"], 1), (s["1.png"], -1), (s["2.png"], 1)])
+    with dst.db.write() as c:
+        c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,-1,2)", (d["2.png"],))
+
+    def flags():
+        with dst.db.read() as c:
+            return {r[0]: r[1] for r in c.execute("SELECT file_id, flag FROM flags")}
+    r = libraries.bring_marks(dst.db, os.path.join(libraries.data_dir(str(a)), "library.db"), "A")
+    assert flags() == {d["0.png"]: 1, d["1.png"]: -1, d["2.png"]: -1}  # (yours here win)
+    fileops.undo(dst.db, r["op"])
+    assert flags() == {d["2.png"]: -1}
