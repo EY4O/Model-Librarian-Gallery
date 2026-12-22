@@ -328,7 +328,7 @@ def _source(path: str) -> sqlite3.Connection:
         c = sqlite3.connect(p)
         c.execute("PRAGMA query_only = 1")
     else:  # read-only; encoded, so a # or space in a folder name is part of the name
-        c = sqlite3.connect("file:/" + urllib.parse.quote(p.replace(os.sep, "/"), safe="/:") + "?mode=ro", uri=True)
+        c = sqlite3.connect("file:///" + urllib.parse.quote(p.replace(os.sep, "/").lstrip("/"), safe="/:") + "?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     return c
 

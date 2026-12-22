@@ -198,7 +198,7 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
         return counts
 
     with db.read() as c:
-        known = {r["rel"]: r for r in c.execute(f"SELECT {_KNOWN} FROM files WHERE folder_id=?", (fid,))}
+        known = {r["rel"]: r for r in c.execute(f"SELECT {_known()} FROM files WHERE folder_id=?", (fid,))}
     folded: dict[str, list] = {}  # (for a file renamed only in its capitals)
     for r in known.values():
         folded.setdefault(r["rel"].casefold(), []).append(r)
@@ -345,7 +345,27 @@ def _free_rel(c, fid: int, rel: str) -> str:
         n += 1
 
 
-_KNOWN = "id, rel, size, mtime, missing, fp, gone, trash_rel, first_seen"
+# How a picture that moved away is told from a copy of it, when its name holds another picture by now. Windows: by the date
+# the file was made (_born). A Mac has that date too, but a copy made in Finder is given the original's, and setting an older
+# date modified takes it back; Linux doesn't say. There: by the disk's own number for the file, which stays with it as it's
+# renamed or moved on its disk, and which a copy never has.
+NUMBERS = os.name != "nt"
+
+
+def _known() -> str:
+    """The columns _visit wants."""
+    return f"id, rel, size, mtime, missing, fp, gone, trash_rel, first_seen, {_number_of('files.id')} AS number"
+
+
+def _number_of(col: str) -> str:
+    return f"(SELECT number FROM disk_numbers WHERE file_id={col})" if NUMBERS else "NULL"
+
+
+def _number(st, full: str) -> int | None:
+    if not NUMBERS:
+        return None
+    n = st.st_ino or os.stat(full).st_ino
+    return n & 0x7FFFFFFFFFFFFFFF or None  # (SQLite's whole numbers are signed)
 
 
 def _born(st) -> float:
@@ -371,7 +391,7 @@ def _settle(db, fid, root, later, now, counts, names, took) -> None:
 
 def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, took: set, later: list | None = None) -> None:
     """One file found on disk: unchanged, changed, moved here from elsewhere, or new (or put off: later)."""
-    size, mtime = st.st_size, st.st_mtime
+    size, mtime, number = st.st_size, st.st_mtime, _number(st, full)
     if old and old["id"] in took:  # (that one was found elsewhere: moved there, and this is another under its old name)
         old = None
     # (a file under the name of one that's still in the Trash: another one, however alike)
@@ -380,6 +400,8 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
         counts["unchanged"] += 1
         if old["missing"] and old["missing"] != PAIRED:  # it's back (a drive plugged in again): no longer missing
             touched.append(old["id"])
+        if number and old["number"] != number:
+            pending.append(("number", (number, fid, rel)))
         return
     fp = fingerprint(full, size)
     if later is not None and old and not old["missing"] and old["fp"] and old["fp"] != fp:
@@ -395,9 +417,11 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
         old = None
     if old:
         pending.append(("change", (size, mtime, fp, w, h, now, old["id"])))
+        if number:
+            pending.append(("number", (number, fid, rel)))
         counts["changed"] += 1
         return
-    moved = _moved_from(db, fp, size, pending, names, _born(st))
+    moved = _moved_from(db, fp, size, pending, names, _born(st), number)
     if moved:
         took.add(moved)
         pending.append(("move", (fid, rel, name, ext, size, mtime, now, moved)))
@@ -408,6 +432,8 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
         first = max(now, _born(st)) if _born(st) < now + 86400 else now  # (one made while this ran: known since it was made, not before; see _moved_from)
         pending.append(("insert", (fid, rel, name, ext, kind, size, mtime, fp, w, h, first, now, taken, taken or mtime)))
         counts["added"] += 1
+    if number:
+        pending.append(("number", (number, fid, rel)))
 
 
 def _flush(db, now, touched: list, pending: list) -> None:
@@ -445,6 +471,8 @@ def _flush(db, now, touched: list, pending: list) -> None:
                     continue  # indexed there meanwhile (by the folder watcher): that record stands
                 c.execute("UPDATE files SET folder_id=?, rel=?, name=?, ext=?, size=?, mtime=?, last_seen=?, missing=0, meta=0, dated=0, credited=0 WHERE id=?", args)
                 refresh_search(c, args[-1])
+            elif op == "number":  # (whichever record has that name by now)
+                c.execute("INSERT OR REPLACE INTO disk_numbers (number, file_id) SELECT ?, id FROM files WHERE folder_id=? AND rel=?", args)
     touched.clear()
     pending.clear()
 
@@ -478,7 +506,7 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, s
     for i in range(0, len(rels), 500):
         part = rels[i:i + 500]
         with db.read() as c:
-            rows = c.execute(f"SELECT {_KNOWN} FROM files WHERE folder_id=? AND rel COLLATE NOCASE IN ({','.join('?' * len(part))})",
+            rows = c.execute(f"SELECT {_known()} FROM files WHERE folder_id=? AND rel COLLATE NOCASE IN ({','.join('?' * len(part))})",
                              (fid, *part)).fetchall()
         known = {r["rel"]: r for r in rows}
         folded: dict[str, list] = {}
@@ -524,12 +552,15 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, s
     return counts
 
 
-def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None, born: float | None = None) -> int | None:
+def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None, born: float | None = None,
+                number: int | None = None) -> int | None:
     """A known file with this fingerprint that isn't where it was any more (moved or renamed): its id. born: when the
-    file found was made. One from before that record, with another file under the record's name by now, is the record's own."""
+    file found was made. One from before that record, with another file under the record's name by now, is the record's own.
+    number: the disk's for it, which says so instead where there is one (NUMBERS)."""
     claimed = {args[-1] for op, args in pending if op == "move"}
     with db.read() as c:
-        rows = c.execute("SELECT f.id, f.rel, f.missing, f.size, f.mtime, f.fp, f.first_seen, d.path, d.online FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.fp=? AND f.size=?",
+        rows = c.execute("SELECT f.id, f.rel, f.missing, f.size, f.mtime, f.fp, f.first_seen, d.path, d.online,"
+                         f" {_number_of('f.id')} AS number FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.fp=? AND f.size=?",
                          (fp, size)).fetchall()
     for r in rows:
         if r["id"] in claimed or r["missing"] in (2, PAIRED):  # in the Trash, or a Live Photo's video: still there, not moved
@@ -538,19 +569,21 @@ def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None
             return r["id"]
         if r["online"] and not exists_exact(r["path"], r["rel"], names) and os.path.isdir(r["path"]):  # (on a drive that's away it's still there: this is a copy)
             return r["id"]
-        if born is not None and born <= r["first_seen"] and _replaced(r, born):
+        if (number == r["number"] and _replaced(r, number=number)) if number else (born is not None and born <= r["first_seen"] and _replaced(r, born)):
             return r["id"]
     return None
 
 
-def _replaced(r, born: float) -> bool:
+def _replaced(r, born: float = 0, number: int | None = None) -> bool:
     """Is another file where this record's was: made since, with another picture? (ComfyUI starting again at 00001, say.)
     born: when the file found elsewhere with this record's picture was made. The one here made at that very moment too is
-    no older one: it was given that date with the name (_born), as a copy never is."""
+    no older one: it was given that date with the name (_born), as a copy never is. number: the disk's for the file found, where it goes by that."""
     full = os.path.join(r["path"], *r["rel"].split("/"))
     try:
         st = os.stat(full)
-        if st.st_size == r["size"] and abs(st.st_mtime - r["mtime"]) < 1e-6 or _born(st) <= r["first_seen"] and _born(st) != born:
+        if st.st_size == r["size"] and abs(st.st_mtime - r["mtime"]) < 1e-6:
+            return False
+        if _number(st, full) == number if number else _born(st) <= r["first_seen"] and _born(st) != born:
             return False
         return fingerprint(full, st.st_size) != r["fp"]
     except OSError:

@@ -169,11 +169,12 @@ def addresses() -> list[dict]:
     """This PC's addresses a phone can reach it on: {ip, kind}. First the home network's (your Wi-Fi or Ethernet: "home"),
     then Tailscale's, then any other private one ("other": a VPN's, or a virtual adapter's, WSL's say)."""
     found, main = set(), _main()
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            found.add(info[4][0])
-    except OSError:
-        pass
+    if os.name == "nt":  # (elsewhere the computer's own name is asked of the network, and a Mac can wait half a minute for it)
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                found.add(info[4][0])
+        except OSError:
+            pass
     if main:  # (even if the name above doesn't list it)
         found.add(main)
     adapters = _adapters()

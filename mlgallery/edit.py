@@ -14,7 +14,7 @@ import time
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, inuse, pics, scan
+from . import fileops, inuse, moves, pics, scan
 from .fileops import OpError
 
 EDITABLE = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tif", ".tiff"}
@@ -140,7 +140,7 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
             dest = os.path.join(os.path.dirname(src), name)
             _save(im, info, fmt, dest + ".mlg-edit")
             try:
-                os.rename(dest + ".mlg-edit", dest)
+                moves.rename(dest + ".mlg-edit", dest)
                 break
             except FileExistsError:
                 os.remove(dest + ".mlg-edit")

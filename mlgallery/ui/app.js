@@ -2887,7 +2887,7 @@ function cardsIn(cards) {
   if (!added.length) return;
   const drive = added[0];
   const t = showToast(h("div.toast", { role: "status" }, h("span", {}, `A camera card is in (${drive.replace(/\\$/, "")}).`),
-    h("button.btn.small", { type: "button", onclick: () => { t.remove(); org.importDialog(state.folders, { src: drive.replace(/[\\/]+$/, "") + "\\DCIM" }); } }, "Import…")), 15000);
+    h("button.btn.small", { type: "button", onclick: () => { t.remove(); org.importDialog(state.folders, { drive }); } }, "Import…")), 15000);
 }
 
 async function poll() {

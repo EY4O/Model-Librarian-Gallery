@@ -15,7 +15,7 @@ import time
 import pytest
 
 from conftest import image
-from mlgallery import bulk, eagle, edit, fileops, folders, libraries, loop, pics, remote, rename, scan, server, tailnet, watch, xmp
+from mlgallery import bulk, db, eagle, edit, fileops, folders, libraries, loop, pics, remote, rename, scan, server, tailnet, watch, xmp
 from mlgallery.library import Library
 from test_scan import add, files, scan_now
 from test_server import H, run
@@ -114,10 +114,22 @@ def reuse(old, new, seed, soon=False):
         made(old, new)
 
 
-@windows
-@pytest.mark.parametrize("soon", [False, True])
+SOON = [False, True] if os.name == "nt" else [False]
+
+
+@pytest.fixture(params=["dates", "numbers"] if os.name == "nt" else ["numbers"])
+def told(request, lib, monkeypatch):
+    """A picture that moved is told from a copy both ways: as on Windows, and as on a Mac and on Linux (NTFS numbers its files too)."""
+    if request.param == "numbers":
+        monkeypatch.setattr(scan, "NUMBERS", True)
+        with lib.db.write() as c:
+            c.execute(db.NUMBERS)
+    return request.param
+
+
+@pytest.mark.parametrize("soon", SOON)
 @pytest.mark.parametrize("to", ["keep", "z"])  # (found before the name used again, and after it)
-def test_a_name_used_again_isnt_the_old_picture(lib, media, to, soon):
+def test_a_name_used_again_isnt_the_old_picture(lib, media, to, soon, told):
     image(media / "out" / "c_00001_.png", seed=1)
     fid, _ = add(lib, media)
     i = files(lib)["out/c_00001_.png"]["id"]
@@ -129,10 +141,9 @@ def test_a_name_used_again_isnt_the_old_picture(lib, media, to, soon):
     assert files(lib)["out/c_00001_.png"]["id"] != i and rating(lib, "out/c_00001_.png") is None
 
 
-@windows
-@pytest.mark.parametrize("soon", [False, True])
+@pytest.mark.parametrize("soon", SOON)
 @pytest.mark.parametrize("first", [0, 1])
-def test_a_name_used_again_when_it_went_to_another_library_folder(lib, tmp_path, first, soon):
+def test_a_name_used_again_when_it_went_to_another_library_folder(lib, tmp_path, first, soon, told):
     out, keep = tmp_path / "out", tmp_path / "keep"
     keep.mkdir()
     image(out / "c_00001_.png", seed=1)
@@ -155,7 +166,7 @@ def test_a_name_used_again_when_it_went_to_another_library_folder(lib, tmp_path,
     assert rating(lib, "best.png") == (5,) and rating(lib, "c_00001_.png") is None
 
 
-def test_a_picture_saved_over_is_still_the_same_one(lib, media):
+def test_a_picture_saved_over_is_still_the_same_one(lib, media, told):
     image(media / "a.png", seed=1)
     fid, _ = add(lib, media)
     i = files(lib)["a.png"]["id"]
@@ -168,8 +179,43 @@ def test_a_picture_saved_over_is_still_the_same_one(lib, media):
     assert counts["changed"] == 1 and files(lib)["a.png"]["id"] == i and rating(lib, "a.png") == (4,) and rating(lib, "a before.png") is None
 
 
-@windows
-def test_an_edited_picture_beside_a_copy_keeps_its_marks(lib, media):
+def test_a_copy_with_the_first_ones_dates_isnt_the_first_one(lib, media, monkeypatch, told):
+    """As Finder makes them: the day it was made is the original's. The numbers still tell the two apart."""
+    if told == "dates":
+        pytest.skip("Windows gives a copy a date of its own")
+    image(media / "a.png", seed=1)
+    fid, _ = add(lib, media)
+    i = files(lib)["a.png"]["id"]
+    lib.mark(i, rating=4)
+    first = os.stat(media / "a.png").st_mtime
+    monkeypatch.setattr(scan, "_born", lambda st: first - 1)
+    shutil.copy2(media / "a.png", media / "a before.png")
+    image(media / "tmp.png", (80, 80), 2)
+    os.replace(media / "tmp.png", media / "a.png")
+    scan_now(lib, fid)
+    assert files(lib)["a.png"]["id"] == i and rating(lib, "a.png") == (4,) and rating(lib, "a before.png") is None
+    # its number now is the new file's: moved away, and its name used once more, it's still followed
+    os.rename(media / "a.png", media / "z.png")
+    image(media / "a.png", seed=3)
+    scan_now(lib, fid)
+    assert files(lib)["z.png"]["id"] == i and rating(lib, "z.png") == (4,) and rating(lib, "a.png") is None
+
+
+def test_a_library_without_the_numbers_gets_them(lib, media, monkeypatch):
+    """One made on Windows and opened on a Mac: the first look through notes them, and says nothing changed."""
+    image(media / "a.png", seed=1)
+    monkeypatch.setattr(scan, "NUMBERS", False)
+    fid, _ = add(lib, media)
+    with lib.db.write() as c:
+        c.execute(db.NUMBERS)
+        c.execute("DELETE FROM disk_numbers")
+    monkeypatch.setattr(scan, "NUMBERS", True)
+    assert scan_now(lib, fid)["unchanged"] == 1 and one(lib, "SELECT number FROM disk_numbers") == (os.stat(media / "a.png").st_ino,)
+    lib.remove_folder(fid)
+    assert one(lib, "SELECT COUNT(*) FROM disk_numbers") == (0,)
+
+
+def test_an_edited_picture_beside_a_copy_keeps_its_marks(lib, media, told):
     image(media / "b.png", seed=1)
     fid, _ = add(lib, media)
     i = files(lib)["b.png"]["id"]
@@ -201,8 +247,8 @@ def test_a_picture_made_while_the_folder_is_looked_through(lib, media, monkeypat
     assert files(lib)["z.png"]["id"] == i and files(lib)["a.png"]["id"] != i
 
 
-@pytest.mark.parametrize("soon", [False, True] if os.name == "nt" else [False])
-def test_the_watcher_decides_it_too(lib, tmp_path, monkeypatch, soon):
+@pytest.mark.parametrize("soon", SOON)
+def test_the_watcher_decides_it_too(lib, tmp_path, monkeypatch, soon, told):
     monkeypatch.setattr(watch, "QUIET", 0)
     out, keep = tmp_path / "out", tmp_path / "keep"
     keep.mkdir()
@@ -216,8 +262,7 @@ def test_the_watcher_decides_it_too(lib, tmp_path, monkeypatch, soon):
     lib.watcher.touched(by[kid], str(keep / "a2.png"))
     for _ in range(3):
         lib.watcher._index_settled()
-    if os.name == "nt":
-        assert files(lib)["a2.png"]["id"] == i
+    assert files(lib)["a2.png"]["id"] == i
     assert set(files(lib)) == {"a.png", "a2.png"}
 
 

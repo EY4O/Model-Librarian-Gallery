@@ -21,7 +21,7 @@ import sqlite3
 import stat
 import time
 
-from . import inuse, scan, stacks
+from . import inuse, moves, scan, stacks
 
 TRASH = ".mlg-trash"
 MAX_ITEMS = 20000
@@ -63,15 +63,20 @@ def _full(root: str, rel: str) -> str:
     return os.path.join(root, *rel.split("/"))
 
 
+def _planned(dest_dir: str, name: str) -> str:
+    """A name there as `taken` has it, whatever its capitals (a Mac's disks don't mind them either, and normcase leaves them there)."""
+    return os.path.normcase(os.path.join(dest_dir, name)).lower()
+
+
 def _free_name(dest_dir: str, name: str, taken: set[str], held=None) -> str:
     """name, or "name (2).ext" ... if that's already there (on disk, planned, or held by a file the index has: held(name))."""
     stem, ext = os.path.splitext(name)
     cand, n = name, 1
-    while (os.path.exists(os.path.join(dest_dir, cand)) or os.path.normcase(os.path.join(dest_dir, cand)) in taken
+    while (os.path.exists(os.path.join(dest_dir, cand)) or _planned(dest_dir, cand) in taken
            or (held is not None and held(cand))):
         n += 1
         cand = f"{stem} ({n}){ext}"
-    taken.add(os.path.normcase(os.path.join(dest_dir, cand)))
+    taken.add(_planned(dest_dir, cand))
     return cand
 
 
@@ -88,7 +93,9 @@ def _real_sub(root: str, sub: str) -> str:
     out, cur = [], root
     for p in sub.split("/") if sub else []:
         try:
-            p = next((n for n in os.listdir(cur) if n.casefold() == p.casefold() and os.path.isdir(os.path.join(cur, n))), p)
+            names = os.listdir(cur)
+            if p not in names:  # (on a disk with both Coast and coast, the one asked for)
+                p = next((n for n in names if n.casefold() == p.casefold() and os.path.isdir(os.path.join(cur, n))), p)
         except OSError:
             pass
         out.append(p)
@@ -147,13 +154,13 @@ def _move_file(src: str, dst: str, wait: inuse.Patience | None = None) -> None:
         raise OpError(f"{dst} is already there")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if _same_drive(src, os.path.dirname(dst)):
-        wait(os.rename, src, dst)
+        wait(moves.rename, src, dst)
         return
     tmp = dst + ".mlg-part"
     if not copy_checked(src, tmp):
         raise OpError(f"the copy of {os.path.basename(src)} didn't match: the original was left where it is")
     try:
-        wait(os.rename, tmp, dst)  # (never over a file: one saved there during the copy, a new generation say, stays)
+        wait(moves.rename, tmp, dst)  # (never over a file: one saved there during the copy, a new generation say, stays)
     except FileExistsError:
         remove(tmp)
         raise OpError(f"{os.path.basename(dst)} appeared in {os.path.dirname(dst)} during the copy: the original was left where it is")
@@ -193,9 +200,9 @@ def _free_pair(dest_dir: str, photo: str, video: str, taken: set[str], held=None
     while True:
         s = stem if n == 1 else f"{stem} ({n})"
         names = (s + pe, s + ve)
-        if not any(os.path.exists(os.path.join(dest_dir, x)) or os.path.normcase(os.path.join(dest_dir, x)) in taken
+        if not any(os.path.exists(os.path.join(dest_dir, x)) or _planned(dest_dir, x) in taken
                    or (held is not None and held(x)) for x in names):
-            taken.update(os.path.normcase(os.path.join(dest_dir, x)) for x in names)
+            taken.update(_planned(dest_dir, x) for x in names)
             return names
         n += 1
 
@@ -350,12 +357,12 @@ def trash(db, ids) -> dict:
                 for m in items:
                     dst = _full(r["root"], m["trash_rel"])
                     os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    wait(os.rename, _full(r["root"], m["rel"]), dst)  # inside its own folder: always the same drive
+                    wait(moves.rename, _full(r["root"], m["rel"]), dst)  # inside its own folder: always the same drive
                     moved.append(m)
             except OSError as ex:
                 for m in moved:  # the photo wouldn't go: its video comes back out
                     try:
-                        wait(os.rename, _full(r["root"], m["trash_rel"]), _full(r["root"], m["rel"]))
+                        wait(moves.rename, _full(r["root"], m["trash_rel"]), _full(r["root"], m["rel"]))
                         _tidy_trash(r["root"], m["trash_rel"])
                     except OSError:
                         there.append(m)  # it stays in the Trash, on its own
@@ -434,7 +441,7 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
                 dst = os.path.join(folder, name)
         try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            wait(os.rename, src, dst)
+            wait(moves.rename, src, dst)
         except OSError as ex:
             failed.append({"id": r["id"], "error": inuse.why(ex)})
             continue

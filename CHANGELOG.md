@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.38.1** — Groundwork for a Mac and Linux version, from a first trial there: moving or saving a file never replaces one that took its name meanwhile, ratings stay with the right picture, and Settings, bringing marks over and importing from a card work. On Windows nothing changes.
 - **1.38.0** — The keyboard in more places: arrows and letters in Characters, Artists and Recipes, F2 and Delete on albums and folders in the sidebar, and zoom, pan and up and down in Compare.
 - **1.37.0** — Undo in the viewer, back to the picture it was about; a way back after a jump (a button, Alt+← or the mouse's back button); Find similar looks in the whole library; and Try again where something didn't go through.
 - **1.36.1** — Statistics opens at once in the range you last looked at, All time in a big library too: it's counted ahead while nothing else is going on.

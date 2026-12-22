@@ -353,6 +353,10 @@ class NewerLibrary(RuntimeError):
     """The index is from a newer Gallery (its tables may have changed in ways this one doesn't know)."""
 
 
+# On a Mac and on Linux: the number the disk knows each file by (scan._number). Not one of the migrations: Windows needs none.
+NUMBERS = "CREATE TABLE IF NOT EXISTS disk_numbers (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, number INTEGER NOT NULL)"
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
@@ -452,6 +456,8 @@ class Database:
                 if c.in_transaction:
                     c.execute("ROLLBACK")
                 raise
+        if os.name != "nt":
+            c.execute(NUMBERS)
 
     def analyze_if_grown(self, *, at_least: int = 500, by: float = 0.25) -> bool:
         """Measure the index again (ANALYZE) once it has grown or shrunk by a quarter since it was last measured.

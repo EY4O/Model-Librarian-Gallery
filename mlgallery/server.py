@@ -589,7 +589,7 @@ async def _remote_stop(app) -> None:
     for site in sites:
         try:
             await site.stop()
-        except RuntimeError:  # (the Gallery closing has stopped it already)
+        except (RuntimeError, ValueError):  # (the Gallery closing has stopped it already, or its port was closed under it)
             pass
     R.update(mode=None, ts=None, https=False, https_error=None, hosts=set())
 
@@ -2467,6 +2467,8 @@ async def reveal_folder(request):
         inside = False
     if not inside or not await asyncio.to_thread(os.path.isdir, path):
         return _err("That folder isn't reachable right now.", 404)
+    if os.name != "nt":
+        return _err("Only on Windows.", 501)
     import subprocess
     subprocess.Popen(["explorer", path])
     return web.json_response({"ok": True})

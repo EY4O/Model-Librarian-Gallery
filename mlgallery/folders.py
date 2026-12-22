@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import fileops, inuse, scan, watch
+from . import fileops, inuse, moves, scan, watch
 from .fileops import OpError
 
 BAD = set('<>:"/\\|?*')
@@ -69,6 +69,27 @@ def _existing(d: dict, rel: str) -> str:
 def _like(rel: str) -> str:
     """A LIKE pattern for everything under rel/."""
     return rel.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "/%"
+
+
+def _twins(root: str, rel: str) -> bool:
+    """Does the disk tell coast from Coast there, and have both (rel, or a folder it's in, and one by its side)? As a rule
+    Windows and a Mac don't; Linux does. Then only the very name counts, else its capitals don't."""
+    cur = root
+    for p in rel.split("/"):
+        try:
+            names = os.listdir(cur)
+        except OSError:
+            return False
+        own = os.path.join(cur, p)
+        if any(n != p and n.casefold() == p.casefold() and not moves.same_file(own, os.path.join(cur, n)) for n in names):
+            return True
+        cur = own
+    return False
+
+
+def _under(rel: str, exact: bool) -> tuple[str, str]:
+    """(SQL, its value) for every rel under rel/. exact: see _twins."""
+    return (f"substr(rel, 1, {len(rel) + 1}) = ?", rel + "/") if exact else ("rel LIKE ? ESCAPE '\\'", _like(rel))
 
 
 def _join(parent: str, name: str) -> str:
@@ -154,24 +175,28 @@ def _relocate(db, d: dict, rel: str, t: dict, to: str, how: str, *, record: bool
     """Folder d/rel to t/to on disk, then the index after it."""
     src, dst = fileops._full(d["path"], rel), fileops._full(t["path"], to)
     case_only = d["id"] == t["id"] and rel.casefold() == to.casefold()
-    if os.path.exists(dst) and not case_only:
+    if os.path.exists(dst) and not (case_only and moves.same_file(src, dst)):
         raise OpError(f"There's already a folder called {_taken(os.path.dirname(dst), _leaf(to)) or _leaf(to)} there.")
     with db.read() as c:  # (files it remembers there, missing or in the Trash: in the way only if one has the name of one that comes)
-        held = set() if case_only else {r[0].casefold() for r in c.execute("SELECT rel FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'", (t["id"], _like(to)))}
-        if held and any((to + r[0][len(rel):]).casefold() in held
-                        for r in c.execute("SELECT rel, missing FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'", (d["id"], _like(rel)))
+        exact, there = _twins(d["path"], rel), _twins(t["path"], to)
+        name = str if there else str.casefold
+        under, at = _under(to, there)
+        held = set() if case_only else {name(r[0]) for r in c.execute(f"SELECT rel FROM files WHERE folder_id=? AND {under}", (t["id"], at))}
+        under, at = _under(rel, exact)
+        if held and any(name(to + r[0][len(rel):]) in held
+                        for r in c.execute(f"SELECT rel, missing FROM files WHERE folder_id=? AND {under}", (d["id"], at))
                         if d["id"] == t["id"] or r["missing"] != 2):
             raise OpError(f"The library still remembers files of the same names in a folder called {_leaf(to)} there (missing, or in the Trash): pick another name.")
     watch.expect([src])
     wait = inuse.Patience(denied=True)  # (a file open in it holds the folder too)
     try:
-        wait(os.rename, src, dst)
+        wait(moves.rename, src, dst)
     except OSError as ex:
         raise OpError(f"Windows wouldn't {'rename' if how == 'rename' else 'move'} it (is a file in it open in another program?): {ex.strerror or ex}")
     try:
-        _shift(db, d["id"], rel, t["id"], to)
+        _shift(db, d["id"], rel, t["id"], to, exact)
     except Exception:
-        wait(os.rename, dst, src)  # the index wouldn't follow: the folder goes back, so the two agree
+        wait(moves.rename, dst, src)  # the index wouldn't follow: the folder goes back, so the two agree
         raise
     fileops._note_empty(db, {(d["id"], _parent(rel))})  # (the folder it was in, if that's empty now)
     op = None
@@ -184,17 +209,18 @@ def _relocate(db, d: dict, rel: str, t: dict, to: str, how: str, *, record: bool
     return {"op": op, "rel": to}
 
 
-def _shift(db, fid: int, rel: str, to_fid: int, to: str) -> None:
-    """The index follows a folder: every file (and empty folder) under fid/rel to to_fid/to."""
+def _shift(db, fid: int, rel: str, to_fid: int, to: str, exact: bool = False) -> None:
+    """The index follows a folder: every file (and empty folder) under fid/rel to to_fid/to. exact: see _twins."""
+    under, at = _under(rel, exact)
     n = len(rel) + 1  # (substr from here: "/" and what's after it)
     with db.write() as c:
         recredit = ", credited=0"  # (its artist is looked for again: a folder's name may say who made it)
         # a file in the Trash stays in its own library folder's .mlg-trash: into another library folder it doesn't follow
         # (put back, it goes where it was), or its record would point at a Trash it isn't in
         trashed = "" if fid == to_fid else " AND missing<>2"
-        c.execute(f"UPDATE files SET folder_id=?, rel=? || substr(rel, ?){recredit} WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'{trashed}",
-                  (to_fid, to, n, fid, _like(rel)))
-        moved = [r[0] for r in c.execute("SELECT rel FROM dirs WHERE folder_id=? AND (rel=? COLLATE NOCASE OR rel LIKE ? ESCAPE '\\')", (fid, rel, _like(rel)))]
+        c.execute(f"UPDATE files SET folder_id=?, rel=? || substr(rel, ?){recredit} WHERE folder_id=? AND {under}{trashed}",
+                  (to_fid, to, n, fid, at))
+        moved = [r[0] for r in c.execute(f"SELECT rel FROM dirs WHERE folder_id=? AND (rel=?{'' if exact else ' COLLATE NOCASE'} OR {under})", (fid, rel, at))]
         c.executemany("DELETE FROM dirs WHERE folder_id=? AND rel=?", [(fid, r) for r in moved])
         c.executemany("INSERT OR IGNORE INTO dirs (folder_id, rel) VALUES (?, ?)", [(to_fid, to + r[len(rel):]) for r in moved])
         _done(db, c, {fid, to_fid})
@@ -228,8 +254,8 @@ def delete(db, fid: int, rel: str) -> dict:
         parts = rel.split("/")
         if any(scan.is_link(fileops._full(d["path"], "/".join(parts[:k]))) for k in range(1, len(parts) + 1)):
             raise OpError(f"{_leaf(rel)} is a link to a folder somewhere else: delete it in Explorer.")
-        ids = [r[0] for r in c.execute(f"SELECT id FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\' AND missing IN (0, {scan.PAIRED})",
-                                       (d["id"], _like(rel)))]
+        under, at = _under(rel, _twins(d["path"], rel))
+        ids = [r[0] for r in c.execute(f"SELECT id FROM files WHERE folder_id=? AND {under} AND missing IN (0, {scan.PAIRED})", (d["id"], at))]
     if len(ids) > fileops.MAX_ITEMS:  # (the Trash takes so many at once: half a folder gone would be worse than none)
         raise OpError(f"{_leaf(rel)} holds {len(ids):,} files, more than the {fileops.MAX_ITEMS:,} the Trash takes at once:"
                       " delete the folders inside it first.")
@@ -326,7 +352,7 @@ def copy_finish(db, target: dict, mtime, skip_eagle: bool = True) -> dict:
             name = fileops._free_name(folder, target["name"], set(), fileops._held(c, d["id"], sub))
         dst = os.path.join(folder, name)
         try:
-            os.rename(target["tmp"], dst)  # (never over a file: Windows refuses if one took the name just now)
+            moves.rename(target["tmp"], dst)  # (never over a file: it refuses if one took the name just now)
             break
         except FileExistsError:
             continue

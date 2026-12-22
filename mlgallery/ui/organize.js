@@ -149,19 +149,19 @@ function leftBehind(other) {
 
 // ---------------------------------------------------------------- import from a camera card (cardimport.py)
 // a card's DCIM folder (found by itself), or any folder; into one of the library folders, by day or month taken
-export async function importDialog(folders, { src = null } = {}) {
+export async function importDialog(folders, { drive = null } = {}) {  // (drive: the card just put in)
   const online = folders.filter((f) => f.online);
   if (!online.length) return toast("Add a folder to the library first: the pictures are copied into one of yours.", true);
   const { cards } = await api("/import/cards").catch(() => ({ cards: [] }));
+  const src = cards.find((c) => c.drive === drive)?.path;
   const last = store.get("import", {});
   const from = h("select", { "aria-label": "From" },
     ...cards.map((c) => h("option", { value: c.path, selected: c.path === src }, `${c.label} (${c.drive.replace(/\\$/, "")})`)),
     h("option", { value: "" }, "A folder…"));
-  const path = h("input", { type: "text", placeholder: "E:\\DCIM", "aria-label": "Folder to import", spellcheck: false, value: src && !cards.some((c) => c.path === src) ? src : "" });
+  const path = h("input", { type: "text", placeholder: "E:\\DCIM", "aria-label": "Folder to import", spellcheck: false, value: "" });
   const pathRow = h("label.field-row", {}, h("span", {}, "Folder"), h("div.row", {}, path, h("button.btn", { type: "button", onclick: async () => {
     try { const p = (await api("/folders/pick", { method: "POST" })).path; if (p) { path.value = p; check(); } } catch (e) { if (e.status !== 501) toast(e.message, true); }
   } }, "Choose…")));
-  if (src && !cards.some((c) => c.path === src)) from.value = "";
   const into = h("select", { "aria-label": "Into" }, online.map((f) => h("option", { value: f.id, selected: f.id === last.folder }, `${baseName(f.path)}  —  ${f.path}`)));
   const layout = h("select", { "aria-label": "Laid out" }, [["day", "By day taken: 2026/2026-12-18"], ["month", "By month: 2026/2026-12"], ["none", "All in the folder itself"]]
     .map(([v, t]) => h("option", { value: v, selected: v === (last.layout || "day") }, t)));
