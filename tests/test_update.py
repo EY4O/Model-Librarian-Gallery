@@ -11,6 +11,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
+import types
 import zipfile
 
 import pytest
@@ -255,12 +257,14 @@ def test_release_notes_keep_their_characters():
     assert notes.startswith("1.22.0: Smart Folders") and "with − and +" in notes and "â" not in notes
 
 
-def test_release_zip_is_what_the_updater_takes(tmp_path):
+def test_release_zip_is_what_the_updater_takes(tmp_path, launcher):
     z = release.update_zip(str(tmp_path / "dist"))
     blob = open(z, "rb").read()
     names = set(zipfile.ZipFile(z).namelist())
     assert {"start.pyw", "requirements.txt", "mlgallery/__init__.py", "mlgallery/update.py", "mlgallery/ui/index.html"} <= names
     assert not any("__pycache__" in n for n in names)
+    assert {n for n in names if n.startswith("bin/")} == {"bin/Model Librarian Gallery.exe", "bin/uninstall.exe", "bin/sha256.txt"}
+    time.sleep(1.1)  # (the compiler writes the second into a program: taken out, so the zip below is the same)
     assert open(z + ".sha256", encoding="utf-8").read().split()[0] == hashlib.sha256(blob).hexdigest()
     assert release.update_zip(str(tmp_path / "again")) and open(str(tmp_path / "again" / os.path.basename(z)), "rb").read() == blob  # same bytes
     root = portable(tmp_path)
@@ -397,3 +401,231 @@ def test_launcher_puts_back_the_app_after_a_cut_short_swap(tmp_path, launcher):
     shutil.move(os.path.join(root, "app"), os.path.join(root, "update", "app.old"))
     assert run_launcher(launcher, root, tmp_path / "data") == NEXT
     assert f'VERSION = "{NEXT}"' in open(os.path.join(root, "app", "mlgallery", "__init__.py"), encoding="utf-8").read()
+
+
+# ---------------------------------------------------------------- the programs beside app\ (the launcher, uninstall.exe)
+LAUNCHER = "Model Librarian Gallery.exe"
+
+
+def read(*p):
+    with open(os.path.join(*p), "rb") as f:
+        return f.read()
+
+
+def bring(root, **programs):
+    """app\\bin as an update brings it, with these for the launcher and the uninstaller."""
+    d = os.path.join(root, "app", "bin")
+    os.makedirs(d, exist_ok=True)
+    named = {LAUNCHER: programs.get("launcher", b"MZ new"), "uninstall.exe": programs.get("uninstall", b"MZ new un")}
+    for n, b in named.items():
+        with open(os.path.join(d, n), "wb") as f:
+            f.write(b)
+    with open(os.path.join(d, "sha256.txt"), "w", encoding="utf-8") as f:
+        f.writelines(f"{hashlib.sha256(b).hexdigest()}  {n}\n" for n, b in named.items())
+
+
+def test_the_programs_an_update_brings_take_the_place_of_the_old_ones(tmp_path, monkeypatch):
+    root = portable(tmp_path)
+    assert update.refresh_programs(root) == []  # (nothing brought: a full build, or an update from before this)
+    bring(root)
+    assert update.refresh_programs(root) == [LAUNCHER]
+    assert read(root, LAUNCHER) == b"MZ new" and not os.path.exists(os.path.join(root, "uninstall.exe"))  # (none here: none added)
+    with open(os.path.join(root, "uninstall.exe"), "wb") as f:
+        f.write(b"MZ old un")
+    assert update.refresh_programs(root) == ["uninstall.exe"] and read(root, "uninstall.exe") == b"MZ new un"
+    with monkeypatch.context() as m:  # the same: nothing written again
+        m.setattr(update.os, "replace", lambda *a: pytest.fail("replaced once more"))
+        assert update.refresh_programs(root) == []
+    assert os.listdir(os.path.join(root, "update")) == []
+
+
+def test_a_program_that_cant_be_replaced_stays_and_the_gallery_starts(tmp_path, monkeypatch):
+    root = portable(tmp_path)
+    bring(root)
+    monkeypatch.setattr(update, "UNINSTALL_KEY", r"Software\EY4O tests\not there")
+    # damaged on its way here, or nothing to check it against
+    with open(os.path.join(root, "app", "bin", LAUNCHER), "wb") as f:
+        f.write(b"\0" * 6)
+    assert update.refresh_programs(root) == [] and read(root, LAUNCHER) == b"MZ"
+    bring(root)
+    os.remove(os.path.join(root, "app", "bin", "sha256.txt"))
+    assert update.refresh_programs(root) == [] and read(root, LAUNCHER) == b"MZ"
+    # Windows won't have it, at either step
+    bring(root)
+    for name, ex in (("replace", PermissionError("in use")), ("replace", OSError("gone")), ("fsync", OSError("disk full")), ("makedirs", PermissionError("read-only"))):
+        with monkeypatch.context() as m:
+            def no(*a, ex=ex, **k):
+                raise ex
+            m.setattr(update.os, name, no)
+            update.note_installed(root)  # (what each start calls)
+        assert read(root, LAUNCHER) == b"MZ" and os.listdir(root + "/update" if os.path.isdir(root + "/update") else root + "/python") == []
+    update.note_installed(root)  # the next start
+    assert read(root, LAUNCHER) == b"MZ new"
+
+
+def test_a_checkout_keeps_its_programs(tmp_path):
+    """No start.pyw: not a portable folder, whatever lies beside it."""
+    assert update.portable_root() is None and not os.path.exists(os.path.join(ROOT, "app"))
+    assert update.refresh_programs(ROOT) == [] and update.refresh_programs(str(tmp_path / "missing")) == []
+
+
+def test_a_running_launcher_is_replaced_once_its_ended(tmp_path, launcher):
+    root = portable(tmp_path)
+    b = app_zip()
+    update.stage(root, b, hashlib.sha256(b).hexdigest(), NEXT)
+    shutil.copy2(launcher, os.path.join(root, LAUNCHER))
+    old = read(root, LAUNCHER)
+    bring(root)
+    (tmp_path / "data").mkdir()
+    from mlgallery.__main__ import _Instance
+    lock = _Instance(str(tmp_path / "data"))
+    assert lock.acquire()
+    p = subprocess.Popen([os.path.join(root, LAUNCHER), "--wait", "--apply-update-only", "--data", str(tmp_path / "data")], stdout=subprocess.PIPE, text=True)
+    try:  # (it waits for the Gallery that's open: running all the while)
+        time.sleep(1)
+        assert p.poll() is None
+        assert update.refresh_programs(root) == [] and read(root, LAUNCHER) == old
+    finally:
+        lock.release()
+        out = p.communicate(timeout=60)[0]
+    assert out.strip() == NEXT  # (and it went on with its own work)
+    bring(root)  # (the app it swapped in had none)
+    assert update.refresh_programs(root) == [LAUNCHER] and read(root, LAUNCHER) == b"MZ new"
+
+
+def test_an_old_gallery_updates_to_this_one_launcher_and_all(tmp_path, launcher):
+    """1.4.0's own update code and launcher take this release's zip; the app it brings then replaces that launcher."""
+    old = types.ModuleType("mlgallery.update_1_4_0")
+    old.__package__, old.__file__ = "mlgallery", update.__file__
+    exec(compile(release.git("show", "v1.4.0:mlgallery/update.py"), "update-1.4.0.py", "exec"), old.__dict__)
+    (tmp_path / "launcher.cs").write_text(release.git("show", "v1.4.0:tools/launcher.cs"), encoding="utf-8")
+    root = portable(tmp_path)
+    exe = os.path.join(root, LAUNCHER)
+    r = subprocess.run([build_portable.csc(), "/nologo", "/target:winexe", f"/out:{exe}", "/r:System.Windows.Forms.dll", str(tmp_path / "launcher.cs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
+    with open(os.path.join(root, "app", "mlgallery", "__init__.py"), "w", encoding="utf-8") as f:
+        f.write('VERSION = "1.4.0"\n')
+    blob = read(release.update_zip(str(tmp_path / "dist")))
+    old.stage(root, blob, hashlib.sha256(blob).hexdigest(), VERSION)
+    (tmp_path / "data").mkdir()
+    was = read(exe)
+    r = subprocess.run([exe, "--apply-update-only", "--data", str(tmp_path / "data")], capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == VERSION and read(exe) == was
+    assert f'VERSION = "{VERSION}"' in read(root, "app", "mlgallery", "__init__.py").decode()
+    # its first start, by its own code
+    go = "import sys; sys.path.insert(0, sys.argv[1]); from mlgallery import update; print(update.refresh_programs(update.portable_root()))"
+    r = subprocess.run([sys.executable, "-c", go, os.path.join(root, "app")], capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == str([LAUNCHER]), r.stderr
+    assert read(exe) == read(launcher)  # (the one this checkout makes, byte for byte)
+    r = subprocess.run([exe, "--apply-update-only", "--data", str(tmp_path / "data")], capture_output=True, text=True, timeout=60)
+    assert r.stdout.strip() == "nothing applied"  # (and it runs)
+
+
+# ---------------------------------------------------------------- making a release (tools/release.py; nothing here asks GitHub)
+@pytest.fixture
+def github(monkeypatch, tmp_path):
+    """release.py with a dist/ of its own, and git and gh replaced by a stand-in that notes what they're asked."""
+    if os.name != "nt":
+        pytest.skip("releases are made on Windows")
+    gh = types.SimpleNamespace(asked=[], notes=None, runs=[{"status": "completed", "conclusion": "success", "url": "https://run"}], dirty="", released=False)
+
+    def run(cmd, input=None, **kw):
+        gh.asked.append(cmd)
+        out, code = "", 0
+        if cmd[:2] == ["git", "status"]:
+            out = gh.dirty
+        elif cmd[:2] == ["git", "log"]:
+            out = "abc1234 a commit" if "--format=%h %s" in cmd else "9.9.9: From the commit"
+        elif cmd[:2] == ["git", "rev-parse"]:
+            out = "abc1234def"
+        elif cmd[:3] == ["gh", "run", "list"]:
+            assert cmd[cmd.index("--commit") + 1] == "abc1234def"
+            out = json.dumps(gh.runs)
+        elif cmd[:3] == ["gh", "release", "view"]:
+            code = 0 if gh.released else 1
+        elif cmd[:3] == ["gh", "release", "create"]:
+            gh.notes = input
+        else:
+            assert cmd[:2] in (["git", "fetch"], ["git", "merge-base"]), cmd
+        return subprocess.CompletedProcess(cmd, code, out, "")
+    monkeypatch.setattr(release, "subprocess", types.SimpleNamespace(run=run))
+    monkeypatch.setattr(release, "DIST", str(tmp_path / "dist"))
+    gh.created = lambda: [c for c in gh.asked if c[:3] == ["gh", "release", "create"]]
+    gh.dist = tmp_path / "dist"
+    return gh
+
+
+def test_a_release_is_only_shown_until_told_to_publish(github, tmp_path, capsys, launcher):
+    github.dist.mkdir()
+    (github.dist / "mlgallery-1.0.0.zip").write_bytes(b"an earlier release")
+    notes = tmp_path / "notes.md"
+    notes.write_bytes("\ufeff**New:** ratings − and ★".encode())
+    release.main(["--notes", str(notes)])
+    said = capsys.readouterr().out
+    assert "**New:** ratings − and ★" in said and f"mlgallery-{VERSION}.zip" in said and "Nothing is published" in said
+    assert not any(c[0] == "gh" or c[1] == "fetch" for c in github.asked)
+    assert (github.dist / "mlgallery-1.0.0.zip").read_bytes() == b"an earlier release"  # (dist/ isn't emptied)
+    release.main(["--notes", str(notes), "--publish"])
+    (c,) = github.created()
+    assert c[3] == f"v{VERSION}" and [os.path.basename(p) for p in c[4:6]] == [f"mlgallery-{VERSION}.zip", f"mlgallery-{VERSION}.zip.sha256"]
+    assert c[c.index("--target") + 1] == "abc1234def" and github.notes == "**New:** ratings − and ★"
+    release.main(["--publish"])  # no file: the commit's message, as before
+    assert github.notes == "9.9.9: From the commit"
+
+
+@pytest.mark.parametrize("runs,why", [([], "haven't run"), ([{"status": "in_progress", "conclusion": "", "url": "u"}], "haven't ended"),
+                                      ([{"status": "completed", "conclusion": "failure", "url": "u"}], "didn't pass: failure")])
+def test_not_published_unless_githubs_tests_passed(github, capsys, runs, why):
+    github.runs = runs
+    with pytest.raises(SystemExit, match=why):
+        release.publish(["x.zip"], "notes")
+    assert not github.created()
+    release.publish(["x.zip"], "notes", untested=True)
+    assert len(github.created()) == 1 and why in capsys.readouterr().out  # (told to, and it says so)
+
+
+def test_what_else_stops_a_release(github, tmp_path):
+    for bad in ("Fixes\n\nCo-Authored-By: Someone <a@b.c>", "Fixes\n\nGenerated with a tool", "  \n"):
+        (tmp_path / "bad.md").write_text(bad, encoding="utf-8")
+        with pytest.raises(SystemExit, match="release notes"):
+            release.main(["--notes", str(tmp_path / "bad.md"), "--publish"])
+    github.dirty = " M README.md"
+    with pytest.raises(SystemExit, match="Commit everything"):
+        release.publish(["x.zip"], "notes")
+    github.dirty, github.released = "", True
+    with pytest.raises(SystemExit, match="already released"):
+        release.publish(["x.zip"], "notes")
+    assert not github.created()
+
+
+def test_a_release_from_an_earlier_portable_zip(github, tmp_path, capsys, launcher):
+    old = tmp_path / "old"
+    for name, data in {LAUNCHER: b"MZ old", "python/python.exe": b"py", "python/pythonw.exe": b"pyw", "ffmpeg/ffmpeg.exe": b"ff", "app/gone.py": b"old"}.items():
+        (old / name).parent.mkdir(parents=True, exist_ok=True)
+        (old / name).write_bytes(data)
+    shutil.copy2(os.path.join(ROOT, "requirements.txt"), old / "app")
+    release.zip_folder(str(old), str(tmp_path / "old.zip"), prefix="Model Librarian Gallery/")
+    with pytest.raises(SystemExit, match="Not in"):
+        release.main(["--ready"])
+    release.main(["--portable", str(tmp_path / "old.zip")])
+    names = sorted(os.listdir(github.dist))
+    assert names == sorted([f"mlgallery-{VERSION}.zip", f"mlgallery-{VERSION}.zip.sha256", f"Model-Librarian-Gallery-{VERSION}-portable.zip",
+                            f"Model-Librarian-Gallery-{VERSION}-setup.exe", f"Model-Librarian-Gallery-{VERSION}-setup.exe.sha256"])
+    with zipfile.ZipFile(github.dist / f"Model-Librarian-Gallery-{VERSION}-portable.zip") as z:
+        inside = {n.split("/", 1)[1]: z.read(n) for n in z.namelist()}
+    assert inside["python/python.exe"] == b"py" and inside["ffmpeg/ffmpeg.exe"] == b"ff" and "app/gone.py" not in inside
+    assert inside[LAUNCHER] == read(launcher) and "app/mlgallery/update.py" in inside
+    before = {n: read(str(github.dist), n) for n in names}
+    release.main(["--ready", "--publish"])  # what was built (and tried) is what goes up, not a new build
+    assert {n: read(str(github.dist), n) for n in names} == before
+    assert sorted(os.path.basename(p) for p in github.created()[0][4:9]) == names
+    # other code than this checkout's
+    z = github.dist / f"mlgallery-{VERSION}.zip"
+    release.zip_folder(str(old), str(z))
+    (github.dist / f"mlgallery-{VERSION}.zip.sha256").write_text(hashlib.sha256(z.read_bytes()).hexdigest())
+    with pytest.raises(SystemExit, match="other code"):
+        release.main(["--ready", "--publish"])
+    z.write_bytes(b"damaged")
+    with pytest.raises(SystemExit, match="its .sha256 says"):
+        release.main(["--ready", "--publish"])
+    assert len(github.created()) == 1

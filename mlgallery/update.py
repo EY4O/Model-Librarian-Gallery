@@ -4,10 +4,12 @@
 
 * Checking asks GitHub's API which release of EY4O/Model-Librarian-Gallery is the newest. Nothing about you or
   your library is sent; it asks once a day, and when you press Check now.
-* A release carries mlgallery-<version>.zip: the portable folder's app\\ (mlgallery\\, start.pyw, requirements.txt).
+* A release carries mlgallery-<version>.zip: the portable folder's app\\ (mlgallery\\, start.pyw, requirements.txt), with
+  the launcher and the uninstaller in bin\\.
   Installing downloads it, checks its SHA-256 (GitHub's own digest of the asset, or the .sha256 file beside it),
   unpacks it into update\\app beside app\\ and marks it ready. Model Librarian Gallery.exe swaps it in at the next
-  start, once no Gallery is open (Restart now does that straight away).
+  start, once no Gallery is open (Restart now does that straight away). The new app then puts the programs in its bin\\
+  in place of the ones beside app\\ (refresh_programs).
 * Only the portable folder updates itself (a checkout updates with git pull), and only to a release built on the
   same packages: one that needs others says so, and the full portable folder is on the release page.
 """
@@ -60,11 +62,54 @@ def portable_root() -> str | None:
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Model Librarian Gallery"
 
 
+def refresh_programs(root: str) -> list[str]:
+    """The launcher and uninstall.exe beside app\\, replaced by the ones an update brought in app\\bin\\ where they differ (the
+    update itself only swaps app\\) -> the names replaced. The new one is written whole in update\\, then takes the old one's
+    name in one step: a power cut leaves the one or the other. If that can't be (the program is running), the old one stays
+    and the next start tries again; nothing here stops the Gallery from starting."""
+    done = []
+    for name in (f"{APP_NAME}.exe", "uninstall.exe"):
+        src, out = os.path.join(root, "app", "bin", name), os.path.join(root, name)
+        tmp = os.path.join(root, "update", f"{name}.{os.getpid()}.new")
+        try:
+            if not (os.path.isfile(src) and os.path.isfile(out)):
+                continue  # (a full build or setup has them in place already; no uninstaller in a folder unzipped by hand)
+            with open(src, "rb") as f, open(out, "rb") as g:
+                blob, now = f.read(), g.read()
+            if blob == now:
+                continue
+            with open(os.path.join(root, "app", "bin", "sha256.txt"), encoding="utf-8") as f:
+                if f"{hashlib.sha256(blob).hexdigest()}  {name}" not in f.read().splitlines():
+                    continue  # (damaged on its way here: the old one works)
+            os.makedirs(os.path.dirname(tmp), exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(blob)
+                f.flush()
+                os.fsync(f.fileno())
+            for i in range(6):
+                try:
+                    os.replace(tmp, out)
+                    done.append(name)
+                    break
+                except PermissionError:  # the launcher that started this is just ending
+                    time.sleep(0.1 if i < 5 else 0)
+        except Exception:
+            pass
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return done
+
+
 def note_installed(root: str) -> None:
-    """The installer's entry in Settings > Apps (tools/installer.cs) follows the version this folder updated itself to:
-    only that entry, and only when it's this folder's."""
+    """At each start of a portable Gallery: its programs brought up to date (refresh_programs), and the installer's entry
+    in Settings > Apps (tools/installer.cs) follows the version this folder updated itself to: only that entry, and only
+    when it's this folder's."""
     if os.name != "nt":
         return
+    refresh_programs(root)
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:

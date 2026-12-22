@@ -72,8 +72,16 @@ def test_install_run_update_uninstall(setup_exe, where):
     assert run(setup_exe, "/S", f"--dir={d}", "--desktop-shortcut", "--no-launch", *where["common"]) == (0, "")
     for p in (f"{NAME}.exe", "uninstall.exe", "python/pythonw.exe", "app/start.pyw", "app/mlgallery/__init__.py"):
         assert (d / p).is_file(), p
+    assert not (d / "mlg-setup").exists()  # (where it was unpacked: moved in, and gone)
     for folder in ("start", "desk"):
         assert lnk_target(where[folder] / f"{NAME}.lnk").lower() == str(d / f"{NAME}.exe").lower()
+    # as after an update inside the app: the programs beside app\\ are older (a byte more does it) than the ones in its bin\\
+    subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, 'tools'); import build_installer; build_installer.make_programs(sys.argv[1])",
+                    str(d / "app" / "bin")], cwd=ROOT, check=True)
+    for p in (f"{NAME}.exe", "uninstall.exe"):
+        assert (d / p).read_bytes() == (d / "app" / "bin" / p).read_bytes()  # (the same source: the same program)
+        with open(d / p, "ab") as f:
+            f.write(b"-")
     # it starts, from its own launcher and Python, with the version just built
     port = free_port()
     env = dict(os.environ, MLG_DATA=str(where["data"]), MLG_ML_DATA=str(where["data"] / "no-ml"), MLG_NO_TAILSCALE="1", MLG_CARD_ROOTS="")
@@ -85,6 +93,9 @@ def test_install_run_update_uninstall(setup_exe, where):
         st = json.load(urllib.request.urlopen(req, timeout=30))
         from mlgallery import VERSION
         assert st["version"] == VERSION and st["update"]["portable"] is True  # (it can update itself where it's installed)
+        for p in (f"{NAME}.exe", "uninstall.exe"):  # (the launcher that started it, too)
+            assert (d / p).read_bytes() == (d / "app" / "bin" / p).read_bytes()
+        assert os.listdir(d / "update") == []
         # not over a Gallery that's open
         code, err = run(setup_exe, "/S", f"--dir={d}", "--no-launch", *where["common"])
         assert code == 1 and "open from that folder" in err
@@ -98,6 +109,12 @@ def test_install_run_update_uninstall(setup_exe, where):
     (d / "notes of mine.txt").write_text("mine")
     assert run(setup_exe, "/S", f"--dir={d}", "--no-launch", *where["common"]) == (0, "")
     assert (where["data"] / "library.db").is_file()
+    assert not (d / "mlg-setup").exists() and not (d / "app" / "bin").exists() and (d / "notes of mine.txt").read_text() == "mine"
+    # with a file of its Python open it can't be: the one that's there stays whole
+    with open(d / "python" / "python.exe", "rb"):
+        code, err = run(setup_exe, "/S", f"--dir={d}", "--no-launch", *where["common"])
+    assert code == 1 and "Nothing was changed" in err and not (d / "mlg-setup").exists()
+    assert (d / "app" / "mlgallery" / "__init__.py").is_file() and (d / f"{NAME}.exe").is_file()
     # uninstalled: the program and its shortcuts go, the index and anything of yours in the folder stay
     assert run(str(d / "uninstall.exe"), "/S", f"--data={where['data']}", *where["common"]) == (0, "")
     assert gone(d / "python") and gone(d / f"{NAME}.exe")

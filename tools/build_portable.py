@@ -21,8 +21,11 @@ The launcher is tools/launcher.cs, compiled with the C# compiler that comes with
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -96,6 +99,26 @@ def csc() -> str:
     sys.exit("The C# compiler that comes with Windows (.NET Framework 4, csc.exe) wasn't found: it builds the launcher.")
 
 
+def steady(exe: str) -> None:
+    """The same program for the same source: the C# compiler writes the time and a new GUID into every build (the module's
+    own, and once more in the name of a class it makes up), so those become a fixed time and a GUID from the rest."""
+    with open(exe, "rb") as f:
+        b = bytearray(f.read())
+    struct.pack_into("<I", b, struct.unpack_from("<I", b, 0x3C)[0] + 8, 1577836800)  # (2020-01-01)
+    meta = b.index(b"BSJB")  # .NET's metadata; its #GUID stream (offset and size stand before the name) starts with the module's
+    guid = meta + struct.unpack_from("<I", b, b.index(b"#GUID\0", meta) - 8)[0]
+    named = [m.start(1) for m in re.finditer(rb"<PrivateImplementationDetails>\{([0-9A-F-]{36})\}", bytes(b))]
+    b[guid:guid + 16] = bytes(16)
+    for at in named:
+        b[at:at + 36] = b"0" * 36
+    h = hashlib.sha256(b).hexdigest().upper()
+    b[guid:guid + 16] = bytes.fromhex(h[:32])
+    for at in named:
+        b[at:at + 36] = "-".join((h[:8], h[8:12], h[12:16], h[16:20], h[20:32])).encode()
+    with open(exe, "wb") as f:
+        f.write(b)
+
+
 def make_launcher(out_exe: str) -> None:
     """Model Librarian Gallery.exe, from tools/launcher.cs, with the Gallery's icon."""
     r = subprocess.run([csc(), "/nologo", "/optimize+", "/target:winexe", f"/out:{out_exe}",
@@ -103,6 +126,7 @@ def make_launcher(out_exe: str) -> None:
                         os.path.join(ROOT, "tools", "launcher.cs")], capture_output=True, text=True)
     if r.returncode or not os.path.isfile(out_exe):
         sys.exit("The launcher didn't build:\n" + (r.stdout + r.stderr).strip())
+    steady(out_exe)
 
 
 def main(argv=None) -> str:

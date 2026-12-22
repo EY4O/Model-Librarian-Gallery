@@ -71,7 +71,9 @@ static class Launcher
         string pyw = Path.Combine(pkg, "python", "pythonw.exe"), start = Path.Combine(pkg, "app", "start.pyw");
         if (!File.Exists(pyw) || !File.Exists(start))
         {
-            MessageBox.Show("The Gallery's files aren't next to this program (python\\ and app\\). Copy the whole folder, not just the program.", AppName,
+            MessageBox.Show(Directory.Exists(Path.Combine(pkg, "mlg-setup"))  // (tools/installer.cs works there, and its next run puts things right)
+                            ? "The Gallery's setup was stopped before it was done: run it again, and it goes on from there."
+                            : "The Gallery's files aren't next to this program (python\\ and app\\). Copy the whole folder, not just the program.", AppName,
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }

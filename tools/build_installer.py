@@ -97,13 +97,27 @@ def payload(src: str, out: str) -> None:
                 z.write(p, os.path.relpath(p, src).replace(os.sep, "/"))
 
 
+def make_programs(dst: str) -> None:
+    """What an update brings besides the app (app\\bin\\ in its zip): the launcher and the uninstaller, and their SHA-256s. The
+    Gallery puts them in place of its own when it next starts, where they differ (mlgallery/update.py, refresh_programs)."""
+    os.makedirs(dst, exist_ok=True)
+    build_portable.make_launcher(os.path.join(dst, f"{NAME}.exe"))
+    with tempfile.TemporaryDirectory() as work:
+        compile_cs(os.path.join(dst, "uninstall.exe"), work, "uninstall", [])
+    with open(os.path.join(dst, "sha256.txt"), "w", encoding="utf-8", newline="\n") as f:
+        for n in (f"{NAME}.exe", "uninstall.exe"):
+            with open(os.path.join(dst, n), "rb") as p:
+                f.write(f"{hashlib.sha256(p.read()).hexdigest()}  {n}\n")
+
+
 def compile_cs(out: str, work: str, kind: str, resources: list[str]) -> None:
     man = os.path.join(work, f"{kind}.manifest")
     with open(man, "w", encoding="utf-8") as f:
         f.write(MANIFEST.format(kind=kind))
     build = os.path.join(work, "Build.cs")
     with open(build, "w", encoding="utf-8") as f:
-        f.write(f'static class Build {{ public const string Version = "{VERSION}"; }}\n')
+        # (the uninstaller has no use for the version: without it, it's the same program from release to release)
+        f.write(f'static class Build {{ public const string Version = "{VERSION if kind == "setup" else ""}"; }}\n')
     args = [build_portable.csc(), "/nologo", "/optimize+", "/target:winexe", f"/out:{out}", f"/win32manifest:{man}",
             "/win32icon:" + os.path.join(ROOT, "mlgallery", "ui", "icon.ico"),
             "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.IO.Compression.dll", "/r:System.IO.Compression.FileSystem.dll"]
@@ -114,6 +128,8 @@ def compile_cs(out: str, work: str, kind: str, resources: list[str]) -> None:
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode or not os.path.isfile(out):
         sys.exit(f"The {kind} program didn't build:\n" + (r.stdout + r.stderr).strip())
+    if kind == "uninstall":
+        build_portable.steady(out)
 
 
 def main(argv=None) -> str:
