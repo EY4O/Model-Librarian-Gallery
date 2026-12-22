@@ -34,7 +34,8 @@ static class Setup
     const string AppName = "Model Librarian Gallery";
     const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Model Librarian Gallery";
     const string Url = "https://github.com/EY4O/Model-Librarian-Gallery";
-    static readonly string[] Parts = { "python", "app", "ffmpeg", "update", AppName + ".exe", "README.txt", "uninstall.exe", "running.lock" };
+    // (its own program last: whatever is cut short, the folder can still be told for a Gallery's by it; see GalleryIn)
+    static readonly string[] Parts = { "python", "app", "ffmpeg", "update", "README.txt", "uninstall.exe", "running.lock", AppName + ".exe" };
 
     class Options
     {
@@ -172,11 +173,14 @@ static class Setup
         return null;
     }
 
-    // Is what's in the folder a Gallery: its program and its code (the program alone may sit among your downloads), or nothing but
-    // parts of one (an install cut short)?
+    // Is what's in the folder a Gallery: its program and its code (the program alone may sit among your downloads), or its program
+    // and nothing but parts of one (an install cut short: the program is the first in and the last out)? Or nothing at all. Folders
+    // called python and app alone are someone's own.
     static bool GalleryIn(string dir)
     {
-        if (File.Exists(Path.Combine(dir, AppName + ".exe")) && File.Exists(Path.Combine(dir, "app", "mlgallery", "__init__.py"))) return true;
+        if (Directory.GetFileSystemEntries(dir).Length == 0) return true;
+        if (!File.Exists(Path.Combine(dir, AppName + ".exe"))) return false;
+        if (File.Exists(Path.Combine(dir, "app", "mlgallery", "__init__.py"))) return true;
         return Array.TrueForAll(Directory.GetFileSystemEntries(dir), e => Array.Exists(Parts, p => string.Equals(p, Path.GetFileName(e), StringComparison.OrdinalIgnoreCase)));
     }
 
@@ -368,9 +372,9 @@ static class Setup
     }
 
     // What the Gallery keeps in its data folder, by name: anything else in there is someone's own, and stays (MLG_DATA can be any folder).
-    static readonly string[] DataFolders = { "thumbs", "backups", "webview" };
+    static readonly string[] DataFolders = { "thumbs", "backups", "webview", "tailscale-cert" };
     static readonly string[] DataFiles = { "library.db", "library.db-wal", "library.db-shm", "library.db-journal", "settings.json", "update.json", "window.json",
-                                           "libraries.json", "gallery.lock", "tailscale-cert*", "settings.json.*.tmp", "update.json.*.tmp", "window.json.*.tmp", "libraries.json.*.tmp" };
+                                           "libraries.json", "gallery.lock", "settings.json.*.tmp", "update.json.*.tmp", "window.json.*.tmp", "libraries.json.*.tmp" };
 
     static void RemoveData(string data)
     {

@@ -179,6 +179,8 @@ def test_requests_that_make_no_sense_are_refused_not_crashed(lib, media):
         bad = [("delete", "/api/folders/abc", None), ("post", "/api/folders/abc/scan", None),
                ("post", "/api/ops/move", {"selection": [1], "folder": "abc"}),
                ("post", "/api/ops/bulk", {"selection": [1], "action": "rate", "value": [3]}),
+               ("post", "/api/ops/bulk", {"selection": [1], "action": "album", "value": ["x"]}),
+               ("post", "/api/ops/bulk", {"selection": [1], "action": "tag", "value": [["x"]]}),
                ("post", "/api/ops/bulk", {"selection": [2 ** 70], "action": "rate", "value": 3}),
                ("post", "/api/ops/99999999999999999999999/undo", None),
                ("get", "/api/files?offset=99999999999999999999999", None),

@@ -10,7 +10,8 @@
   something to say. Turning them off leaves the sidecars where they are.
 - A sidecar another program wrote (darktable keeps its edits in one), or wrote into since, is added to, never replaced:
   your rating and note here take the place of its own, your tags join its keywords, and the rest stays. What the Gallery
-  put in (xmp_written.wrote) is all it ever takes out again. One the Gallery wrote alone moves with its file (moved,
+  put in (xmp_written.wrote) is all it ever takes out again. The same goes for one the Gallery wrote that this index
+  knows nothing of (from another PC, or an index since lost): its marks stay until you bring them in. One the Gallery wrote alone moves with its file (moved,
   renamed, to the Trash), and goes to the Recycle Bin after it when the Trash is emptied; one it did not moves too, but
   is never deleted.
 - Read back: "Bring in from sidecars" takes the rating, tags and note from "name.ext.xmp" or "name.xmp" for files
@@ -89,10 +90,10 @@ def _theirs(data: bytes) -> tuple[ET.Element, dict]:
 
 
 def said(f: dict) -> dict:
-    """What a sidecar with these facts has of ours: {rating, subjects, tree, note} (kept as xmp_written.wrote)."""
-    out = {"rating": f.get("rating"), "subjects": list(dict.fromkeys((f.get("tags") or []) + (f.get("characters") or []))),
+    """What a sidecar with these facts has of ours: {rating, subjects, tree, note, mlg} (kept as xmp_written.wrote)."""
+    out = {"mlg": [k for k, on in (("Favorite", f.get("favorite")), ("Picked", f.get("picked"))) if on], "rating": f.get("rating"), "subjects": list(dict.fromkeys((f.get("tags") or []) + (f.get("characters") or []))),
            "tree": [f"Characters|{n}" for n in f.get("characters") or []], "note": f.get("note")}
-    return {k: v for k, v in out.items() if v}
+    return {k: v for k, v in out.items() if v or k == "mlg"}  # (mlg missing: from before 1.35.6, when it wasn't kept - all ours)
 
 
 ALL = {"rating": ..., "subjects": ..., "tree": ..., "note": ...}  # (everything in those fields was the Gallery's: sidecars from before 1.35.4)
@@ -109,6 +110,12 @@ def _rating(d) -> str | None:
 def _items(d, tag: str) -> list[str]:
     el = d.find(tag)
     return [li.text.strip() for li in el.iter(f"{{{RDF}}}li") if li.text and li.text.strip()] if el is not None else []
+
+
+def _same(a, b) -> bool:
+    """The same text, once read back (XML makes every line break a plain one)."""
+    a, b = (str(x).replace("\r\n", "\n").replace("\r", "\n").strip() for x in (a, b))
+    return a == b
 
 
 def _drop(descs, tag: str) -> None:
@@ -132,16 +139,15 @@ def render(f: dict, existing: bytes | None = None, wrote: dict | None = None) ->
         if rdf is None:
             raise ValueError("not XMP")
         descs = rdf.findall(f"{{{RDF}}}Description")
-        for d in descs:
-            for k in [k for k in d.attrib if k.startswith(f"{{{MLG}}}")]:
-                del d.attrib[k]
-            for child in [ch for ch in d if ch.tag.startswith(f"{{{MLG}}}")]:
-                d.remove(child)
+        for tag in {x for d in descs for x in (*d.attrib, *(ch.tag for ch in d)) if x.startswith(f"{{{MLG}}}")}:
+            name = tag[len(MLG) + 2:]
+            if "mlg" not in (wrote or {}) or name in wrote["mlg"] or name in said(f)["mlg"]:
+                _drop(descs, tag)
         desc = descs[0] if descs else ET.SubElement(rdf, f"{{{RDF}}}Description", {f"{{{RDF}}}about": ""})
         old, now = wrote or {}, said(f)
 
         def were_ours(field: str, there: str) -> bool:
-            return old.get(field) is ... or old.get(field) is not None and str(old[field]).strip() == there.strip()
+            return old.get(field) is ... or old.get(field) is not None and _same(old[field], there)
         theirs_now = next((r for r in map(_rating, descs) if r is not None), None)
         if now.get("rating") or theirs_now is not None and were_ours("rating", theirs_now):
             _drop(descs, f"{{{XMP}}}Rating")
@@ -194,6 +200,22 @@ def is_ours(data: bytes) -> bool:
     def known(k: str) -> bool:
         return k in OURS or k.startswith(f"{{{MLG}}}") or k == f"{{{RDF}}}about"
     return all(known(k) for k in rdf[0].attrib) and all(known(ch.tag) for ch in rdf[0])
+
+
+def only(data: bytes, wrote: dict) -> bool:
+    """Whether everything a sidecar of ours says is what we put there (wrote): it can be written anew, or go. Not so for
+    one this index has no record of, or whose rating or keywords were changed since."""
+    for d in ET.fromstring(data).iter(f"{{{RDF}}}Description"):
+        rating, note = _rating(d), _items(d, f"{{{DC}}}description")
+        for field, there in (("rating", [rating] if rating is not None else []), ("note", note),
+                             ("subjects", _items(d, f"{{{DC}}}subject")), ("tree", _items(d, f"{{{LR}}}hierarchicalSubject"))):
+            ours = wrote.get(field)
+            if ours is not ... and not all(any(_same(x, o) for o in (ours if isinstance(ours, list) else [ours])) for x in there):
+                return False
+        mlg = [x[len(MLG) + 2:] for x in (*d.attrib, *(ch.tag for ch in d)) if x.startswith(f"{{{MLG}}}")]
+        if "mlg" in wrote and any(x not in wrote["mlg"] for x in mlg):
+            return False
+    return True
 
 
 def read(path: str) -> dict:
@@ -342,7 +364,7 @@ class Writer:
             return None  # (a drive away: written when something changes again)
         dest = sidecar(path)
         created = bool(prev and prev[1])
-        wrote = {} if not prev else ALL if prev["wrote"] is None else json.loads(prev["wrote"])
+        wrote = {"mlg": []} if not prev else ALL if prev["wrote"] is None else json.loads(prev["wrote"])
         try:
             if prev and prev[0] != dest and os.path.isfile(prev[0]) and not os.path.exists(dest):
                 _follow(prev[0], dest)  # (the file moved, was renamed or went to the Trash: its sidecar goes with it)
@@ -353,13 +375,13 @@ class Writer:
             if not f:
                 if existing is None:
                     return "forget" if prev else None
-                if is_ours(existing):
+                if is_ours(existing) and only(existing, wrote):
                     os.remove(dest)  # (nothing to say any more, and it was only ever ours)
                     return "forget"
-                if wrote:
+                if any(wrote.values()):
                     _write_atomic(dest, render(f, existing, wrote))  # (someone else's: only what we put in taken out)
                 return (dest, False)
-            if existing is not None and not is_ours(existing):
+            if existing is not None and not (is_ours(existing) and only(existing, wrote)):
                 try:
                     data = render(f, existing, wrote)
                 except (ValueError, ET.ParseError):

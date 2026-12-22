@@ -116,6 +116,9 @@ export async function api(path, { method = "GET", body } = {}) {
   if (!res.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
+// a view's own filters and what's typed in the search box, as one search: each on a line of its own, and all of them must
+// hold (search.py), so an OR, a bracket or a quote left open in what's typed can't reach past the view
+export const allOf = (...parts) => parts.map((p) => String(p || "").replace(/\s*\n\s*/g, " ").trim()).filter(Boolean).join("\n");
 export const media = (kind, id) => `/api/${kind}/${id}?t=${encodeURIComponent(TOKEN)}`;
 
 export function toast(text, err = false) {

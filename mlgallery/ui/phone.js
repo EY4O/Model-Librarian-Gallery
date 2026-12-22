@@ -3,7 +3,7 @@
 // characters. It does what a paired device may: look, rate, favourite, tag, albums, characters, the artist and a note,
 // the Trash (and putting back), and Swipe. Settings, folders, moving and renaming stay on the PC.
 
-import { TOKEN, albumTree, api, askText, dayLabel, dirTree, dropToast, fmtDate, fmtSize, h, holdFocus, icon, lib, media, midName, plural, showToast, store, toast, who } from "./util.js";
+import { TOKEN, albumTree, allOf, api, askText, dayLabel, dirTree, dropToast, fmtDate, fmtSize, h, holdFocus, icon, lib, media, midName, plural, showToast, store, toast, who } from "./util.js";
 import { swipeReview } from "./swipe.js";
 import * as org from "./organize.js";
 
@@ -33,7 +33,7 @@ const iconBtn = (ico, label, onclick, cls = "") => h(`button.p-icon${cls}`, { ty
 function viewQuery() {
   const v = S.view;
   const by = { fav: "is:fav", album: `album:${quote(v.name || "")}`, artist: `artist:${quote(v.name || "")}`, character: `character:${quote(v.name || "")}` }[v.kind];
-  return [by, v.sub ? `path:${quote(v.sub)}` : "", S.q].filter(Boolean).join(" ");
+  return allOf(by, v.sub ? `path:${quote(v.sub)}` : "", S.q);
 }
 const sortFor = () => (S.view.kind === "recent" ? "viewed" : S.view.kind === "trash" ? "trashed" : "newest");
 

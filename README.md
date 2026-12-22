@@ -291,6 +291,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.35.6** — Fixes: tagging several files at once works again, a search with OR stays in the album or filter you're in, an export says when it's done, AnimateDiff pictures show their checkpoint, sidecars are never thrown away or written over, and setup and uninstall keep to the Gallery's own files.
 - **1.35.5** — Safer edges: Home Wi-Fi only answers on the network you agreed to, uninstalling deletes only what's the Gallery's, a drive that doesn't answer no longer freezes the window, and prompts from more ComfyUI node packs are read.
 - **1.35.4** — Fixes: a search with OR stays in the folder you're in; marks, the Trash, Undo, card imports and sidecars never lose what you or another program did; the viewer, the keyboard and the selection stay on the picture you're on while files arrive.
 - **1.35.3** — With Updates off, nothing asks GitHub: Check now and Install wait until you turn them on.

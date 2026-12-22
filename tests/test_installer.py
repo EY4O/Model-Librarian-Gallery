@@ -128,11 +128,28 @@ def test_not_into_a_folder_of_other_things(setup_exe, where, tmp_path):
     assert code == 1 and "whole drive" in err
 
 
+def test_folders_called_python_and_app_are_someones_own(setup_exe, where, tmp_path):
+    mine = tmp_path / "mine"
+    for k in ("python", "app"):
+        (mine / k).mkdir(parents=True)
+        (mine / k / "work.py").write_text("mine")
+    code, err = run(setup_exe, "/S", f"--dir={mine}", "--no-launch", *where["common"])
+    assert code == 1 and "other things in it" in err
+    assert [(mine / k / "work.py").read_text() for k in ("app", "python")] == ["mine", "mine"]
+    # an install cut short (the program and some of the rest) is gone on with
+    cut = tmp_path / "cut"
+    (cut / "python").mkdir(parents=True)
+    (cut / f"{NAME}.exe").write_bytes(b"MZ")
+    assert run(setup_exe, "/S", f"--dir={cut}", "--no-launch", *where["common"]) == (0, "")
+    assert (cut / "app" / "mlgallery" / "__init__.py").is_file() and (cut / "python" / "python.exe").is_file()
+
+
 def test_only_the_gallerys_own_data_is_deleted(setup_exe, where, tmp_path):
     """A data folder that holds other things too (MLG_DATA can be any folder): those stay, and so does the folder."""
     d, data = where["dir"], where["data"]
     assert run(setup_exe, "/S", f"--dir={d}", "--no-launch", *where["common"]) == (0, "")
-    for p in ("library.db", "library.db-wal", "settings.json", "libraries.json", "thumbs/ab/x.webp", "backups/library-2026-01-01.db", "webview/x", "photo.jpg", "My things/a.txt"):
+    for p in ("library.db", "library.db-wal", "settings.json", "libraries.json", "thumbs/ab/x.webp", "backups/library-2026-01-01.db", "webview/x",
+              "tailscale-cert/pc.example.ts.net.key", "photo.jpg", "My things/a.txt"):
         (data / p).parent.mkdir(parents=True, exist_ok=True)
         (data / p).write_text("x")
     assert run(str(d / "uninstall.exe"), "/S", "--delete-data", f"--data={data}", *where["common"]) == (0, "")

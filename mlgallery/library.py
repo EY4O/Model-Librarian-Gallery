@@ -267,6 +267,8 @@ class Library:
             self._queue = [q for q in self._queue if q != folder_id]
         self.watcher.remove(int(folder_id))
         with self.db.write() as c:
+            # (its sidecars stay beside its files: forgotten first, or they'd be taken for those of files deleted for good)
+            c.execute("DELETE FROM xmp_written WHERE file_id IN (SELECT id FROM files WHERE folder_id=?)", (int(folder_id),))
             return c.execute("DELETE FROM folders WHERE id=?", (int(folder_id),)).rowcount > 0
 
     # ---------------------------------------------------------------- scanning

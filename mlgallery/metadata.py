@@ -280,7 +280,7 @@ def backfill_prompt_tags(db) -> int:
     return len(rows)
 
 
-PARSER = "2"  # raised when recipe_parse.py understands workflows it didn't: those already in the index are read again
+PARSER = "3"  # raised when recipe_parse.py understands workflows it didn't: those already in the index are read again
 
 
 def reread_stored(db, stop=None) -> int:

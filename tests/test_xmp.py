@@ -153,6 +153,63 @@ def test_a_change_made_while_writing_is_written_next(lib, made, tmp_path, monkey
     assert xmp.read(str(tmp_path / "g" / "f0.png")) == {"rating": 5}
 
 
+def test_a_folder_taken_out_of_the_library_keeps_its_sidecars(lib, made, tmp_path, monkeypatch):
+    g, side = tmp_path / "g", tmp_path / "g" / "f0.png.xmp"
+    binned = []
+    monkeypatch.setattr(send2trash, "send2trash", binned.append)
+    lib.settings.update({"xmp_sidecars": True})
+    bulk.apply(lib.db, [made["f0.png"]], "rate", 5)
+    bulk.apply(lib.db, [made["f0.png"]], "tag", ["dusk", "coast"])
+    drain(lib)
+    was = side.read_bytes()
+    assert lib.remove_folder(lib.folders()[0]["id"])
+    drain(lib)
+    assert binned == [] and side.read_bytes() == was
+    # added again: a first mark is added to what the sidecar has, and bringing in finds all of it
+    again = read_all(lib, lib.add_folder(str(g)))
+    bulk.apply(lib.db, [again["f0.png"]], "favorite", True)
+    drain(lib)
+    assert xmp.read(str(g / "f0.png")) == {"rating": 5, "tags": ["coast", "dusk"]} and b"Favorite" in side.read_bytes()
+    assert xmp.bring_in(lib)["rated"] == 1 and lib.info(again["f0.png"])["rating"] == 5
+
+
+def test_a_sidecar_the_index_knows_nothing_of_is_added_to(lib, made, tmp_path):
+    """One of the Gallery's own, from another PC or an index since lost: nothing in it is written over, or taken for ours."""
+    g, side, fid = tmp_path / "g", tmp_path / "g" / "f0.png.xmp", made["f0.png"]
+    side.write_bytes(xmp.render({"rating": 5, "tags": ["dusk"], "characters": ["Mira"], "note": "keep\nthis", "favorite": True, "picked": True}))
+    kept = {"rating": 5, "tags": ["dusk", "Mira"], "note": "keep\nthis"}
+    lib.settings.update({"xmp_sidecars": True})
+    bulk.apply(lib.db, [fid], "tag", "found")
+    drain(lib)
+    assert xmp.read(str(g / "f0.png")) == {**kept, "tags": ["dusk", "Mira", "found"]}
+    bulk.apply(lib.db, [fid], "tag", "second")  # (nor by the change after, when there's a record of it)
+    drain(lib)
+    bulk.apply(lib.db, [fid], "untag", ["found", "second"])  # (nothing to say any more: only what was put in goes)
+    drain(lib)
+    data = side.read_bytes()
+    assert xmp.read(str(g / "f0.png")) == kept and b"Favorite" in data and b"Picked" in data and b"Characters|Mira" in data
+    # brought in, it's ours: cleared here, it's cleared there
+    assert xmp.bring_in(lib) == {"read": 1, "rated": 1, "tagged": 1, "noted": 1}
+    drain(lib)
+    bulk.apply(lib.db, [fid], "rate", 0)
+    bulk.apply(lib.db, [fid], "untag", ["dusk", "Mira"])
+    drain(lib)
+    assert xmp.read(str(g / "f0.png")) == {"note": "keep\nthis"}
+
+
+def test_a_note_of_several_lines_is_cleared_there_too(lib, made, tmp_path):
+    side = tmp_path / "g" / "f0.png.xmp"
+    lib.settings.update({"xmp_sidecars": True})
+    with lib.db.write() as c:
+        c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'user')", (made["f0.png"], "one\r\ntwo"))
+    drain(lib)
+    assert xmp.read(str(tmp_path / "g" / "f0.png")) == {"note": "one\ntwo"}
+    with lib.db.write() as c:
+        c.execute("DELETE FROM file_notes")
+    drain(lib)
+    assert not side.exists()
+
+
 def test_bring_in(lib, made, tmp_path):
     g = tmp_path / "g"
     (g / "f0.png.xmp").write_bytes(xmp.render({"rating": 5, "tags": ["sunset"], "note": "from Lightroom"}))

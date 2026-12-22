@@ -122,9 +122,9 @@ function follow(path, st, doing, said, after = null, heed = () => false) {  // (
     t.remove();
     if (st.state === "failed") return toast(st.error || "It didn't work.", true);
     const failed = st.failed?.length ? ` ${plural(st.failed.length, "file")} couldn't be: ${st.failed[0].name}, ${st.failed[0].error}.` : "";
-    const text = `${st.state === "stopped" ? "Stopped: " : ""}${said(st)}${failed}`;
-    if (heed(st)) showToast(h("div.toast" + (failed ? ".err" : ""), { role: "alert" }, text), 30_000);
-    else toast(text, !!failed);
+    const did = `${st.state === "stopped" ? "Stopped: " : ""}${said(st)}${failed}`;
+    if (heed(st)) showToast(h("div.toast" + (failed ? ".err" : ""), { role: "alert" }, did), 30_000);
+    else toast(did, !!failed);
     if (after) after(st);
   };
   text.textContent = st.total ? `${doing} ${plural(st.total, "file")}…` : `${doing}…`;

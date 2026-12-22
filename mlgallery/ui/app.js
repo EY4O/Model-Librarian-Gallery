@@ -3,7 +3,7 @@
 // scrolls the same at 200 files or 250,000. Day headings come from a per-day count (one small request),
 // so every tile's place is known without fetching the pages above it.
 
-import { $, KINDS, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, closeMenu, copyText, dayLabel, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, sameName, showToast, stars, store, toast, who } from "./util.js";
+import { $, KINDS, allOf, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, closeMenu, copyText, dayLabel, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, sameName, showToast, stars, store, toast, who } from "./util.js";
 import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
@@ -719,8 +719,10 @@ async function editSmart(a = null, rules = null) {
 }
 
 function saveSearch() {
-  const q = queryString();
-  if (q) editSmart(null, { match: "all", is: true, rules: [{ field: "search", op: "matches", value: q }] });
+  // (the chips and what's typed as two rules when there's an OR in it: in one, the OR would let its other side past the chips)
+  const chips = state.chips.map(chipText).join(" "), typed = state.text.trim();
+  const parts = /(^|[\s(])OR(?=[\s)]|$)/.test(typed) ? [chips, typed].filter(Boolean) : [queryString()].filter(Boolean);
+  if (parts.length) editSmart(null, { match: "all", is: true, rules: parts.map((value) => ({ field: "search", op: "matches", value })) });
 }
 
 async function newAlbum() {
@@ -1020,7 +1022,8 @@ function query(path, offset) {
 }
 
 // the search, plus what the view itself filters by (an album)
-const viewQuery = () => [state.view === "album" ? `album:${quote(state.album)}` : "", state.sub ? `path:${quote(state.sub)}` : "", queryString()].filter(Boolean).join(" ");
+const viewFilter = () => [state.view === "album" ? `album:${quote(state.album)}` : "", state.sub ? `path:${quote(state.sub)}` : ""];
+const viewQuery = () => allOf(...viewFilter(), ...state.chips.map(chipText), state.text);
 
 function loadPage(p) {
   if (state.pages.has(p)) return Promise.resolve();
@@ -1706,12 +1709,11 @@ function showEmpty() {
 
 // how many the view would show with one part of the search taken away (a chip's place, or "text" for the words)
 async function countWithout(skip) {
-  const rest = [...state.chips.filter((_, j) => j !== skip).map(chipText), skip === "text" ? "" : state.text.trim()];
   const q = new URLSearchParams({ offset: 0, limit: 1, sort: sortFor() });
   if (state.view === "random") q.set("seed", state.seed);
   if (state.folder) q.set("folder", state.folder);
   if (state.kind) q.set("kind", state.kind);
-  const text = [state.view === "album" ? `album:${quote(state.album)}` : "", state.sub ? `path:${quote(state.sub)}` : "", ...rest].filter(Boolean).join(" ");
+  const text = allOf(...viewFilter(), ...state.chips.filter((_, j) => j !== skip).map(chipText), skip === "text" ? "" : state.text);
   if (text) q.set("q", text);
   return (await api(`/files?${q}`).catch(() => ({ total: 0 }))).total || 0;
 }

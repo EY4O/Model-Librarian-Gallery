@@ -26,7 +26,8 @@ def album_id(c, name: str, create: bool = True, strict: bool = False) -> int | N
 
 
 def apply(db, ids, action: str, value=None) -> dict:
-    if isinstance(value, (list, dict)):
+    names = action in ("tag", "untag") and isinstance(value, list) and all(isinstance(v, str) for v in value)  # (several at once)
+    if isinstance(value, (list, dict)) and not names:
         raise fileops.OpError("The value is a number or a name.")
     ids = [int(i) for i in list(ids)[:MAX]]
     if not ids:

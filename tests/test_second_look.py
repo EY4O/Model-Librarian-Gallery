@@ -293,6 +293,27 @@ def test_a_year_is_a_date():
     assert search._date_span("0000") is None and search._date_span("9999") is None
 
 
+def test_animatediffs_motion_module_isnt_the_model():
+    """(ComfyUI-Model-Librarian's own tests have the rest of the reader's cases.) And a styler's negative isn't the prompt."""
+    import json
+    from mlgallery import metadata
+
+    def n(kind, **inputs):
+        return {"class_type": kind, "inputs": inputs}
+    ks = dict(seed=1, steps=20, cfg=7, sampler_name="euler", scheduler="normal", denoise=1, latent_image=["5", 0])
+    g = {"4": n("CheckpointLoaderSimple", ckpt_name="real_checkpoint.safetensors"), "5": n("EmptyLatentImage", width=512, height=512, batch_size=16),
+         "6": n("CLIPTextEncode", text="a fox", clip=["4", 1]), "7": n("CLIPTextEncode", text="blurry", clip=["4", 1]),
+         "9": n("ADE_AnimateDiffLoaderGen1", model=["4", 0], model_name="mm_sd_v15_v2.ckpt", beta_schedule="sqrt_linear (AnimateDiff)"),
+         "3": n("KSampler", model=["9", 0], positive=["6", 0], negative=["7", 0], **ks)}
+    got = metadata.made({"prompt": json.dumps(g)})
+    assert got["model"] == "real_checkpoint" and got["positive"] == "a fox" and got["negative"] == "blurry"
+    assert "mm_sd_v15_v2" not in [u["name"] for u in got["uses"] if u["kind"] in ("checkpoint", "unet")]
+    g["20"] = n("SDXLPromptStylerAdvanced", text_positive_g="a boat at dawn", text_positive_l="a boat", text_negative="watermark", style="base")
+    g["6"]["inputs"]["text"], g["7"]["inputs"]["text"] = ["20", 0], ["20", 1]
+    got = metadata.made({"prompt": json.dumps(g)})
+    assert (got["positive"], got["negative"]) == ("a boat at dawn", "watermark")
+
+
 def test_workflows_in_the_index_are_read_again_by_a_newer_parser(lib, media, monkeypatch):
     """From the copy in the index: the file isn't opened, what you marked stays, and it's done once."""
     import json, random, zlib

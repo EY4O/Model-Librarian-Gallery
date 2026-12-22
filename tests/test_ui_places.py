@@ -139,6 +139,95 @@ def test_culling_skips_nothing_and_leaves_no_hidden_selection(server):
     asyncio.run(go())
 
 
+def test_an_or_stays_in_the_view_it_is_typed_in(server):
+    """In an album, with a filter, on the phone: what an OR finds, and what Select all takes, is in there."""
+    url, api, g = server
+    ids = {i["name"]: i["id"] for i in api("/files")["items"]}
+    api("/ops/bulk", {"selection": [ids["p00.png"], ids["p05.png"]], "action": "album", "value": "Trip"})
+    api("/ops/bulk", {"selection": [ids["p01.png"], ids["p05.png"]], "action": "favorite", "value": True})
+    names = "[...document.querySelectorAll('.tile')].map(t => t.getAttribute('aria-label')).join()"
+
+    async def go():
+        async with Edge(url, 1300, 850) as e:
+            await e.wait(f"document.querySelectorAll('.tile').length === {N}")
+            await e.js("[...document.querySelectorAll('#albums .nav-item')].find(a => a.textContent.includes('Trip')).click(); true")
+            await e.wait("document.querySelectorAll('.tile').length === 2")
+            for typed in ("p00 OR p01 OR p02", "p00) OR p01 OR p02", '"p00" OR (p01 OR p02'):  # (a bracket or quote left open too)
+                await search(e, typed)
+                await e.wait("document.getElementById('count').textContent === '1 match'")
+                await e.wait(names + ".includes('p00')")
+            await e.key("a", ctrlKey=True)
+            await e.wait("!document.getElementById('selbar').hidden")
+            assert "1 " in await e.js("document.querySelector('.sel-n').textContent")
+            await e.key("Escape")
+            # everything, favourites only
+            await e.click("#view-all")
+            await e.click("#f-fav")
+            await search(e, "p01 OR p02 OR p03")
+            await e.wait("document.getElementById('count').textContent === '1 match'")
+            await e.wait(names + ".includes('p01')")
+            # saved: the filter and what's typed are a rule each, so it holds there too
+            await e.click("#save-search")
+            await e.wait("document.querySelector('dialog[open]')")
+            values = await e.js("[...document.querySelectorAll('dialog[open] input')].map(i => i.value)")
+            assert "is:fav" in values and "p01 OR p02 OR p03" in values, values
+            assert not await e.js("window.__errors.length"), await e.js("window.__errors")
+        async with Edge(url.replace("/?t=", "/m?t="), 390, 844) as e:
+            await e.wait(f"document.querySelectorAll('.p-tile').length === {N}")
+            await e.js("[...document.querySelectorAll('.p-bar .p-tab')].find(b => b.innerText === 'Browse').click(); true")
+            await e.wait("document.querySelector('.p-browse')?.innerText.includes('Trip')")
+            await e.js("[...document.querySelectorAll('.p-browse button')].find(b => b.innerText.includes('Trip')).click(); true")
+            await e.wait("document.querySelectorAll('.p-tile').length === 2")
+            await e.js("[...document.querySelectorAll('.p-bar .p-tab')].find(b => b.innerText === 'Search').click(); true")
+            await e.wait("document.querySelector('.p-search')")
+            await e.js("const q = document.querySelector('.p-search'); q.value = 'p00 OR p01 OR p02'; q.dispatchEvent(new Event('input')); true")
+            await e.wait("document.querySelectorAll('.p-tile').length === 1")
+    asyncio.run(go())
+
+
+def test_tagging_several_from_the_dialog(server):
+    url, api, g = server
+
+    async def go():
+        async with Edge(url, 1300, 850) as e:
+            await e.wait(f"document.querySelectorAll('.tile').length === {N}")
+            for mode, typed, left in (("tag", "dusk, coast", 2), ("untag", "coast", 0)):
+                await tick(e, "p01", "p02")
+                await e.wait("!document.getElementById('selbar').hidden")
+                await e.js("[...document.querySelectorAll('#selbar .btn')].find(b => b.textContent.startsWith('Tag')).click(); true")
+                await e.wait("document.querySelector('dialog[open] input[aria-label=Tags]')")
+                await e.js(f"""const d = document.querySelector('dialog[open]'); d.querySelector('select').value = '{mode}';
+                    d.querySelector('input[aria-label=Tags]').value = '{typed}'; d.querySelector('button[type=submit]').click(); true""")
+                await e.wait(f"[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('{'Tagged' if mode == 'tag' else 'Untagged'} 2 files'))")
+                assert api("/files?q=tag:dusk")["total"] == 2 and api("/files?q=tag:coast")["total"] == left
+                await e.key("Escape")
+            assert not await e.js("window.__errors.length"), await e.js("window.__errors")
+    asyncio.run(go())
+
+
+def test_an_export_that_takes_a_while_says_when_its_done(server):
+    """Looked at while it runs (more than once), then what it did, and what couldn't be."""
+    url, api, g = server
+    slow = """const real = window.fetch; let n = 0; const st = {state: 'running', done: 1, total: 3, written: 2, dest: 'X:/out', lost: 0, failed: []};
+        window.fetch = (u, o) => String(u).split('?')[0] === '/api/export' ? Promise.resolve(new Response(JSON.stringify((o?.method || 'GET') === 'POST' || ++n < 3 ? st
+            : {...st, state: 'done', done: 3, failed: [{name: 'p01.png', error: 'it is in use'}]}), {headers: {'Content-Type': 'application/json'}})) : real(u, o);"""
+
+    async def go():
+        async with Edge(url, 1300, 850, init=slow) as e:
+            await e.wait(f"document.querySelectorAll('.tile').length === {N}")
+            await tick(e, "p01", "p02")
+            await e.wait("!document.getElementById('selbar').hidden")
+            await e.click('#selbar button[aria-label="More"]')
+            await e.wait("document.querySelector('.menu-item')")
+            await e.js("[...document.querySelectorAll('.menu-item')].find(b => b.textContent.includes('Export')).click(); true")
+            await e.wait("document.querySelector('dialog[open] input[aria-label=Folder]')")
+            await e.js("const d = document.querySelector('dialog[open]'); d.querySelector('input[aria-label=Folder]').value = 'X:/out'; d.querySelector('button[type=submit]').click(); true")
+            await e.wait("document.querySelector('.toast.job')?.textContent.includes('Exporting 1 of 3 files')")
+            await e.wait("[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Exported 2 files to out.') && t.textContent.includes('p01.png, it is in use'))")
+            assert not await e.js("!!document.querySelector('.toast.job') || window.__errors.length")
+    asyncio.run(go())
+
+
 def test_the_marking_keys_and_ctrl_z(server):
     url, api, g = server
 

@@ -24,6 +24,9 @@ r"""The search box: free text plus filters, turned into SQL.
     has:note  has:url  has:album  has:negative   tag:dusk* (a tag beginning so)  cfg:5-7
     (lora:aurelia OR lora:bellamy) rating:>=4   -(tag:wip OR tag:draft)   brackets group, OR (in capitals) is either one
 
+Several lines are several searches, all of which must hold: the window sends the view's own filter (its album, its
+subfolder, the filters set as chips) on lines before what's typed, so an OR typed there stays within them.
+
 Unknown keys are treated as text. Every value is passed as a parameter, never pasted into the SQL.
 """
 from __future__ import annotations
@@ -142,7 +145,11 @@ def build(q: str, db=None, _depth: int = 0) -> tuple[list[str], list]:
     """-> (SQL conditions on files f, their parameters). Each filter picks its files with one indexed lookup
     (f.id IN (...)), never a lookup per file, so they stay quick on a big library. Without `db` (tests of the
     grammar) names aren't resolved and matching uses LIKE. Brackets and OR (search grouped) are worked out
-    here; a plain search is the filters one after another, as it always was."""
+    here; a plain search is the filters one after another, as it always was. Each line is a search of its own."""
+    lines = [x for x in (q or "").split("\n") if x.strip()]
+    if len(lines) > 1:
+        parts = [build(x, db, _depth) for x in lines]
+        return [w for where, _ in parts for w in where], [a for _, args in parts for a in args]
     items = _lex(q)
     if all(it[0] == "t" for it in items):
         return _flat([it[1] for it in items], db, _depth)
