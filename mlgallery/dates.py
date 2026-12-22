@@ -22,6 +22,7 @@ import threading
 import time
 from datetime import datetime
 
+from . import pics
 from .later import Later, passing
 
 EARLIEST = 1980  # anything before is a camera that was never set (1970, 0000) rather than a date
@@ -61,8 +62,7 @@ def _exif_time(v) -> float | None:
 
 def from_image(path: str) -> float | None:
     """The EXIF date a picture was taken, if it has one."""
-    from PIL import Image
-    with Image.open(path) as im:
+    with pics.open(path) as im:
         if im.format == "PNG" and "exif" not in im.info:
             return None  # (a generation's PNG: no camera EXIF, and looking past its pixels means decoding them all)
         exif = im.getexif()

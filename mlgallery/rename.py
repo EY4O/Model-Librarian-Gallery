@@ -162,7 +162,11 @@ def apply(db, ids, pattern: str, start: int = 1) -> dict:
 def undo(db, data) -> dict:
     back, failed, wait = 0, [], inuse.Patience()
     for it in reversed(data):
-        if _move(db, it, wait, back=True):
+        with db.read() as c:
+            cur = c.execute("SELECT folder_id, rel FROM files WHERE id=?", (it["id"],)).fetchone()
+        if cur and cur["folder_id"] == it["folder"] and cur["rel"] == it["from_rel"]:
+            back += "with" not in it  # back already (an earlier try that undid part of it)
+        elif _move(db, it, wait, back=True):
             back += "with" not in it
         else:
             failed.append(it["id"])

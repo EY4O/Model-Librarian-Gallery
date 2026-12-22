@@ -109,7 +109,7 @@ class Watcher:
         rel = os.path.relpath(path, folder["path"]).replace("\\", "/")
         if rel.startswith("../") or rel == "." or any(scan.skip_dir(p, bool(self.lib.settings.get("skip_eagle"))) for p in rel.split("/")):
             return
-        if scan.is_empty_dir(path):
+        if scan.is_empty_dir(path) and not scan.is_link(path):
             with self.lib.db.write() as c:
                 c.execute("INSERT OR IGNORE INTO dirs (folder_id, rel) VALUES (?, ?)", (folder["id"], rel))
 
@@ -146,9 +146,18 @@ class Watcher:
                     continue
                 self._pending.pop((fid, rel), None)
             ready.setdefault(fid, []).append(rel)
+        eagle, later = bool(self.lib.settings.get("skip_eagle")), []
         for fid, rels in ready.items():
             try:
-                scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=bool(self.lib.settings.get("skip_eagle")))
+                counts = scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=eagle, settle=False)
+                later += [(fid, counts["later"])] if counts.get("later") else []
+            except Exception:
+                continue
+            self.lib.thumbs.nudge()
+            self.lib.meta.nudge()
+        for fid, rels in later:  # (another picture under a known name: once the other folders have been looked at too)
+            try:
+                scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=eagle)
             except Exception:
                 continue
             self.lib.thumbs.nudge()

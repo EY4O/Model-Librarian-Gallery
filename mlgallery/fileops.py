@@ -501,6 +501,7 @@ def empty(db, ids=None) -> dict:
     shown = sum(1 for i in gone if i not in videos)  # a Live Photo counts as one
     if gone or backups:
         with db.write() as c:
+            scan.keep_last_id(c)
             c.executemany("DELETE FROM files WHERE id=?", [(i,) for i in gone])
             what = [f"{shown:,} file{'s' if shown != 1 else ''} from the Trash"] if gone else []
             what += [f"{backups} original{'s' if backups != 1 else ''} kept for undoing edits"] if backups else []
@@ -589,6 +590,15 @@ def undo(db, op_id: int) -> dict:
         ids = [it["id"] for it in data]
         with db.read() as c:
             states = {r[0]: r[1] for r in c.execute(f"SELECT id, missing FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
+            if any(i not in states for i in ids):  # (their folder taken out of the library and added again: they're other records now)
+                now = {r[0]: r[1] for r in c.execute("SELECT trash_rel, id FROM files WHERE missing=2")}
+                ids = [it["id"] if it["id"] in states else now.get(it.get("trash_rel"), it["id"]) for it in data]
+                found = set(now.values())
+                states.update({i: 2 for i in ids if i in found})
+            folders = {int(it.get("folder") or 0) for it in data}
+            away = not states and not c.execute(f"SELECT 1 FROM folders WHERE id IN ({','.join(map(str, folders))})").fetchone()
+        if away:
+            raise OpError("Their folder isn't in the library any more: add it again, and they're in its Trash.")
         r = restore(db, ids, as_op=False)
         back = sum(1 for i in ids if states.get(i) in PRESENT)  # put back already
         result = {"undone": r["restored"] + back, "failed": [f["id"] for f in r["failed"]], "gone": [i for i in ids if i not in states]}

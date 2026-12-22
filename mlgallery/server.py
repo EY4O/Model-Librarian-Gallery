@@ -450,9 +450,25 @@ async def remote_start(app) -> str | None:
     allows it), or the home network's address. Until one's chosen, Tailscale when it's installed here. -> why it
     couldn't, or None (remote.NEED_WIFI_OK: Home Wi-Fi hasn't been agreed to yet). One start or stop at a time."""
     async with app[REMOTE]["lock"]:
+        if not app[LIB].settings.get("remote"):  # (turned off while this start waited its turn)
+            return None
+        if app[REMOTE]["sites"] and not _listening(app):  # (its port was closed under it)
+            await _remote_stop(app)
         why = await _remote_start(app)
         app[REMOTE]["why"] = why if why and why != remote.NEED_WIFI_OK else None  # (for Settings to say)
         return why
+
+
+def _listening(app) -> bool:
+    """Is a port really open for phones and tablets?"""
+    return any(s.fileno() != -1 for site in app[REMOTE]["sites"] for s in (site._server.sockets if site._server else ()))
+
+
+def _keep_trying(app) -> None:
+    """Turned on away from home: listening by itself once the PC is back there."""
+    boot = app[REMOTE]["boot"]
+    if app[REMOTE]["away"] and (not boot or boot.done()):
+        app[REMOTE]["boot"] = asyncio.get_running_loop().create_task(_remote_boot(app, wait=True))
 
 
 async def _remote_start(app) -> str | None:
@@ -581,16 +597,18 @@ async def _follow_lan(app, hosts: set) -> None:
         await asyncio.sleep(FOLLOW)
         now = {a["ip"] for a in await asyncio.to_thread(remote.addresses) if a["kind"] == "home"}
         away = await asyncio.to_thread(remote.elsewhere, app[LIB].settings.get("remote_wifi_net"))
-        if (away or (now and now != hosts)) and app[LIB].settings.get("remote"):
+        if (away or (now and now != hosts) or not _listening(app)) and app[LIB].settings.get("remote"):
             await remote_stop(app)
             app[REMOTE]["boot"] = asyncio.get_running_loop().create_task(_remote_boot(app))  # (which asks until it can)
             return
 
 
-async def _remote_boot(app) -> None:
+async def _remote_boot(app, wait: bool = False) -> None:
     """Phone and tablet was on when the Gallery started (or the network changed): listening again, asked again while
     Tailscale or the network is still coming up (at sign-in, say), or the PC is away from home: often at first, then now and then."""
     n = 0
+    if wait:  # (tried just now)
+        await asyncio.sleep(FOLLOW / 4)
     while app[LIB].settings.get("remote"):
         why = await remote_start(app)
         if not why or not ("Tailscale isn't running" in why or "isn't on a home network" in why or (why == remote.NEED_WIFI_OK and app[REMOTE]["away"])):
@@ -617,7 +635,7 @@ def _remote_view(request) -> dict:
         addrs = [{"ip": host, "kind": "tailscale", "url": f"{'https' if https else 'http'}://{host}:{port}/"}] if host else []
     else:
         addrs = [dict(a, url=f"http://{a['ip']}:{port}/") for a in remote.addresses() if a["kind"] == "home"]
-    return {"on": bool(lib.settings.get("remote")), "running": bool(R["sites"]), "port": port, "devices": app[DEVICES].list(),
+    return {"on": bool(lib.settings.get("remote")), "running": _listening(app), "port": port, "devices": app[DEVICES].list(),
             "mode": mode, "chosen": lib.settings.get("remote_mode") in ("tailscale", "wifi"), "wifi_ok": bool(lib.settings.get("remote_wifi_ok")) and not R["away"], "away": bool(R["away"]),
             "tailscale": {"found": bool(st), "installed": bool(tailnet.cli()), "name": st and st.get("name"), "login": st and st.get("login"),
                           "tagged": bool(st and st.get("tagged")), "https_possible": bool(st and st.get("https"))},
@@ -641,7 +659,9 @@ async def remote_switch(app, on: bool) -> str | None:
         await remote_stop(app)
         return None
     why = await remote_start(app)
-    if why and why != remote.NEED_WIFI_OK:
+    if why == remote.NEED_WIFI_OK:
+        _keep_trying(app)
+    elif why:
         await asyncio.to_thread(lib.settings.update, {"remote": False})
     return why
 
@@ -676,11 +696,13 @@ async def remote_set(request):
         return _err("Home Wi-Fi is unencrypted: agree to it first.", 409)
     await asyncio.to_thread(lib.settings.update, patch)
     again = {"remote_port", "remote_mode", "remote_https", "remote_wifi_ok"} & set(patch)
-    if app[REMOTE]["sites"] and (again or patch.get("remote") is False):
+    if again or patch.get("remote") is False:  # (one still starting too: this waits for it)
         await remote_stop(app)
     if lib.settings.get("remote") and (again or patch.get("remote") is True):  # (Dismiss, say, starts and stops nothing)
         why = await remote_start(app)
-        if why and why != remote.NEED_WIFI_OK:
+        if why == remote.NEED_WIFI_OK:
+            _keep_trying(app)
+        elif why:
             await asyncio.to_thread(lib.settings.update, {"remote": False})
             return _err(why, 409)
     return web.json_response(await asyncio.to_thread(_remote_view, request))

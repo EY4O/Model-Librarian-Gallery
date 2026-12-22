@@ -7,8 +7,6 @@ export const $ = (id) => document.getElementById(id);
 export const lib = { kinds: null, recipes: null };  // (recipes: how many, while Recipes are on)
 export const has = (kind) => (lib.kinds || ["ai"]).includes(kind);  // not asked yet: as before, AI generations
 export const aiOnly = () => !lib.kinds || lib.kinds.join() === "ai";
-// what one file is, from what's been read of it (as the server's library.FILE_IS): generation data, else a date taken, else neither
-export const fileIs = (f) => (f.meta === 1 ? "ai" : f.taken ? "photo" : "illustration");
 export const KINDS = [
   ["ai", "AI generations", "Images and videos you generate: what made each one, models and LoRAs, characters."],
   ["photos", "Photos", "Pictures from your phone or camera, and scans: grouped by the day they were taken, with People."],
@@ -106,8 +104,16 @@ export const initial = (name) => {
 // an empty screen's picture: one of the app's own icons, large and quiet, over what the screen would hold
 export const emptyArt = (name) => h("span.empty-art", { "aria-hidden": "true" }, icon(name));
 
+// fetch, with no answer at all (the Gallery's closed, or this device isn't on its network) said in plain words, not the
+// browser's "Failed to fetch": such an error has `offline`, one the Gallery answered with has `status` (api)
+export async function reach(url, opts) {
+  try { return await fetch(url, opts); } catch (e) {
+    throw Object.assign(new Error("The Gallery isn't answering. Is it still open on the PC?"), { offline: true, cause: e });
+  }
+}
+
 export async function api(path, { method = "GET", body } = {}) {
-  const res = await fetch("/api" + path, {
+  const res = await reach("/api" + path, {
     method, headers: { "X-MLG-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -116,6 +122,20 @@ export async function api(path, { method = "GET", body } = {}) {
   if (!res.ok) throw Object.assign(new Error((data && data.error) || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
+
+// a page that couldn't be fetched: one still empty says so, with a way to try again (`again` draws it), never blank; one
+// that's showing something keeps it, with the message beside it (`stale`: not when what it shows is over and done with)
+export function cantLoad(root, e, again, { stale = false } = {}) {
+  if (!root.isConnected) return;  // (you've gone on to another page meanwhile)
+  const was = root.querySelector(":scope > .cant-load");
+  if (was || (root.childElementCount && !stale)) toast(e.message, true);
+  if (root.childElementCount && !was && !stale) return;
+  const retry = h("button.btn.primary", { type: "button", onclick: () => { retry.disabled = true; again(); } }, "Try again");
+  root.replaceChildren(h("div.c-empty.cant-load", { role: "alert" }, emptyArt("rescan"), h("h2", {}, "Couldn't load this."), h("p", {}, e.message), retry));
+  if (was) retry.focus();
+}
+
+export const SEL_MAX = 20000;  // files one action takes at most (fileops.MAX_ITEMS): Select all says so in a bigger view
 // a view's own filters and what's typed in the search box, as one search: each on a line of its own, and all of them must
 // hold (search.py), so an OR, a bracket or a quote left open in what's typed can't reach past the view
 export const allOf = (...parts) => parts.map((p) => String(p || "").replace(/\s*\n\s*/g, " ").trim()).filter(Boolean).join("\n");

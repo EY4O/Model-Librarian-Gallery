@@ -14,7 +14,7 @@ import time
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, inuse, scan
+from . import fileops, inuse, pics, scan
 from .fileops import OpError
 
 EDITABLE = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tif", ".tiff"}
@@ -26,7 +26,7 @@ def _edited(src: str, rotate: int, flip: bool, crop, of=None) -> tuple[Image.Ima
     """The picture as the viewer showed it (EXIF orientation applied), flipped, then turned clockwise, then cropped.
     `of`: the size the crop was measured on (the viewer's picture, turned): scaled to the real one, so a crop
     made on a preview (HEIC, TIFF) or on a picture saved smaller meanwhile lands in the same place."""
-    with Image.open(src) as im:
+    with pics.open(src) as im, pics.room(im):
         if getattr(im, "n_frames", 1) > 1:
             raise OpError("Animated pictures can't be edited here.")
         info, fmt = dict(im.info), im.format
@@ -96,7 +96,7 @@ def _refresh(db, fid: int, path: str) -> str:
     """The index follows the new bytes: a new fingerprint (-> it), so a new thumbnail; metadata read again."""
     size = os.path.getsize(path)
     fp = scan.fingerprint(path, size)
-    with Image.open(path) as im:
+    with pics.open(path) as im:
         w, h = im.size
     with db.write() as c:
         c.execute("UPDATE files SET size=?, fp=?, width=?, height=?, thumb=0, meta=0, phash=NULL, look=NULL, colors=0 WHERE id=?",
@@ -123,7 +123,12 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
     st = os.stat(src)
     if of is not None and (not isinstance(of, (list, tuple)) or len(of) != 2):
         raise OpError("A crop's size is [width, height].")
-    im, info, fmt = _edited(src, rotate, bool(flip), crop, of)
+    if not copy and not os.access(src, os.W_OK):
+        raise OpError(f"{r['name']} is read-only: save an edited copy instead, or take Read-only off in its Properties in Explorer.")
+    try:
+        im, info, fmt = _edited(src, rotate, bool(flip), crop, of)
+    except pics.TooBig as ex:
+        raise OpError(str(ex))
     folder = {"id": r["folder_id"], "path": r["root"]}
     if copy:
         parent = "/".join(r["rel"].split("/")[:-1])
@@ -160,8 +165,8 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
     try:
         inuse.Patience(denied=True)(_over, src, src + ".mlg-edit")
     except OSError as ex:  # (nothing changed: neither the edit nor the copy kept for undoing it stays behind)
-        os.remove(src + ".mlg-edit")
-        os.remove(backup)
+        fileops.remove(src + ".mlg-edit")
+        fileops.remove(backup)
         fileops._tidy_trash(r["root"], backup_rel)
         raise OpError(f"Windows wouldn't replace {r['name']} (is it open in another program?): {ex.strerror or ex}")
     os.utime(src, (st.st_atime, st.st_mtime))

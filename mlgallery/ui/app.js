@@ -3,7 +3,7 @@
 // scrolls the same at 200 files or 250,000. Day headings come from a per-day count (one small request),
 // so every tile's place is known without fetching the pages above it.
 
-import { $, KINDS, allOf, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, closeMenu, copyText, dayLabel, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, sameName, showToast, stars, store, toast, who } from "./util.js";
+import { $, KINDS, allOf, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, closeMenu, copyText, dayLabel, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, reach, sameName, showToast, stars, store, toast, who } from "./util.js";
 import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
@@ -498,7 +498,7 @@ async function copyInRun(entries, loose, f, rel) {
       const { file, sub } = jobs[next++];
       try {
         const q = new URLSearchParams({ sub, name: file.name, mtime: String(file.lastModified / 1000) });
-        const res = await fetch(`/api/folders/${f.id}/copy?${q}`, { method: "POST", headers: { "X-MLG-Token": TOKEN }, body: file });
+        const res = await reach(`/api/folders/${f.id}/copy?${q}`, { method: "POST", headers: { "X-MLG-Token": TOKEN }, body: file });
         const data = await res.json().catch(() => null);
         if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
         ids.push(data.id);
@@ -1106,8 +1106,8 @@ function tileFor(item, had = null) {
     "aria-label": item.name, "aria-description": tileFacts(item) || null, role: "option", "aria-selected": String(isSelected(item)), "aria-setsize": state.total, "aria-posinset": item.__i + 1 });
   el.append(h("span.t-pick", { "aria-hidden": "true", title: "Select (Ctrl+click)",
     onclick: (e) => { e.stopPropagation(); toggleSel(item.__i); } }, icon("check")));
-  if (item.thumb === -1 || item.thumb === -2) {
-    el.append(h("div.ph", {}, item.thumb === -2 ? `${item.name}\n\nVideo posters need ffmpeg` : item.name));
+  if (item.thumb < 0) {
+    el.append(h("div.ph", {}, item.thumb === -2 ? `${item.name}\n\nVideo posters need ffmpeg` : item.thumb === -3 ? `${item.name}\n\nOver 400 megapixels: too big to show here` : item.name));
   } else {
     // the same thumbnail as the tile drawn before this one (its marks or the selection changed): it moves over, already
     // shown, so nothing flashes; else a new one fades in over the picture's main colour (app.css)
@@ -1175,7 +1175,6 @@ function infoLine(item, ext) {
 
 // ---------------------------------------------------------------- the selection
 const isSelected = (item) => state.selAll || state.sel.has(item.id);
-const SEL_MAX = 20000;  // files one action takes at most (fileops.MAX_ITEMS): Select all says so in a bigger view
 const selCount = () => (state.selAll ? Math.min(state.total, SEL_MAX) : state.sel.size);
 const viewSel = () => ({ sort: sortFor(), folder: state.folder, kind: state.kind, q: viewQuery(), seed: state.seed, stacked: stacking() || undefined });
 const selection = () => (state.selAll ? { view: { ...viewSel(), upto: state.selUpto || undefined } } : [...state.sel]);
@@ -1834,7 +1833,6 @@ function openViewer(i) {
   if (wasHidden) { $("v-media").focus({ preventScroll: true }); $("v-panel").scrollTop = 0; }
 }
 
-const folderOf = (item) => state.folders.find((f) => f.id === item.folder_id);
 
 async function loadDetails(item) {
   const gen = ++infoGen;

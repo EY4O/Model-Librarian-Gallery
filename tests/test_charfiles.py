@@ -101,16 +101,6 @@ def test_looks_in_the_extension_folders_added_in_settings(lib, tmp_path):
     assert os.path.normcase(str(other)) in found and os.path.normcase(str(tmp_path / "Pictures")) not in found
 
 
-def test_same_charstore_as_model_librarian():
-    """charstore.py is one file in two repos: the Gallery's copy matches Model Librarian's (when it's beside this one)."""
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    theirs = os.path.join(os.path.dirname(here), "ComfyUI-Model-Librarian", "smf", "charstore.py")
-    if not os.path.isfile(theirs):
-        pytest.skip("ComfyUI-Model-Librarian isn't beside this repo")
-    with open(theirs, "rb") as a, open(os.path.join(here, "mlgallery", "charstore.py"), "rb") as b:
-        assert a.read() == b.read()
-
-
 def test_a_file_that_cant_be_removed_isnt_filed_twice(dirs, monkeypatch):
     ml, ext = dirs
     leave(ext, "nova", {"tag": "nova_(starfall)", "name": "Nova", "mode": "new"})

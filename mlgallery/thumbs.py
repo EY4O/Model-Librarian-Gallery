@@ -14,6 +14,8 @@ import subprocess
 import threading
 import time
 
+from . import pics
+
 BG = (27, 28, 33)  # transparent parts are shown on the grid's own colour
 MAX_RATIO = 4      # a very long image is cropped to 4:1 around its middle, not shrunk to a sliver
 ABSENT_WAIT = 300  # seconds before a file that wasn't there is tried again (a rescan marks it missing meanwhile)
@@ -95,12 +97,13 @@ def _flatten(im):
 
 
 def image_thumb(path: str, size: int) -> bytes:
-    from PIL import Image, ImageOps
-    with Image.open(path) as im:
+    from PIL import ImageOps
+    with pics.open(path) as im:
         im.seek(0)  # an animation: its first frame
         im.draft("RGB", (size * 2, size * 2))  # JPEG: decode at a smaller scale (much faster)
-        im = ImageOps.exif_transpose(im)
-        im = _fit(_flatten(im), size)
+        with pics.room(im):
+            im = ImageOps.exif_transpose(im)
+            im = _fit(_flatten(im), size)
     out = io.BytesIO()
     im.save(out, "WEBP", quality=80, method=4)
     return out.getvalue()
@@ -110,7 +113,7 @@ def jpeg_copy(path: str) -> bytes:
     """A HEIC or TIFF as a full-size JPEG, for a phone's photos (which may not take the file itself): turned upright,
     its colour profile and its EXIF (when it was taken, where) kept."""
     from PIL import Image, ImageOps
-    with Image.open(path) as im:
+    with pics.open(path) as im, pics.room(im):
         im.seek(0)
         src, icc = im.getexif(), im.info.get("icc_profile")  # (read first: turned upright, a TIFF has none left)
         im = _flatten(ImageOps.exif_transpose(im))
@@ -171,13 +174,12 @@ def _hidden() -> dict:
 
 def video_thumb(ffmpeg: str, path: str, size: int, at: float = 1.0) -> bytes:
     """A frame `at` seconds in (or the first one for a very short clip), as a WebP thumbnail."""
-    from PIL import Image
     for t in (at, 0.0):
         r = subprocess.run([ffmpeg, "-v", "error", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
                             "-vf", f"scale='if(lt(iw,ih),{size},-2)':'if(lt(iw,ih),-2,{size})'", "-f", "image2pipe", "-vcodec", "png", "-"],
                            capture_output=True, timeout=60, **_hidden())
         if r.returncode == 0 and r.stdout:
-            with Image.open(io.BytesIO(r.stdout)) as im:
+            with pics.open(io.BytesIO(r.stdout)) as im:
                 im = _fit(_flatten(im), size)
             out = io.BytesIO()
             im.save(out, "WEBP", quality=80, method=4)
@@ -202,7 +204,7 @@ class Thumbnails:
     # ---------------------------------------------------------------- one file
     def make(self, row, size: int | None = None) -> int:
         """Make the thumbnail for a files row (at the thumbnail size, or this one). -> its thumb state (1 made,
-        -1 failed, -2 a video without ffmpeg)."""
+        -1 failed, -2 a video without ffmpeg, -3 a picture over the size opened (pics.LIMIT))."""
         size = size or int(self.settings.get("thumb_size"))
         dest = cache_path(self.dir, row["fp"], size)
         if os.path.isfile(dest):
@@ -228,6 +230,8 @@ class Thumbnails:
             with open(tmp, "wb") as f:
                 f.write(data)
             os.replace(tmp, dest)
+        except pics.TooBig:
+            return -3
         except Exception:
             return -1
         finally:
@@ -269,7 +273,7 @@ class Thumbnails:
         rel = row["trash_rel"] if row["missing"] == 2 and row["trash_rel"] else row["rel"]
         try:
             from PIL import Image, ImageOps
-            with Image.open(os.path.join(row["path"], *rel.split("/"))) as im:
+            with pics.open(os.path.join(row["path"], *rel.split("/"))) as im, pics.room(im):
                 im.seek(0)
                 im = _flatten(ImageOps.exif_transpose(im))
                 im.thumbnail((VIEW_PX, VIEW_PX), Image.LANCZOS)
@@ -296,7 +300,7 @@ class Thumbnails:
         for state, _ in results:
             if state == 1:
                 self.made += 1
-            elif state == -1:
+            elif state in (-1, -3):
                 self.failed += 1
 
     # ---------------------------------------------------------------- the background
@@ -363,7 +367,6 @@ class Thumbnails:
         thumbnail: quick). A file brought in from Eagle already has Eagle's colours."""
         if not ids:
             return
-        from PIL import Image
         from . import colors
         size = int(self.settings.get("thumb_size"))
         with self.db.read() as c:
@@ -372,7 +375,7 @@ class Thumbnails:
         hashes, looks, sets = [], [], []
         for r in rows:
             try:
-                with Image.open(cache_path(self.dir, r["fp"], size)) as im:
+                with pics.open(cache_path(self.dir, r["fp"], size)) as im:
                     if r["phash"] is None:
                         hashes.append((phash(im), r["id"], r["fp"]))
                     if r["look"] is None:

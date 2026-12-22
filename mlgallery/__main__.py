@@ -21,6 +21,7 @@ import webbrowser
 
 from . import APP_NAME, VERSION, libraries, update
 from .library import Library
+from .loop import new_loop
 from .server import serve
 
 _Instance = libraries.Lock  # one Gallery per data folder
@@ -242,7 +243,7 @@ def main(argv=None) -> int:
         subprocess.Popen(cmd, cwd=cwd, close_fds=True,
                          creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
-    loop = asyncio.new_event_loop()
+    loop = new_loop()
     ready = threading.Event()
     info = {}
     hooks = {}  # the server alone has no window to close, so it can't switch libraries or restart

@@ -622,6 +622,7 @@ def undo(db, data) -> dict:
                 if row:
                     c.execute("UPDATE artists SET links=? WHERE id=?", (json.dumps([u for u in json.loads(row[0] or "[]") if u != url]), aid))
             if not was:
+                scan.keep_last_id(c)
                 c.execute("DELETE FROM files WHERE id=?", (it["id"],))
             else:  # the record it took over goes back where it was, missing as it was
                 name = was["rel"].split("/")[-1]

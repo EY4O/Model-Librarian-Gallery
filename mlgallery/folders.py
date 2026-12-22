@@ -156,9 +156,12 @@ def _relocate(db, d: dict, rel: str, t: dict, to: str, how: str, *, record: bool
     case_only = d["id"] == t["id"] and rel.casefold() == to.casefold()
     if os.path.exists(dst) and not case_only:
         raise OpError(f"There's already a folder called {_taken(os.path.dirname(dst), _leaf(to)) or _leaf(to)} there.")
-    with db.read() as c:
-        if not case_only and c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\' LIMIT 1", (t["id"], _like(to))).fetchone():
-            raise OpError(f"The library still has files it remembers in a folder called {_leaf(to)} there (missing, or in the Trash): pick another name.")
+    with db.read() as c:  # (files it remembers there, missing or in the Trash: in the way only if one has the name of one that comes)
+        held = set() if case_only else {r[0].casefold() for r in c.execute("SELECT rel FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'", (t["id"], _like(to)))}
+        if held and any((to + r[0][len(rel):]).casefold() in held
+                        for r in c.execute("SELECT rel, missing FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\'", (d["id"], _like(rel)))
+                        if d["id"] == t["id"] or r["missing"] != 2):
+            raise OpError(f"The library still remembers files of the same names in a folder called {_leaf(to)} there (missing, or in the Trash): pick another name.")
     watch.expect([src])
     wait = inuse.Patience(denied=True)  # (a file open in it holds the folder too)
     try:
@@ -198,12 +201,33 @@ def _shift(db, fid: int, rel: str, to_fid: int, to: str) -> None:
 
 
 # ---------------------------------------------------------------- delete
+def _inside(full: str):
+    """(folder, how many files it holds) for full and the folders in it, the deepest first. A link to a folder counts as
+    a file: what's in it is somewhere else, and stays."""
+    files, dirs = 0, []
+    try:
+        with os.scandir(full) as it:
+            for e in it:
+                if e.is_dir(follow_symlinks=False) and not scan.is_link(e.path):
+                    dirs.append(e.path)
+                else:
+                    files += 1
+    except OSError:
+        pass
+    for d in dirs:
+        yield from _inside(d)
+    yield full, files
+
+
 def delete(db, fid: int, rel: str) -> dict:
     """A folder inside library folder fid: its files to the Trash, then the folders left empty removed.
     -> {op, trashed, failed, kept (files left: ones the Gallery doesn't show, or that couldn't go), gone (the folder is)}"""
     with db.read() as c:
         d = _folder(c, fid)
         rel = _existing(d, rel)
+        parts = rel.split("/")
+        if any(scan.is_link(fileops._full(d["path"], "/".join(parts[:k]))) for k in range(1, len(parts) + 1)):
+            raise OpError(f"{_leaf(rel)} is a link to a folder somewhere else: delete it in Explorer.")
         ids = [r[0] for r in c.execute(f"SELECT id FROM files WHERE folder_id=? AND rel LIKE ? ESCAPE '\\' AND missing IN (0, {scan.PAIRED})",
                                        (d["id"], _like(rel)))]
     if len(ids) > fileops.MAX_ITEMS:  # (the Trash takes so many at once: half a folder gone would be worse than none)
@@ -218,8 +242,8 @@ def delete(db, fid: int, rel: str) -> dict:
     full = fileops._full(d["path"], rel)
     watch.expect([full])
     removed, kept = [], 0
-    for at, _dirs, files in os.walk(full, topdown=False):  # the deepest first
-        kept += len(files)
+    for at, files in _inside(full):
+        kept += files
         try:
             os.rmdir(at)
             removed.append(os.path.relpath(at, d["path"]).replace("\\", "/"))

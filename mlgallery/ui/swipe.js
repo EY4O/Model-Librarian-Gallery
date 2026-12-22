@@ -13,6 +13,7 @@ const quote = (v) => (/[\s"]/.test(v) ? `"${v.replaceAll('"', "")}"` : v);
 export function swipeReview(opened, openedTitle, { onClose } = {}) {
   let view = opened, title = openedTitle;
   let queue = [], left = 0, reviewed = 0, done = 0, busy = false, loading = null;
+  let none = false;         // (the Gallery said so, asked with nothing left here: every picture is reviewed)
   let decided = new Set();  // (ids swiped this time: not offered again while the server catches up)
   let history = [];         // what Z takes back: {item, kind: "delete" | "keep" | "album", op, was}
   const tally = { kept: 0, deleted: 0 };
@@ -57,25 +58,37 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     pick.replaceChildren(h("span", {}, title), icon("twist"));
     where.textContent = item ? [`${(done + 1).toLocaleString()} / ${(done + left).toLocaleString()}`, item.shot ? fmtDate(item.shot) : null].filter(Boolean).join(" · ") : "";
   };
+  // more pictures, one fetch at a time. The answer shows by itself when there's no card up (the first ones, or the last was
+  // swiped before it came); an answer for a set switched away from, or after closing, is dropped
   const fetchMore = () => {
-    const at = view;
-    if (loading) return loading;
+    if (loading) return;
+    const last = !queue.length;
+    if (last) decided.clear();  // (every swipe is saved by now: what's offered is really still to review)
+    none = false;
+    const bare = () => !busy && !stage.querySelector(".sw-card");  // (busy: the swipe or undo under way shows what's next itself)
     const p = api(`/sort?${params()}`).then((d) => {
-      if (at !== view) return;
+      if (loading !== p || closing) return;
+      loading = null;
       reviewed = d.reviewed;
       const have = new Set(queue.map((i) => i.id));
       queue.push(...d.items.filter((i) => !have.has(i.id) && !decided.has(i.id)));
       left = Math.max(queue.length, d.left);  // (each swipe is saved before the next fetch: the server's count is right)
-    }).catch((e) => toast(e.message, true)).finally(() => { if (loading === p) loading = null; });  // (not a newer set's fetch)
+      none = last && !d.items.length;
+      if (bare()) show();
+    }, (e) => {
+      if (loading !== p || closing) return;
+      loading = null;
+      if (bare()) failed(e); else toast(e.message, true);  // (cards left: the next swipe asks again)
+    });
     loading = p;
-    return loading;
   };
 
   // the card on top, and the next one waiting under it (its picture fetched ahead)
   function show() {
+    if (closing) return;
     counter();
     const item = queue[0];
-    if (!item) return finished();
+    if (!item) return none ? finished() : wait();
     const pic = (it) => (it.kind === "video"
       ? h("video", { src: media("file", it.id), autoplay: true, muted: true, loop: true, playsInline: true })
       : h("img", { src: media("file", it.id), alt: it.name, draggable: false }));
@@ -172,10 +185,12 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
         history.push({ item, kind: kind === "album" ? "album" : "keep", op, was: r.was });
         tally.kept++;
       }
-      decided.add(item.id);
-      queue.shift();
-      left = Math.max(0, left - 1);
-      done++;
+      if (queue[0] === item) {  // (not when another set was picked meanwhile)
+        decided.add(item.id);
+        queue.shift();
+        left = Math.max(0, left - 1);
+        done++;
+      }
     } catch (e) {
       toast(e.message, true);
       card?.classList.remove("out-left", "out-up", "out-right", "out-down");
@@ -203,7 +218,8 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
         tally.kept--;
       }
       decided.delete(last.item.id);
-      queue.unshift(last.item);
+      queue = [last.item, ...queue.filter((i) => i.id !== last.item.id)];  // (offered again meanwhile: once is enough)
+      none = false;
       left++;
       done = Math.max(0, done - 1);
     } catch (e) {
@@ -214,6 +230,20 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     show();
   }
 
+  // no card to show: the next ones are on their way (asked for here, if they weren't yet), or couldn't be fetched
+  function wait() {
+    stage.replaceChildren(h("p.sw-wait", { role: "status" }, "Gathering the pictures…"));
+    fetchMore();
+  }
+  function failed(e) {
+    stage.replaceChildren(h("div.sw-done", { role: "alert" },
+      h("h2", {}, "Couldn't load the next pictures."),
+      h("p", {}, e.message),
+      h("div.row.center", {},
+        h("button.btn.primary", { type: "button", onclick: wait }, "Try again"),
+        h("button.btn", { type: "button", onclick: close }, "Close"))));
+  }
+
   function finished() {
     stage.replaceChildren(h("div.sw-done", {},
       h("h2", {}, tally.kept + tally.deleted ? "All reviewed" : "Nothing to review here"),
@@ -222,11 +252,9 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
       h("div.row.center", {},
         reviewed ? h("button.btn", { type: "button", onclick: async () => {
           if (!await ask("Review these again?", "Every picture here counts as not reviewed yet, and the review starts from the first one.", { ok: "Start again" })) return;
-          await api("/sort/reset", { method: "POST", body: { view } }).catch((e) => toast(e.message, true));
-          decided.clear();
+          try { await api("/sort/reset", { method: "POST", body: { view } }); } catch (e) { return toast(e.message, true); }
           done = 0;
-          await fetchMore();
-          show();
+          wait();
         } }, "Start again") : null,
         h("button.btn", { type: "button", onclick: () => pickView() }, "Something else…"),
         h("button.btn.primary", { type: "button", onclick: close }, "Done"))));
@@ -249,9 +277,8 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     decided = new Set();
     history = [];  // (what was done before stays in History)
     box.setAttribute("aria-label", `Swipe review: ${t}`);
-    stage.replaceChildren(h("p.sw-wait", {}, "Gathering the pictures…"));
     counter();
-    fetchMore().then(show);
+    wait();
   }
 
   function pickView() {
@@ -332,9 +359,8 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
   document.body.append(box);
   box.tabIndex = -1;
   letGo = holdFocus(box);  // (the page behind out of reach; focus on the review, not the sidebar's Swipe button: Enter there would open another)
-  stage.replaceChildren(h("p.sw-wait", {}, "Gathering the pictures…"));
   counter();
   shelve();
   lists().then(shelve);
-  fetchMore().then(show);
+  wait();
 }

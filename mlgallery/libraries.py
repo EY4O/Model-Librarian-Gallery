@@ -376,7 +376,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         return ids[0] if ids else None
     now = time.time()
     rec = {"marks": [], "tags": [], "albums": [], "notes": [], "new_albums": [], "new_characters": [], "decided": [], "folders": [],
-           "credits": [], "new_artists": [], "flags": []}
+           "credits": [], "new_artists": [], "flags": [], "artists_to": {}, "folders_to": {}}  # ("to": what it gave, so Undo knows what you changed since)
     touched = set()
     with db.write() as c:
         for m in s_marks:
@@ -384,7 +384,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 cur = c.execute("SELECT rating, favorite, source, updated FROM marks WHERE file_id=?", (fid,)).fetchone()
                 if cur and cur["source"] == "user":
                     continue  # yours here win
-                rec["marks"].append({"file_id": fid, "was": dict(cur) if cur else None})
+                rec["marks"].append({"file_id": fid, "was": dict(cur) if cur else None, "to": {"rating": m["rating"], "favorite": m["favorite"]}})
                 c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
                           (fid, m["rating"], m["favorite"], m["source"], now))
                 touched.add(fid)
@@ -392,7 +392,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
             for fid in here(fl["file_id"]):
                 if not c.execute("SELECT 1 FROM flags WHERE file_id=?", (fid,)).fetchone():  # (yours here win)
                     c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,?,?)", (fid, fl["flag"], fl["at"]))
-                    rec["flags"].append({"file_id": fid})
+                    rec["flags"].append({"file_id": fid, "to": fl["flag"]})
         for t in s_tags:
             tid = metadata.tag_id(c, t["name"])
             for fid in here(t["file_id"]):
@@ -423,7 +423,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 cur = c.execute("SELECT note, source FROM file_notes WHERE file_id=?", (fid,)).fetchone()
                 if cur and cur["source"] == "user":
                     continue
-                rec["notes"].append({"file_id": fid, "was": dict(cur) if cur else None})
+                rec["notes"].append({"file_id": fid, "was": dict(cur) if cur else None, "to": {"note": n["note"], "source": n["source"]}})
                 c.execute("INSERT OR REPLACE INTO file_notes (file_id, note, source) VALUES (?,?,?)", (fid, n["note"], n["source"]))
         cid_of = {}
         for ch in s_chars:
@@ -445,7 +445,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 cur = c.execute("SELECT state, source, at FROM file_characters WHERE file_id=? AND character_id=?", (fid, cid)).fetchone()
                 if cur and cur["state"] in ("confirmed", "rejected"):
                     continue  # yours here win
-                rec["decided"].append({"file_id": fid, "character": cid, "was": dict(cur) if cur else None})
+                rec["decided"].append({"file_id": fid, "character": cid, "was": dict(cur) if cur else None, "to": d["state"]})
                 c.execute("INSERT OR REPLACE INTO file_characters (file_id, character_id, state, source, at) VALUES (?,?,?,?,?)",
                           (fid, cid, d["state"], d["source"], now))
         for cid in rec["new_characters"]:
@@ -456,18 +456,20 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 continue
             aid = c.execute("INSERT INTO artists (name, aliases, links, auto, created) VALUES (?,?,?,0,?)", (a["name"], a["aliases"], a["links"], now)).lastrowid
             rec["new_artists"].append(aid)
+            rec["artists_to"][str(aid)] = [a["aliases"], a["links"]]
         for cr in s_credits:
             for fid in here(cr["file_id"]):
                 if c.execute("SELECT 1 FROM credits WHERE file_id=? AND src='user'", (fid,)).fetchone():
                     continue  # yours here win
                 c.execute("INSERT INTO credits (file_id, src, artist, site, post, url) VALUES (?, 'user', ?,?,?,?)", (fid, cr["artist"], cr["site"], cr["post"], cr["url"]))
-                rec["credits"].append({"file_id": fid})
+                rec["credits"].append({"file_id": fid, "to": {k: cr[k] for k in ("artist", "site", "post", "url")}})
         credits.resolve(c, [it["file_id"] for it in rec["credits"]])
         looks = {_norm(f["path"]): f for f in s_folders}
         for f in c.execute("SELECT id, path, icon, color FROM folders WHERE icon IS NULL AND color IS NULL").fetchall():
             src_f = looks.get(_norm(f["path"]))
             if src_f:
                 rec["folders"].append(f["id"])
+                rec["folders_to"][str(f["id"])] = [src_f["icon"], src_f["color"]]
                 c.execute("UPDATE folders SET icon=?, color=? WHERE id=?", (src_f["icon"], src_f["color"], f["id"]))
         for fid in touched:
             metadata.refresh_search(c, fid)
@@ -480,30 +482,42 @@ def bring_marks(db, source_db: str, name: str) -> dict:
 
 
 def undo_bring(db, data: dict) -> dict:
-    """Each list backwards, back to how this library was before."""
-    from . import metadata
+    """Each list backwards, back to how this library was before. What you changed since stays (each item's "to" is what
+    was brought in; History from before 1.35.7 doesn't have it: those go back as they were)."""
+    from . import bulk, metadata
     with db.write() as c:
         ids = {i["file_id"] for k in ("marks", "tags", "albums", "notes", "decided") for i in data[k]}
         alive = {r[0] for ch in _chunks(list(ids)) for r in c.execute(f"SELECT id FROM files WHERE id IN ({','.join('?' * len(ch))})", ch)}
         data = {**data, **{k: [i for i in data[k] if i["file_id"] in alive] for k in ("marks", "tags", "albums", "notes", "decided")}}
         for it in reversed(data["decided"]):
+            cur = c.execute("SELECT state FROM file_characters WHERE file_id=? AND character_id=?", (it["file_id"], it["character"])).fetchone()
+            if "to" in it and (not cur or cur["state"] != it["to"]):
+                continue
             if it["was"] is None:
                 c.execute("DELETE FROM file_characters WHERE file_id=? AND character_id=?", (it["file_id"], it["character"]))
             else:
                 w = it["was"]
                 c.execute("INSERT OR REPLACE INTO file_characters (file_id, character_id, state, source, at) VALUES (?,?,?,?,?)",
                           (it["file_id"], it["character"], w["state"], w["source"], w["at"]))
-        for cid in data["new_characters"]:
-            c.execute("DELETE FROM characters WHERE id=?", (cid,))  # its rules and matches go with it
+        for cid in data["new_characters"]:  # its rules and matches go with it (one you've said yes or no to since stays)
+            c.execute("DELETE FROM characters WHERE id=? AND NOT EXISTS (SELECT 1 FROM file_characters WHERE character_id=? AND source='user'"
+                      " AND state IN ('confirmed', 'rejected'))", (cid, cid))
         if data.get("credits") or data.get("new_artists"):  # (a step from before 1.5.0 has neither)
             from . import credits
-            got = [it["file_id"] for it in data.get("credits") or []]
+            got = [it["file_id"] for it in data.get("credits") or []
+                   if "to" not in it or bulk._credits_of(c, [it["file_id"]]).get(it["file_id"]) == {"file_id": it["file_id"], **it["to"]}]
+            to = data.get("artists_to")
+            data["new_artists"] = [a for a in data.get("new_artists") or [] if to is None or c.execute(
+                "SELECT 1 FROM artists WHERE id=? AND aliases IS ? AND links IS ?", (a, *to.get(str(a), (None, None)))).fetchone()]
             c.executemany("DELETE FROM credits WHERE file_id=? AND src='user'", [(f,) for f in got])
             c.executemany("UPDATE artists SET auto=1 WHERE id=?", [(a,) for a in data.get("new_artists") or []])
             c.executemany("UPDATE artists SET aliases='[]', links='[]' WHERE id=?", [(a,) for a in data.get("new_artists") or []])
             credits.resolve(c, [f for f in got if c.execute("SELECT 1 FROM files WHERE id=?", (f,)).fetchone()])
             credits.prune(c)
         for it in reversed(data["notes"]):
+            cur = c.execute("SELECT note, source FROM file_notes WHERE file_id=?", (it["file_id"],)).fetchone()
+            if "to" in it and (dict(cur) if cur else None) != it["to"]:
+                continue
             if it["was"] is None:
                 c.execute("DELETE FROM file_notes WHERE file_id=?", (it["file_id"],))
             else:
@@ -525,15 +539,19 @@ def undo_bring(db, data: dict) -> dict:
                           (it["file_id"], tid, it["was"]["source"], it["was"]["removed"]))
         c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
         for it in reversed(data["marks"]):
-            if it["was"] is None:
+            if "to" in it:
+                bulk.marks_back(c, it["file_id"], it["was"], it["to"])
+            elif it["was"] is None:
                 c.execute("DELETE FROM marks WHERE file_id=?", (it["file_id"],))
             else:
                 w = it["was"]
                 c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
                           (it["file_id"], w["rating"], w["favorite"], w["source"], w.get("updated") or time.time()))
-        c.executemany("DELETE FROM flags WHERE file_id=?", [(it["file_id"],) for it in data.get("flags") or []])
+        c.executemany("DELETE FROM flags WHERE file_id=? AND flag=COALESCE(?, flag)", [(it["file_id"], it.get("to")) for it in data.get("flags") or []])
         for fid in data["folders"]:
-            c.execute("UPDATE folders SET icon=NULL, color=NULL WHERE id=?", (fid,))
+            to = (data.get("folders_to") or {}).get(str(fid))
+            if to is None or c.execute("SELECT 1 FROM folders WHERE id=? AND icon IS ? AND color IS ?", (fid, *to)).fetchone():
+                c.execute("UPDATE folders SET icon=NULL, color=NULL WHERE id=?", (fid,))
         for fid in {i["file_id"] for k in ("marks", "tags", "albums", "notes") for i in data[k]}:
             metadata.refresh_search(c, fid)
     return {"undone": sum(len(data[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters"))}

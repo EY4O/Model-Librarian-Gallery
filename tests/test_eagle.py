@@ -202,7 +202,7 @@ def test_a_copy_that_doesnt_match_is_left_out(lib, tmp_path, monkeypatch):
         if "Estinien.jpg" in str(dst):
             with open(dst, "r+b") as fh:
                 fh.write(b"broken")  # same size, other bytes
-    monkeypatch.setattr(eagle.shutil, "copy2", bad)
+    monkeypatch.setattr(shutil, "copy2", bad)
     assert eagle.copy_in(lib.db, plan, f["id"], "") == 4
     assert plan["failed"] == ["Estinien.jpg"] and not (media / "Sample" / "Estinien.jpg").exists()
 

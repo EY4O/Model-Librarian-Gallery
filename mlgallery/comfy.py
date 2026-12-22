@@ -50,17 +50,6 @@ async def open_in_comfy(url: str, workflow: dict | None, prompt: dict | None, na
     return {"clients": data["clients"]}
 
 
-def recipe_from_file(path: str, kind: str, name: str) -> dict:
-    """The recipe for one file, as Model Librarian reads it."""
-    if kind == "video":
-        rec = recipe_parse.from_video(path, name)
-    else:
-        with open(path, "rb") as f:
-            rec = recipe_parse.from_image(f.read(), name)
-    rec["source"]["site"] = rec["source"].get("site") or "Model Librarian Gallery"
-    return recipe_parse.clean(rec)
-
-
 def save_recipe(ml_data: str, path: str, kind: str, name: str, title: str | None = None, ffmpeg: str | None = None) -> dict:
     """Write it into Model Librarian's recipes folder (a new id, never replacing one there)."""
     from . import recipes

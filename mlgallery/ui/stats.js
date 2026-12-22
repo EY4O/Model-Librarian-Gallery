@@ -1,7 +1,7 @@
 // Model Librarian Gallery: the Statistics screen. One request (/api/stats) per range; every bar and row
 // opens the library filtered to the files behind it.
 
-import { api, baseName, dayLabel, fmtNum, fmtSize, h, lib, plural, stacks, store, toast, who } from "./util.js";
+import { api, baseName, cantLoad, dayLabel, fmtNum, fmtSize, h, lib, plural, stacks, store, toast, who } from "./util.js";
 
 // photos and illustrations: files over time, one series (no model families)
 const asFiles = (mw) => ({ by: mw.by, series: [{ name: "Files", color: "#b3a68f", n: mw.series.reduce((a, s) => a + s.n, 0) }],
@@ -43,7 +43,7 @@ export async function renderStats(root, { open }) {
   try {
     data = await api(`/stats?days=${range === "all" ? 0 : range}${only() ? `&parts=${only().join(",")}` : ""}`);
   } catch (e) {
-    toast(e.message, true);
+    if (me === gen) cantLoad(root, e, () => renderStats(root, { open }));  // (not for a range since changed)
     return;
   } finally {
     if (me === gen) root.removeAttribute("aria-busy");
@@ -249,10 +249,6 @@ function fill(tl) {
     out.push(have.get(at) || { at });
   }
   return out;
-}
-
-export function rangeChip() {
-  return sinceChip();
 }
 
 export { quote };

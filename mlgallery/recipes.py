@@ -27,6 +27,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
+from . import pics
 from .config import write_atomic
 from .meta import recipe_parse
 
@@ -71,8 +72,7 @@ def make_thumbnail(data: bytes | None) -> bytes | None:
     if not data:
         return None
     try:
-        from PIL import Image
-        with Image.open(io.BytesIO(data)) as im:
+        with pics.open(io.BytesIO(data)) as im:
             im.thumbnail((THUMB_PX, THUMB_PX))
             if im.mode not in ("RGB", "RGBA"):
                 im = im.convert("RGBA" if "A" in im.getbands() else "RGB")

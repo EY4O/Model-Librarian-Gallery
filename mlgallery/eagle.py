@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import time
 
 from . import bulk, colors, credits, fileops, metadata, scan, search
@@ -270,9 +269,7 @@ def copy_in(db, plan: dict, folder_id: int, sub: str | None = None, progress=Non
             with db.read() as c:  # a name an old record still holds (a missing file) is taken too: it would inherit its marks
                 name = fileops._free_name(dest, safe_name(stem, "Untitled") + ext.lower(), taken, fileops._held(c, d["id"], rel_dir))
             target = os.path.join(dest, name)
-            shutil.copy2(it["file"], target)
-            size = os.path.getsize(it["file"])
-            if os.path.getsize(target) != size or scan.fingerprint(target, size) != scan.fingerprint(it["file"], size):
+            if not fileops.copy_checked(it["file"], target):  # (compared from start to end)
                 raise OSError("the copy doesn't match")
         except (OSError, ValueError):
             if target:
@@ -344,7 +341,7 @@ def apply_import(db, plan: dict) -> dict:
                 m = c.execute("SELECT rating, favorite, source FROM marks WHERE file_id=?", (fid,)).fetchone()
                 if not m or not m["rating"] or m["source"] == "workflow":  # yours win
                     rated.append(dict(m) if m else {"file_id": fid, "rating": None, "favorite": 0, "source": None})
-                    rated[-1]["file_id"] = fid
+                    rated[-1].update(file_id=fid, to=it["star"])
                     c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?, 'user', ?)",
                               (fid, it["star"], m["favorite"] if m else 0, now))
             if it.get("palette") and not c.execute("SELECT colors FROM files WHERE id=?", (fid,)).fetchone()[0]:
@@ -358,7 +355,7 @@ def apply_import(db, plan: dict) -> dict:
                 cur = c.execute("SELECT note, source FROM file_notes WHERE file_id=?", (fid,)).fetchone()
                 if cur and cur["source"] == "user":
                     continue  # yours win
-                noted.append({"file_id": fid, "was": dict(cur) if cur else None})
+                noted.append({"file_id": fid, "was": dict(cur) if cur else None, "to": note[:4000]})
                 c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'eagle') ON CONFLICT (file_id) DO UPDATE SET note=excluded.note",
                           (fid, note[:4000]))
         for fid in {i["file_id"] for i in plan["matched"]}:
@@ -399,8 +396,10 @@ def undo_import(db, data: dict) -> dict:
                 c.execute("DELETE FROM album_files WHERE album_id=? AND file_id=?", (it["album"], it["file_id"]))
             else:
                 c.execute("UPDATE album_files SET removed=? WHERE album_id=? AND file_id=?", (it["was"]["removed"], it["album"], it["file_id"]))
-        for m in reversed(data["marks"]):
-            if m.get("source") is None:
+        for m in reversed(data["marks"]):  # (what you changed since stays: "to" is what Eagle gave)
+            if "to" in m:
+                bulk.marks_back(c, m["file_id"], m if m.get("source") else None, {"rating": m["to"]})
+            elif m.get("source") is None:
                 c.execute("DELETE FROM marks WHERE file_id=?", (m["file_id"],))
             else:
                 c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
@@ -410,6 +409,9 @@ def undo_import(db, data: dict) -> dict:
         credits.resolve(c, [f for f in sourced if c.execute("SELECT 1 FROM files WHERE id=?", (f,)).fetchone()])
         credits.prune(c)
         for it in reversed(data.get("notes") or []):
+            cur = c.execute("SELECT note FROM file_notes WHERE file_id=?", (it["file_id"],)).fetchone()
+            if "to" in it and (not cur or cur["note"] != it["to"]):
+                continue
             if it["was"] is None:
                 c.execute("DELETE FROM file_notes WHERE file_id=?", (it["file_id"],))
             else:

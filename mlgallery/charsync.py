@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from . import charstore
+from . import charstore, pics
 from .charfiles import _Lock, _write, read_list
 
 LOCAL = ("cover_sent", "rules_for")  # the Gallery's own bookkeeping in `shared`, never in the list
@@ -173,11 +173,10 @@ def plan(data: dict, rows: list[dict], gone: list[tuple[str, float]], now: float
 def _picture(lib, file_id: int) -> bytes | None:
     """A small WebP of a file, from its thumbnail (None when it can't be made)."""
     try:
-        from PIL import Image
         path = lib.thumbs.get(int(file_id))
         if not path:
             return None
-        with Image.open(path) as im:
+        with pics.open(path) as im:
             im = im.convert("RGB")
             im.thumbnail((PICTURE_PX, PICTURE_PX))
             out = io.BytesIO()

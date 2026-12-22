@@ -1,7 +1,7 @@
 // Model Librarian Gallery: Recipes - Model Librarian's recipes (what made a picture), brought in, looked through, and
 // opened in ComfyUI. They're Model Librarian's own files (recipes.py): the same list as its Recipes tab.
 
-import { TOKEN, api, ask, askText, copyText, emptyArt, fmtDate, fmtNum, h, icon, initial, media, plural, store, toast } from "./util.js";
+import { TOKEN, api, ask, askText, cantLoad, copyText, emptyArt, fmtDate, fmtNum, h, icon, initial, media, plural, reach, store, toast } from "./util.js";
 
 const KIND = { checkpoint: "CKPT", lora: "LORA", vae: "VAE" };
 const ACCEPT = "image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.json,application/json";
@@ -24,7 +24,7 @@ function thumb(r, alt) {
 async function upload(files) {
   const fd = new FormData();
   for (const f of files) fd.append("file", f, f.name);
-  const res = await fetch("/api/recipes/import", { method: "POST", headers: { "X-MLG-Token": TOKEN }, body: fd });
+  const res = await reach("/api/recipes/import", { method: "POST", headers: { "X-MLG-Token": TOKEN }, body: fd });
   let data = null;
   try { data = await res.json(); } catch {}
   if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
@@ -100,7 +100,7 @@ function dropIn(el, after) {
 export async function renderRecipes(root, ctx) {
   root.setAttribute("aria-busy", "true");
   let data;
-  try { data = await api("/recipes"); } catch (e) { toast(e.message, true); return; } finally { root.removeAttribute("aria-busy"); }
+  try { data = await api("/recipes"); } catch (e) { cantLoad(root, e, () => renderRecipes(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
   const again = (saved) => { ctx.counts(); if (saved?.length === 1) ctx.show("recipe", saved[0].id); else renderRecipes(root, ctx); };
   const pick = h("input", { type: "file", multiple: true, accept: ACCEPT, hidden: true, onchange: () => { importFiles(pick.files, again); pick.value = ""; } });
   const grid = h("div.c-grid.rc-grid");
@@ -187,7 +187,12 @@ function allText(r) {
 export async function renderRecipe(root, id, ctx) {
   root.setAttribute("aria-busy", "true");
   let r, sum;
-  try { ({ recipe: r, summary: sum } = await api(`/recipes/${id}`)); } catch (e) { toast(e.message, true); if (root.isConnected) ctx.show("recipes"); return; } finally { root.removeAttribute("aria-busy"); }
+  try { ({ recipe: r, summary: sum } = await api(`/recipes/${id}`)); } catch (e) {
+    if (e.status !== 404) return cantLoad(root, e, () => renderRecipe(root, id, ctx));
+    toast(e.message, true);  // (it's gone: the list)
+    if (root.isConnected) ctx.show("recipes");
+    return;
+  } finally { root.removeAttribute("aria-busy"); }
   const again = () => renderRecipe(root, id, ctx);
   const patch = async (body, what) => {
     try { await api(`/recipes/${id}`, { method: "POST", body }); if (what) toast(what); again(); } catch (e) { toast(e.message, true); }

@@ -269,6 +269,7 @@ class Library:
         with self.db.write() as c:
             # (its sidecars stay beside its files: forgotten first, or they'd be taken for those of files deleted for good)
             c.execute("DELETE FROM xmp_written WHERE file_id IN (SELECT id FROM files WHERE folder_id=?)", (int(folder_id),))
+            scanner.keep_last_id(c)
             return c.execute("DELETE FROM folders WHERE id=?", (int(folder_id),)).rowcount > 0
 
     # ---------------------------------------------------------------- scanning
@@ -283,6 +284,7 @@ class Library:
             self.scan(f["id"])
 
     def _scan_loop(self) -> None:
+        later: dict[int, list[str]] = {}  # folder -> files of it still to decide
         while not self._stop.is_set():
             with self._queue_cv:
                 while not self._queue and not self._stop.is_set():
@@ -302,7 +304,9 @@ class Library:
 
             try:
                 counts = scanner.scan_folder(self.db, folder, skip_eagle=bool(self.settings.get("skip_eagle")),
-                                             progress=progress, stop=self._stop.is_set)
+                                             progress=progress, stop=self._stop.is_set, settle=False)
+                if counts.get("later"):  # (another picture under a known name: decided once every folder's been looked through)
+                    later.setdefault(fid, []).extend(counts.pop("later"))
             except Exception as ex:  # one folder failing doesn't stop the others
                 counts = {"error": str(ex)}
             self.last_scan = {"folder": fid, "path": folder["path"], "at": time.time(), **counts}
@@ -313,6 +317,13 @@ class Library:
             self.meta.nudge()
             if not self._queue:  # (every folder looked through: the index measured again if it has grown a lot)
                 try:
+                    for f in self.folders() if later else ():
+                        if f["id"] in later:
+                            scanner.index_files(self.db, f, later[f["id"]], skip_eagle=bool(self.settings.get("skip_eagle")))
+                    if later:
+                        later.clear()
+                        self.thumbs.nudge()
+                        self.meta.nudge()
                     self.db.analyze_if_grown()
                 except Exception:
                     pass
@@ -1015,10 +1026,6 @@ class Library:
         self.db.user_change()
         return {"file_id": it["file_id"]}
 
-    def character_reset(self, cid: int, file_id: int) -> None:
-        with self.db.write() as c:
-            chars.undecide(c, int(cid), int(file_id))
-
     def review_queue(self, cid: int | None = None, limit: int = 60) -> list[dict]:
         """Files waiting for a yes or no, with the character and the rule kind that suggested it: up to `limit` of each
         character's (newest first), so one with many doesn't keep the others from showing."""
@@ -1683,11 +1690,23 @@ class Library:
                 "dates_pending": self.dater.pending(), "dates_moved": self.dater.moved, "credits_pending": self.credits.pending()}
 
 
+def _one_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _really(rows) -> list[list]:
-    """Files with one fingerprint, as the groups that are the same all through (see scan.same)."""
+    """Files with one fingerprint, as the groups that are the same all through (see scan.same). One file under two names
+    (a library folder that's a link to another) is one file: deleting its "copy" would delete it."""
     out: list[list] = []
+    paths: list[str] = []
     for r in rows:
         path = os.path.join(r["folder_path"], *r["rel"].split("/"))
+        if any(_one_file(path, p) for p in paths):
+            continue
+        paths.append(path)
         for g in out:
             if scanner.same(os.path.join(g[0]["folder_path"], *g[0]["rel"].split("/")), path):
                 g.append(r)

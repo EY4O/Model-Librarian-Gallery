@@ -165,16 +165,6 @@ def _file(ml_dir: str, data: dict, it: dict, now: float) -> dict:
     return dict(c)
 
 
-def file_into(ml_dir: str, items: list[dict], now: float | None = None) -> list[dict]:
-    """Files these {character, picture} into ml_dir's characters.json -> the characters, as filed."""
-    path = os.path.join(ml_dir, charstore.FILE)
-    with _Lock(path):
-        data = read_list(path)
-        out = [_file(ml_dir, data, it, now or time.time()) for it in items]
-        _write(path, data)
-    return out
-
-
 def _key(path: str):
     st = os.stat(path)
     return (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns)

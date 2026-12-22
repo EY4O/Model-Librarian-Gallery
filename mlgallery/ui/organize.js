@@ -1,7 +1,7 @@
 // Model Librarian Gallery: organising - the dialogs for tags, albums and moves, the Duplicates and History
 // pages, and Undo. A selection is a list of file ids, or a whole view ({view: {...}}).
 
-import { api, ask, baseName, emptyArt, midName, fmtDate, fmtDur, fmtSize, h, holdFocus, icon, media, plural, showToast, stars, store, toast } from "./util.js";
+import { api, ask, baseName, cantLoad, emptyArt, midName, fmtDate, fmtDur, fmtSize, h, holdFocus, icon, media, plural, showToast, stars, store, toast } from "./util.js";
 import { preview } from "./characters.js";
 
 let refreshAll = () => {};
@@ -31,7 +31,8 @@ export function undoLast() {
   return undoing;
 }
 async function undoLatest() {
-  const { ops } = await api("/ops").catch(() => ({ ops: [] }));
+  let ops;
+  try { ({ ops } = await api("/ops")); } catch (e) { return toast(e.message, true); }  // (not "Nothing to undo")
   const last = ops.find((o) => o.undoable && !stuck.has(o.id));
   if (!last) return toast("Nothing to undo.");
   await undo(last.id);
@@ -433,7 +434,7 @@ export async function sendToEagle(selection, count) {
 export async function renderDuplicates(root, at = null) {  // (at: drawn again after an answer for the at-th group: the focus goes on there)
   root.setAttribute("aria-busy", "true");
   let d;
-  try { d = await api("/duplicates"); } catch (e) { toast(e.message, true); return; } finally { root.removeAttribute("aria-busy"); }
+  try { d = await api("/duplicates"); } catch (e) { cantLoad(root, e, () => renderDuplicates(root)); return; } finally { root.removeAttribute("aria-busy"); }
   if (d.stale) setTimeout(() => { if (root.isConnected && !root.hidden && root.querySelector("h1")?.textContent === "Duplicates") renderDuplicates(root); }, 4000);
   const keepOf = new Map();  // each group's file to keep (the first, unless you picked another)
   const extra = (g) => g.files.filter((_, i) => i !== (keepOf.get(g) ?? 0)).map((f) => f.id);
@@ -592,7 +593,8 @@ function compare(g, keep, choose, { both = "Keep all", keepAll = null } = {}) {
 
 // ---------------------------------------------------------------- History
 export async function renderHistory(root) {
-  const { ops } = await api("/ops").catch(() => ({ ops: [] }));
+  let ops;
+  try { ({ ops } = await api("/ops")); } catch (e) { return cantLoad(root, e, () => renderHistory(root)); }
   root.replaceChildren(
     h("header.st-head", {}, h("h1", {}, "History"), h("span.st-none", {}, "What you changed, last first. Ctrl+Z undoes the latest.")),
     ops.length ? h("ol.history", {}, ops.map((o) => h("li" + (o.undone ? ".undone" : ""), {},

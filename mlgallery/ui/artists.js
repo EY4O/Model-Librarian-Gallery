@@ -2,7 +2,7 @@
 // (the file, its name, where it was downloaded from, an Artists\<name> folder) or typed by you; another name of theirs
 // (a handle on another site) makes two into one.
 
-import { api, ask, emptyArt, h, icon, initial, media, menu, modal, plural, stacks, toast } from "./util.js";
+import { api, ask, cantLoad, emptyArt, h, icon, initial, media, menu, modal, plural, stacks, toast } from "./util.js";
 import { preview } from "./characters.js";
 import { done } from "./organize.js";
 
@@ -25,7 +25,7 @@ const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, "")
 export async function renderArtists(root, ctx) {
   root.setAttribute("aria-busy", "true");
   let data;
-  try { data = await api("/artists"); } catch (e) { toast(e.message, true); return; } finally { root.removeAttribute("aria-busy"); }
+  try { data = await api("/artists"); } catch (e) { cantLoad(root, e, () => renderArtists(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
   const find = h("input.a-find", { type: "search", placeholder: "Find an artist", "aria-label": "Find an artist", autocomplete: "off", spellcheck: false });
   const grid = h("div.c-grid");
   const show = () => {
@@ -106,8 +106,9 @@ export async function renderArtist(root, id, ctx) {
     a = await api(`/artists/${id}`);
     recent = await api(`/files?limit=24&q=${encodeURIComponent(`artist:"${a.name.replaceAll('"', "")}"`)}`);
   } catch (e) {
+    if (e.status !== 404) return cantLoad(root, e, () => renderArtist(root, id, ctx));
     toast(e.message, true);
-    if (root.isConnected) ctx.show("artists");  // (not if you've gone on to another page meanwhile)
+    if (root.isConnected) ctx.show("artists");  // (gone: the list; not if you've gone on to another page meanwhile)
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const filter = (more = []) => ctx.open([{ key: "artist", value: a.name }, ...more]);

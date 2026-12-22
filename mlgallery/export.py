@@ -20,6 +20,8 @@ import threading
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
+from . import pics
+
 FORMATS = {"original": None, "jpeg": ("JPEG", ".jpg"), "png": ("PNG", ".png"), "webp": ("WEBP", ".webp")}
 OWN = {".png": ("PNG", ".png"), ".jpg": ("JPEG", ".jpg"), ".jpeg": ("JPEG", ".jpeg"), ".webp": ("WEBP", ".webp")}  # others become PNG
 JPEG_EXIF = 65_000  # what one JPEG APP1 segment holds, about
@@ -119,7 +121,7 @@ def one(src: str, kind: str, dest_dir: str, fmt: str = "original", long_edge: in
         shutil.copy2(src, dest)
         return {"path": dest, "lost": []}
     target = FORMATS.get(fmt) or OWN.get(ext, ("PNG", ".png"))
-    with Image.open(src) as im:
+    with pics.open(src) as im, pics.room(im):
         if getattr(im, "n_frames", 1) > 1:  # (an animation: copied as it is, all its frames; nothing else is offered)
             dest = _free(dest_dir, name, taken)
             shutil.copy2(src, dest)

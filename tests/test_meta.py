@@ -1,8 +1,10 @@
 """Reading what made each file, storing it, searching it, your marks and tags, and the folder watcher."""
+import hashlib
 import json
 import os
 import random
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -13,18 +15,36 @@ from sample_media import generation, make_image, make_video
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ML_CANDIDATES = [os.environ.get("MLG_ML_REPO") or "", os.path.join(HERE, "..", "..", "ComfyUI-Model-Librarian")]  # beside it in the suite folder
+# The files the Gallery and Model Librarian share: the commit of Model Librarian's they were copied from, and what they were there
+# (the SHA-256, with plain line ends). Copied again: the commit and the sums changed here.
+SHARED_FROM = "a3049c356fbaae2859a0f98d738a6cc675650fb1"
+SHARED = {"meta/imagemeta.py": "0a9257dec58d694237adbe4ad15134f8a73c04f6a9d419fb253a8cfb47e96264",
+          "meta/videometa.py": "f108b49f9cde532957c9485bb19a3b74af01979fe183e9a88b1c7e3324e647e0",
+          "meta/recipe_parse.py": "7fe8ed249823f248f086cbd0b030297f4dc2afaff7afc3b93c5159f5958c44b3",
+          "charstore.py": "90f0508a8ed2c707bd33169610f816e213a2eda9e9226455f963175ff835284f"}
 
 
-# ---------------------------------------------------------------- the shared readers
-@pytest.mark.parametrize("name", ["imagemeta.py", "videometa.py", "recipe_parse.py"])
-def test_readers_are_model_librarians(name):
-    """The copies in mlgallery/meta must stay identical to Model Librarian's (set MLG_ML_REPO to its checkout)."""
-    ml = next((os.path.join(c, "smf") for c in ML_CANDIDATES if c and os.path.isfile(os.path.join(c, "smf", name))), None)
-    if not ml:
-        pytest.skip("Model Librarian's checkout not found (set MLG_ML_REPO)")
-    mine = open(os.path.join(HERE, "..", "mlgallery", "meta", name), encoding="utf-8").read()
-    theirs = open(os.path.join(ml, name), encoding="utf-8").read()
-    assert mine == theirs, f"mlgallery/meta/{name} differs from Model Librarian's: copy it over again"
+# ---------------------------------------------------------------- the files shared with Model Librarian
+def _sum(data: bytes) -> str:
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_shared_files_are_the_ones_copied(name):
+    """The Gallery's copies are Model Librarian's, untouched: changed there first, then copied."""
+    with open(os.path.join(HERE, "..", "mlgallery", *name.split("/")), "rb") as f:
+        assert _sum(f.read()) == SHARED[name], f"mlgallery/{name} isn't the file copied from Model Librarian's {SHARED_FROM[:7]}: change it there first, copy it, and say so here"
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_shared_files_are_model_librarians(name):
+    """And that commit of Model Librarian's really has them so (where its checkout has the commit: set MLG_ML_REPO to it).
+    Its newest version isn't compared: it may be ahead, or not pushed yet."""
+    ml = next((c for c in ML_CANDIDATES if c and os.path.isdir(os.path.join(c, "smf"))), None)
+    r = ml and subprocess.run(["git", "-C", ml, "show", f"{SHARED_FROM}:smf/{name.split('/')[-1]}"], capture_output=True)
+    if not r or r.returncode:
+        pytest.skip(f"Model Librarian's {SHARED_FROM[:7]} isn't here (no checkout beside this one, or it isn't pushed)")
+    assert _sum(r.stdout) == SHARED[name]
 
 
 # ---------------------------------------------------------------- one file

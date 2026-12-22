@@ -7,7 +7,7 @@ import time
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from mlgallery import scan
+from mlgallery import characters, scan
 from mlgallery.server import make_app
 from sample_media import generation, make_image
 from test_meta import q, read_all
@@ -75,7 +75,8 @@ def test_tag_rules_wait_for_review_and_decisions_stick(lib, media):
     lib.character_save(cid, "Glow", [], [{"kind": "tag", "value": "soft light", "strength": "strong"}])
     assert "Glow" not in [c["name"] for c in lib.info(no)["characters"]]
     # forgetting a decision lets the rules decide again
-    lib.character_reset(cid, no)
+    with lib.db.write() as c:
+        characters.undecide(c, cid, no)
     assert "Glow" in [c["name"] for c in lib.info(no)["characters"]]
 
 

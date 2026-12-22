@@ -1,6 +1,6 @@
 // Model Librarian Gallery: characters - the list, one character's page, the editor, and To review.
 
-import { api, ask, askText, emptyArt, fmtNum, h, has, icon, initial, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
+import { api, ask, askText, cantLoad, emptyArt, fmtNum, h, has, icon, initial, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
 
 const KIND = { lora: "LORA", word: "WORD", tag: "TAG" };
 const KIND_HELP = {
@@ -48,7 +48,7 @@ function strengthBadge(rule, onToggle) {
 export async function renderCharacters(root, ctx) {
   root.setAttribute("aria-busy", "true");
   let data;
-  try { data = await api("/characters"); } catch (e) { toast(e.message, true); return; } finally { root.removeAttribute("aria-busy"); }
+  try { data = await api("/characters"); } catch (e) { cantLoad(root, e, () => renderCharacters(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
   const cards = data.characters.map((c) => h("button.c-card", { type: "button", onclick: () => ctx.show("character", c.id) },
     thumb(c.cover, c.name, c.picture ? listPicture(c.id) : null),
     h("span.c-name", {}, c.name, mixedWho() ? h("span.c-who", {}, c.who === "person" ? "Person" : "Character") : null),
@@ -82,8 +82,9 @@ export async function renderCharacter(root, id, ctx, again = null) {
     [c, queue] = await Promise.all([api(`/characters/${id}`), api(`/characters/review?character=${id}`)]);
     recent = await api(`/files?limit=24&q=${encodeURIComponent(`character:"${c.name.replaceAll('"', "")}"`)}`);
   } catch (e) {
+    if (e.status !== 404) return cantLoad(root, e, () => renderCharacter(root, id, ctx, again), { stale: again?.done });
     toast(e.message, true);
-    if (root.isConnected) ctx.show("characters");  // (not if you've gone on to another page meanwhile)
+    if (root.isConnected) ctx.show("characters");  // (gone: the list; not if you've gone on to another page meanwhile)
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const filter = () => ctx.open([{ key: "character", value: c.name }]);
@@ -439,11 +440,12 @@ export function editCharacter(c, ctx, preset = {}) {
 }
 
 // ---------------------------------------------------------------- To review
+// (again: drawn again: {fid} the card to be on, {done} everything it showed is answered)
 export async function renderReview(root, ctx, again = null) {
   reviewAgain = (fid) => { ctx.refresh(); renderReview(root, ctx, { fid }); };
   root.setAttribute("aria-busy", "true");
   let queue;
-  try { queue = await api("/characters/review"); } catch (e) { toast(e.message, true); return; } finally { root.removeAttribute("aria-busy"); }
+  try { queue = await api("/characters/review"); } catch (e) { cantLoad(root, e, () => renderReview(root, ctx, again), { stale: again?.done }); return; } finally { root.removeAttribute("aria-busy"); }
   const groups = new Map();
   for (const it of queue.items) {
     if (!groups.has(it.character_id)) groups.set(it.character_id, { name: it.character, items: [] });
@@ -470,7 +472,7 @@ export async function renderReview(root, ctx, again = null) {
         h("div.row", {},
           h("button.btn.small", { type: "button", onclick: () => decideAll(cid, g, "confirm") }, (queue.counts?.[cid] || 0) > g.items.length ? `These are all ${g.name}` : `All are ${g.name}`),
           h("button.btn.small", { type: "button", onclick: () => decideAll(cid, g, "reject") }, (queue.counts?.[cid] || 0) > g.items.length ? `None of these are ${g.name}` : `None are ${g.name}`))),
-      reviewGrid(g.items, ctx, () => { ctx.refresh(); renderReview(root, ctx, {}); }, { single: true, answered: (it) => gone.add(it.file_id) }))),
+      reviewGrid(g.items, ctx, () => { ctx.refresh(); renderReview(root, ctx, { done: true }); }, { single: true, answered: (it) => gone.add(it.file_id) }))),
   ].filter(Boolean));
   settle(root, again);
 
@@ -486,7 +488,9 @@ export async function renderReview(root, ctx, again = null) {
       pane.classList.add("busy", verdict === "confirm" ? "yes" : "no");
       try {
         await api(`/characters/${it.character_id}/review`, { method: "POST", body: { files: [it.file_id], verdict } });
-        items.splice(i, 1);
+        const k = items.indexOf(it);  // (an arrow meanwhile may have gone on from it)
+        items.splice(k, 1);
+        if (k < i) i--;
         gone.add(it.file_id);
         ctx.refresh();
       } catch (e) { toast(e.message, true); }
@@ -494,7 +498,7 @@ export async function renderReview(root, ctx, again = null) {
       show();
     };
     const show = () => {
-      if (!items.length) return renderReview(root, ctx, {});  // (all answered: Nothing to review, or the next lot)
+      if (!items.length) return renderReview(root, ctx, { done: true });  // (all answered: Nothing to review, or the next lot)
       const all = Object.values(queue.counts || {}).reduce((a, b) => a + b, 0) - gone.size;
       i = Math.max(0, Math.min(i, items.length - 1));
       const it = items[i], g = groups.get(it.character_id);
@@ -536,9 +540,9 @@ export async function renderReview(root, ctx, again = null) {
     if (!files.length) return;
     if (!await ask(verdict === "confirm" ? `Are all ${files.length} ${g.name}?` : `Are none of these ${files.length} ${g.name}?`,
       verdict === "confirm" ? `They'll count as ${g.name} from now on.` : `They won't be suggested for ${g.name} again.`, { ok: verdict === "confirm" ? `Yes, all ${g.name}` : `None are ${g.name}` })) return;
-    await api(`/characters/${cid}/review`, { method: "POST", body: { files: files.map((i) => i.file_id), verdict } }).catch((e) => toast(e.message, true));
+    try { await api(`/characters/${cid}/review`, { method: "POST", body: { files: files.map((i) => i.file_id), verdict } }); } catch (e) { return toast(e.message, true); }  // (they wait as they were)
     ctx.refresh();
-    renderReview(root, ctx, {});
+    renderReview(root, ctx, { done: true });
   }
 }
 
@@ -574,6 +578,7 @@ const count = (n) => h("span.r-n", { "data-n": n }, n.toLocaleString());
 function reviewGrid(items, ctx, after, { single = false, answered = null } = {}) {
   const grid = h("div.r-grid", { role: "list" });
   const decide = async (it, card, verdict) => {
+    if (card.matches(".yes, .no")) return;  // (answered already: Y pressed twice is one answer)
     lastCid = it.character_id;
     card.classList.add(verdict === "confirm" ? "yes" : "no");
     card.querySelectorAll("button").forEach((b) => { b.disabled = true; });
@@ -585,8 +590,10 @@ function reviewGrid(items, ctx, after, { single = false, answered = null } = {})
       if (n) { n.dataset.n = Math.max(0, n.dataset.n - 1); n.textContent = Number(n.dataset.n).toLocaleString(); }
       setTimeout(() => { card.remove(); next?.focus(); if (!grid.children.length) after(); else ctx.refresh(); }, 180);
     } catch (e) {
-      toast(e.message, true);
+      toast(e.message, true);  // (it can be answered again)
       card.classList.remove("yes", "no");
+      card.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+      if (document.activeElement === document.body) card.focus({ preventScroll: true });  // (it was on the button pressed)
     }
   };
   grid.replaceChildren(...items.map((it) => {

@@ -3,7 +3,7 @@
 // One saved from a booru post with the Chrome extension offers its characters you don't have yet: a new character, or
 // added to one of yours (its booru tag, then, makes this picture and the next ones theirs).
 
-import { TOKEN, api, ask, baseName, emptyArt, midName, fmtDate, fmtSize, h, icon, plural, toast } from "./util.js";
+import { TOKEN, api, ask, baseName, cantLoad, emptyArt, midName, fmtDate, fmtSize, h, icon, plural, toast } from "./util.js";
 import { preview } from "./characters.js";
 import { openLink } from "./artists.js";
 import * as org from "./organize.js";
@@ -25,9 +25,10 @@ export async function renderDownloads(root, ctx) {
   };
   const load = async () => {
     root.setAttribute("aria-busy", "true");
-    try { data = await api(`/inbox?limit=${kept.shown}`); } catch (e) { toast(e.message, true); return; } finally { root.removeAttribute("aria-busy"); }
+    try { data = await api(`/inbox?limit=${kept.shown}`); } catch (e) { cantLoad(root, e, load); return false; } finally { root.removeAttribute("aria-busy"); }
     for (const k of [...sel]) if (!data.items.some((it) => it.key === k)) sel.delete(k);
     draw();
+    return true;
   };
   const after = (r, text) => org.done(r, text);  // (which draws this screen again, as Undo does)
   // each: every one into the folder suggested for it (dest: for any with no suggestion)
@@ -223,10 +224,11 @@ export async function renderDownloads(root, ctx) {
           h("kbd", {}, "D"), " dismiss ", h("kbd", {}, "X"), " select ", h("kbd", {}, "Space"), " look closer") : null),
         h("div.row", {},
           h("button.btn", { type: "button", title: "Look in the folders again", onclick: async (e) => {
-            e.currentTarget.disabled = true;
-            await load();  // (the folders are read afresh each time)
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            if (!await load()) { btn.disabled = false; return; }  // (the folders are read afresh each time; it said why not)
             ctx.counts();
-            toast(data ? (data.total ? `${plural(data.total, "download")} to file.` : "Nothing new to file.") : "Couldn't look just now.");
+            toast(data.total ? `${plural(data.total, "download")} to file.` : "Nothing new to file.");
           } }, icon("rescan"), "Refresh"),
           data.items.length ? h("button.btn", { type: "button", onclick: () => { data.items.forEach((it) => sel.add(it.key)); draw(); } }, `Select all ${data.items.length.toLocaleString()}`) : null,
           h("button.btn", { type: "button", onclick: () => ctx.show("settings") }, "Folders…"))),
@@ -234,7 +236,7 @@ export async function renderDownloads(root, ctx) {
       data.items.length ? grid(data.items.map(card))
         : h("div.c-empty", {}, emptyArt("save"), h("h2", {}, "Nothing new"),
           h("p", {}, "Pictures and videos you download show up here, with who made them and where they're from when that's known, to file into the library in one click."),
-          h("button.link", { type: "button", onclick: async () => { const r = await api("/inbox/undismiss", { method: "POST" }).catch(() => ({ back: 0 })); toast(r.back ? `${plural(r.back, "dismissed download")} offered again.` : "None were dismissed."); ctx.counts(); load(); } }, "Offer the dismissed ones again")),
+          h("button.link", { type: "button", onclick: async () => { let r; try { r = await api("/inbox/undismiss", { method: "POST" }); } catch (e) { return toast(e.message, true); } toast(r.back ? `${plural(r.back, "dismissed download")} offered again.` : "None were dismissed."); ctx.counts(); load(); } }, "Offer the dismissed ones again")),
       data.total > data.items.length ? h("div.row.center", {}, h("button.btn", { type: "button", onclick: () => { kept.shown += PAGE * 2; load(); } }, `Show more (${(data.total - data.items.length).toLocaleString()} more)`)) : null,
     ].filter(Boolean));
     const cards = root.querySelectorAll(".dl-card");  // back on the card you were on (or the one that took its place)

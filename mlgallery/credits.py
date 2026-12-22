@@ -23,6 +23,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from . import pics
 from .characters import norm
 
 SRC = ("user", "note", "file", "download", "name", "folder")  # who wins, first to last
@@ -299,9 +300,8 @@ def _xp(v) -> str | None:
 
 def from_file(path: str) -> dict:
     """{artist, url} from the picture's own details."""
-    from PIL import Image
     out: dict = {}
-    with Image.open(path) as im:
+    with pics.open(path) as im:
         exif = im.getexif() if im.format != "PNG" or "exif" in im.info else {}  # a PNG without EXIF up front: getexif() would decode it all
         xmp = _xmp_text(im)
         iptc = {}

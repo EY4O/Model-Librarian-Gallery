@@ -1264,11 +1264,14 @@ def test_xmp_sidecars(server, sample_dir, tmp_path):
                 await e.wait("document.getElementById('set-xmp')")
                 assert not await e.js("document.getElementById('set-xmp').checked")  # (off unless turned on)
                 await e.js("document.getElementById('set-xmp').click(); true")
+                said = b""
                 for _ in range(100):
-                    if (d / "rated.png.xmp").exists():
+                    try:
+                        said = (d / "rated.png.xmp").read_bytes()
                         break
-                    await asyncio.sleep(0.1)
-                assert b'xmp:Rating="4"' in (d / "rated.png.xmp").read_bytes()
+                    except OSError:  # (not there yet, or just being put in place)
+                        await asyncio.sleep(0.1)
+                assert b'xmp:Rating="4"' in said
                 await e.js("document.getElementById('set-xmp').click(); true")
                 await e.wait("document.querySelector('.toast')")
                 assert not await e.js("window.__errors.length")

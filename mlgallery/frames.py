@@ -17,7 +17,7 @@ import threading
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, scan
+from . import fileops, pics, scan
 from .fileops import OpError
 from .thumbs import _hidden, find_ffmpeg
 
@@ -40,7 +40,7 @@ def make_strip(ffmpeg: str, path: str, duration: float, n: int = STRIP, height: 
                         "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=120, **_hidden())
     if r.returncode or not r.stdout:
         raise ValueError(r.stderr.decode(errors="replace").strip()[:200] or "ffmpeg made no strip")
-    with Image.open(io.BytesIO(r.stdout)) as im:
+    with pics.open(io.BytesIO(r.stdout)) as im:
         im = im.convert("RGB")
         out = io.BytesIO()
         im.save(out, "WEBP", quality=72, method=4)
@@ -89,7 +89,7 @@ def grab(ffmpeg: str, path: str, at: float) -> Image.Image:
             break
     if r.returncode or not r.stdout:
         raise OpError("ffmpeg couldn't take that frame" + (f": {r.stderr.decode(errors='replace').strip()[:160]}" if r.stderr else "."))
-    im = Image.open(io.BytesIO(r.stdout))
+    im = pics.open(io.BytesIO(r.stdout))
     im.load()
     return im
 

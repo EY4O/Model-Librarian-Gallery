@@ -25,6 +25,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import xml.etree.ElementTree as ET
 
 from . import VERSION
@@ -276,6 +277,7 @@ class Writer:
         self._stop = threading.Event()
         self.written = 0
         self.failed = 0
+        self._again: dict[int, tuple[float, float]] = {}  # a file whose sidecar couldn't be written -> (when to try again, how long it waited)
 
     def start(self) -> None:
         threading.Thread(target=self._work, name="xmp", daemon=True).start()
@@ -324,7 +326,12 @@ class Writer:
         """Write one batch. -> whether there was one."""
         with self.db.read() as c:
             gone = c.execute("SELECT path FROM xmp_gone LIMIT ?", (BATCH,)).fetchall()
-            ids = [r[0] for r in c.execute("SELECT file_id FROM xmp_dirty LIMIT ?", (BATCH,))]
+            now, ids = time.monotonic(), []
+            for (fid,) in c.execute("SELECT file_id FROM xmp_dirty"):
+                if self._again.get(fid, (0, 0))[0] <= now:
+                    ids.append(fid)
+                    if len(ids) == BATCH:
+                        break
             todo = []
             for fid in ids:
                 prev = c.execute("SELECT path, created, wrote FROM xmp_written WHERE file_id=?", (fid,)).fetchone()
@@ -345,6 +352,11 @@ class Writer:
             if gone:
                 c.executemany("DELETE FROM xmp_gone WHERE path=?", gone)
             for (fid, rec), (_, f, _) in zip(done, todo):
+                if rec == "again":  # (in use, or the folder can't be written to just now: a minute, then longer, up to an hour)
+                    waited = min(3600, 2 * self._again.get(fid, (0, 30))[1])
+                    self._again[fid] = (time.monotonic() + waited, waited)
+                    continue
+                self._again.pop(fid, None)
                 if facts(c, fid) == f:  # (else it changed while this was written: written again next)
                     c.execute("DELETE FROM xmp_dirty WHERE file_id=?", (fid,))
                 if rec is None:
@@ -356,7 +368,7 @@ class Writer:
         return bool(gone or ids)
 
     def _one(self, fid: int, f: dict, prev):
-        """-> (path, created) to remember, "forget", or None (as it was)."""
+        """-> (path, created) to remember, "forget", "again" (it couldn't be written now), or None (as it was)."""
         if not f and not prev:
             return None  # (nothing to say, and nothing of ours there: whatever is beside it isn't touched)
         path = self.where(fid)
@@ -393,7 +405,10 @@ class Writer:
             _write_atomic(dest, render(f))
             self.written += 1
             return (dest, created or existing is None or is_ours(existing))
-        except (OSError, ValueError, ET.ParseError):
+        except OSError:
+            self.failed += 1
+            return "again"
+        except (ValueError, ET.ParseError):
             self.failed += 1
             return None
 

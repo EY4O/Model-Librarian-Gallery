@@ -61,7 +61,7 @@ def apply(db, ids, action: str, value=None) -> dict:
             if v not in (-1, 0, 1):
                 raise fileops.OpError("A flag is 1 (picked), -1 (rejected) or 0.")
             prev = dict(c.execute(f"SELECT file_id, flag FROM flags WHERE file_id IN ({','.join('?' * len(ids))})", ids).fetchall())
-            data = [{"file_id": i, "flag": prev.get(i)} for i in ids if prev.get(i) != (v or None)]
+            data = [{"file_id": i, "flag": prev.get(i), "to": v or None} for i in ids if prev.get(i) != (v or None)]
             for d in data:
                 if v:
                     c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,?,?) ON CONFLICT (file_id) DO UPDATE SET flag=excluded.flag, at=excluded.at",
@@ -136,8 +136,7 @@ def apply(db, ids, action: str, value=None) -> dict:
         elif action == "artist":  # a name; '' for no artist; None for what was found in them
             if value is not None and not isinstance(value, str):
                 raise fileops.OpError("The artist is a name.")
-            prev = {r["file_id"]: dict(r) for r in c.execute(
-                f"SELECT file_id, artist, site, post, url FROM credits WHERE src='user' AND file_id IN ({','.join('?' * len(ids))})", ids)}
+            prev = _credits_of(c, ids)
             for i in ids:
                 credits.set_user(c, i, artist=value)
             credits.resolve(c, ids)
@@ -145,12 +144,38 @@ def apply(db, ids, action: str, value=None) -> dict:
             name = credits.clean_name(value, junk=False) if value else None
             what = f"Set the artist of {files} to {name}" if name else f"Said {files} {'have' if n != 1 else 'has'} no artist" if value == "" \
                 else f"Gave {files} the artist found in {'them' if n != 1 else 'it'}"
-            op = fileops.record(c, "credits", what, [{"file_id": i, "was": prev.get(i)} for i in ids])
+            gave = _credits_of(c, ids)
+            op = fileops.record(c, "credits", what, [{"file_id": i, "was": prev.get(i), "to": gave.get(i)} for i in ids])
         else:
             raise fileops.OpError(f"Unknown action {action}")
     if action in ("artist", "character"):
         db.user_change()
     return {"op": op, "count": len(ids)}
+
+
+def _credits_of(c, ids) -> dict:
+    """What you said of these files' artist and source: file id -> it."""
+    return {r["file_id"]: dict(r) for r in c.execute(
+        f"SELECT file_id, artist, site, post, url FROM credits WHERE src='user' AND file_id IN ({','.join('?' * len(ids))})", ids)}
+
+
+def marks_back(c, fid: int, was: dict | None, gave: dict) -> bool:
+    """A file's rating and favourite as they were before a step that gave it these (gave: one of them, or both): what
+    you've changed since stays as you left it. -> whether any went back"""
+    cur = c.execute("SELECT rating, favorite FROM marks WHERE file_id=?", (fid,)).fetchone()
+    cur = {"rating": cur["rating"], "favorite": cur["favorite"]} if cur else {"rating": None, "favorite": 0}
+    was = was or {}
+    back = {k for k, v in gave.items() if (cur[k] or 0) == (v or 0)}
+    if not back:
+        return False
+    new = {k: was.get(k) if k in back else cur[k] for k in cur}
+    yours = any((cur[k] or 0) != (was.get(k) or 0) for k in cur if k not in back)  # (given since)
+    if new["rating"] is None and not new["favorite"] and was.get("source") is None and not yours:
+        c.execute("DELETE FROM marks WHERE file_id=?", (fid,))
+    else:
+        c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
+                  (fid, new["rating"], new["favorite"] or 0, "user" if yours else was.get("source") or "user", time.time()))
+    return True
 
 
 def alive(c, items: list, key: str = "file_id") -> list:
@@ -186,7 +211,8 @@ def review_restore(c, cid: int, items: list) -> None:
 def undo(db, kind: str, data) -> dict:
     with db.write() as c:
         if kind == "flags":
-            data = alive(c, data)
+            now = {r[0]: r[1] for r in c.execute("SELECT file_id, flag FROM flags")}
+            data = [d for d in alive(c, data) if "to" not in d or now.get(d["file_id"]) == d["to"]]  # (picked or rejected otherwise since: that stands)
             for d in data:
                 if d.get("flag"):
                     c.execute("INSERT INTO flags (file_id, flag, at) VALUES (?,?,?) ON CONFLICT (file_id) DO UPDATE SET flag=excluded.flag, at=excluded.at",
@@ -197,14 +223,9 @@ def undo(db, kind: str, data) -> dict:
         if kind == "marks":
             data, back = alive(c, data), 0
             for m in data:
-                f = m.get("set")
-                if f:  # (History from before 1.35.4 doesn't say: both go back)
-                    cur = c.execute("SELECT rating, favorite FROM marks WHERE file_id=?", (m["file_id"],)).fetchone()
-                    if not cur or (cur[f] or 0) != (m["to"] or 0):
-                        continue  # rated again since: that stands
-                    other = "favorite" if f == "rating" else "rating"
-                    if (cur[other] or 0) != (m.get(other) or 0):  # (the other one given since stays, and it's yours)
-                        m = {**m, other: cur[other], "source": "user"}
+                if m.get("set"):  # (History from before 1.35.4 doesn't say: both go back)
+                    back += marks_back(c, m["file_id"], m, {m["set"]: m["to"]})
+                    continue
                 back += 1
                 if m.get("source") is None and m.get("rating") is None and not m.get("favorite"):
                     c.execute("DELETE FROM marks WHERE file_id=?", (m["file_id"],))
@@ -318,6 +339,8 @@ def undo(db, kind: str, data) -> dict:
             cid = data["character"]
             if not c.execute("SELECT 1 FROM characters WHERE id=?", (cid,)).fetchone():
                 return {"undone": 0}
+            yes = {r[0] for r in c.execute("SELECT file_id FROM file_characters WHERE character_id=? AND state='confirmed'", (cid,))}
+            data = {**data, "items": [it for it in data["items"] if it["file_id"] in yes]}  # (said not to be them since: that stands)
             for it in data["items"]:
                 was = it["was"]
                 if was is None:  # not theirs before: what its rules say again
@@ -329,7 +352,7 @@ def undo(db, kind: str, data) -> dict:
                               (was["state"], was["source"], was["at"], it["file_id"], cid))
             return {"undone": len(data["items"])}
         if kind == "credits":
-            data = alive(c, data)
+            data = [it for it in alive(c, data) if "to" not in it or _credits_of(c, [it["file_id"]]).get(it["file_id"]) == it["to"]]  # (changed since: that stands)
             for it in data:
                 was = it["was"]
                 c.execute("DELETE FROM credits WHERE file_id=? AND src='user'", (it["file_id"],))

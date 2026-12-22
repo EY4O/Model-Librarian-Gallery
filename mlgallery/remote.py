@@ -88,22 +88,101 @@ def private(addr: str | None) -> bool:
     return any(ip in n for n in PRIVATE if n.version == ip.version)
 
 
+ETHERNET, WIFI = 6, 71     # Windows' kinds of network adapter (IfType)
+TUNNELS = (23, 53, 131)    # a VPN's: PPP, virtual (WireGuard, NordLynx), tunnel
+
+
+def _adapters() -> list[dict]:
+    """The network adapters in use, as Windows lists them: {ip, gateway, type, hardware, metric}, one for each IPv4
+    address ([]: not Windows, or it wouldn't say)."""
+    if os.name != "nt":
+        return []
+
+    class Address(ctypes.Structure):  # SOCKET_ADDRESS
+        _fields_ = [("at", ctypes.c_void_p), ("size", ctypes.c_int)]
+
+    class Item(ctypes.Structure):  # IP_ADAPTER_UNICAST_ADDRESS and IP_ADAPTER_GATEWAY_ADDRESS begin alike
+        _fields_ = [("head", ctypes.c_ulonglong), ("next", ctypes.c_void_p), ("address", Address)]
+
+    class Adapter(ctypes.Structure):  # IP_ADAPTER_ADDRESSES, as far as it's needed
+        _fields_ = [("length", ctypes.c_ulong), ("index", ctypes.c_ulong), ("next", ctypes.c_void_p), ("name", ctypes.c_char_p),
+                    ("unicast", ctypes.c_void_p), ("anycast", ctypes.c_void_p), ("multicast", ctypes.c_void_p), ("dns", ctypes.c_void_p),
+                    ("suffix", ctypes.c_wchar_p), ("description", ctypes.c_wchar_p), ("friendly", ctypes.c_wchar_p),
+                    ("mac", ctypes.c_ubyte * 8), ("mac_size", ctypes.c_ulong), ("flags", ctypes.c_ulong), ("mtu", ctypes.c_ulong),
+                    ("type", ctypes.c_ulong), ("status", ctypes.c_int), ("index6", ctypes.c_ulong), ("zones", ctypes.c_ulong * 16),
+                    ("prefix", ctypes.c_void_p), ("up", ctypes.c_ulonglong), ("down", ctypes.c_ulonglong), ("wins", ctypes.c_void_p),
+                    ("gateway", ctypes.c_void_p), ("metric", ctypes.c_ulong)]
+
+    def ips(at) -> list[str]:
+        out = []
+        while at:
+            it = Item.from_address(at)
+            raw = ctypes.string_at(it.address.at, 8) if it.address.at and it.address.size >= 8 else b""
+            if raw[:2] == struct.pack("=H", socket.AF_INET):  # (sockaddr_in: family, port, address)
+                out.append(socket.inet_ntoa(raw[4:8]))
+            at = it.next
+        return out
+    try:
+        api = ctypes.WinDLL("iphlpapi")
+        size = ctypes.c_ulong(32768)
+        for _ in range(3):  # (111: more adapters than fit; it says how much they take)
+            buf = ctypes.create_string_buffer(size.value)
+            got = api.GetAdaptersAddresses(socket.AF_INET, 0x80 | 0x0E, None, buf, ctypes.byref(size))  # (with gateways; no anycast, multicast, DNS)
+            if got != 111:
+                break
+        if got:
+            return []
+        out, at = [], ctypes.addressof(buf)
+        while at:
+            a = Adapter.from_address(at)
+            if a.status == 1:  # (up)
+                row = ctypes.create_string_buffer(1352)  # MIB_IF_ROW2: asked for by its index, at 8; its kind at 1128, its flags at 1152
+                struct.pack_into("=I", row, 8, a.index)
+                hardware = api.GetIfEntry2(row) == 0 and struct.unpack_from("=I", row, 1128)[0] == a.type and bool(row.raw[1152] & 1)
+                gateway = next(iter(ips(a.gateway)), None)
+                out += [{"ip": ip, "gateway": gateway, "type": a.type, "hardware": hardware, "metric": a.metric} for ip in ips(a.unicast)]
+            at = a.next
+        return out
+    except (OSError, AttributeError, ValueError):
+        return []
+
+
+def _home(adapters: list[dict], main: str | None) -> dict | None:
+    """The adapter on the home network: Wi-Fi or Ethernet, with a router. A VPN's isn't, though Windows reaches the
+    internet through it: a real network card goes first, then the one the internet's reached through, then Windows' order."""
+    likely = [a for a in adapters if a["type"] in (ETHERNET, WIFI) and a["gateway"] and private(a["ip"]) and not a["ip"].startswith("169.254.")
+              and ipaddress.ip_address(a["ip"]) not in PRIVATE[3]]
+    return min(likely, key=lambda a: (not a["hardware"], a["ip"] != main, a["metric"]), default=None)
+
+
+def _main() -> str | None:
+    """This PC's address on the way to the internet."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # (nothing is sent: a UDP "connect" only picks the way out)
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 def addresses() -> list[dict]:
-    """This PC's addresses a phone can reach it on: {ip, kind}. First the one Windows reaches the internet through (your
-    Wi-Fi or Ethernet: "home"), then Tailscale's, then any other private one ("other": often a virtual adapter, WSL's say)."""
-    found, main = set(), None
+    """This PC's addresses a phone can reach it on: {ip, kind}. First the home network's (your Wi-Fi or Ethernet: "home"),
+    then Tailscale's, then any other private one ("other": a VPN's, or a virtual adapter's, WSL's say)."""
+    found, main = set(), _main()
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             found.add(info[4][0])
     except OSError:
         pass
-    try:  # the address used to reach the internet, even if the name above doesn't list it
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.0.2.1", 9))  # (nothing is sent: a UDP "connect" only picks the way out)
-            main = s.getsockname()[0]
-            found.add(main)
-    except OSError:
-        pass
+    if main:  # (even if the name above doesn't list it)
+        found.add(main)
+    adapters = _adapters()
+    home = _home(adapters, main)
+    if home:
+        main = home["ip"]
+        found.add(main)
+    elif any(a["ip"] == main and a["type"] in TUNNELS for a in adapters):  # (only a VPN: not the home network)
+        main = None
     out = []
     for ip in found:
         if not private(ip) or ip.startswith("169.254."):
@@ -124,10 +203,15 @@ def network() -> str | None:
         api = ctypes.WinDLL("iphlpapi")
         api.GetBestRoute.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32 * 14)]
         api.SendARP.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        home = _home(_adapters(), _main())  # (its own router: with a VPN on, the way to the internet is the VPN's)
         row = (ctypes.c_uint32 * 14)()
-        if api.GetBestRoute(struct.unpack("=I", socket.inet_aton("192.0.2.1"))[0], 0, ctypes.byref(row)) == 0 and row[3]:
+        if home:
+            router = struct.unpack("=I", socket.inet_aton(home["gateway"]))[0]
+        else:
+            router = row[3] if api.GetBestRoute(struct.unpack("=I", socket.inet_aton("192.0.2.1"))[0], 0, ctypes.byref(row)) == 0 else 0
+        if router:
             mac, n = (ctypes.c_ubyte * 8)(), ctypes.c_ulong(8)
-            if api.SendARP(row[3], 0, mac, ctypes.byref(n)) == 0 and 0 < n.value <= 8 and any(mac[:n.value]):
+            if api.SendARP(router, 0, mac, ctypes.byref(n)) == 0 and 0 < n.value <= 8 and any(mac[:n.value]):
                 return "mac:" + bytes(mac[:n.value]).hex()
     except (OSError, AttributeError):
         pass

@@ -3,7 +3,7 @@
 // characters. It does what a paired device may: look, rate, favourite, tag, albums, characters, the artist and a note,
 // the Trash (and putting back), and Swipe. Settings, folders, moving and renaming stay on the PC.
 
-import { TOKEN, albumTree, allOf, api, askText, dayLabel, dirTree, dropToast, fmtDate, fmtSize, h, holdFocus, icon, lib, media, midName, plural, showToast, store, toast, who } from "./util.js";
+import { SEL_MAX, TOKEN, albumTree, allOf, api, askText, dayLabel, dirTree, dropToast, fmtDate, fmtSize, h, holdFocus, icon, lib, media, midName, plural, showToast, store, toast, who } from "./util.js";
 import { swipeReview } from "./swipe.js";
 import * as org from "./organize.js";
 
@@ -13,6 +13,7 @@ const S = {
   q: "", searching: false, page: "grid",
   items: [], total: 0, end: false, loading: null, run: 0,
   sel: new Set(), selAll: false, selecting: false,
+  newest: 0, upto: 0, allN: 0,  // (the newest file's id, as of the last answer; what All took: files up to that one, and how many)
   albums: [], groups: [], folders: [], dirs: {}, artists: [], characters: [], trash: 0,
 };
 const opened = new Set(store.get("phone-open", []));  // the folders and albums open in Browse
@@ -72,9 +73,11 @@ function reload() {
 function loadMore() {
   if (S.end || S.page !== "grid") return Promise.resolve();
   const run = S.run;
+  let failed = false;
   S.loading ||= api(`/files?${params(S.items.length)}`).then((d) => {
     if (run !== S.run) return;
     S.total = d.total;
+    S.newest = d.max_id || 0;
     const before = S.items[S.items.length - 1];
     S.items.push(...d.items);
     S.end = S.items.length >= d.total || !d.items.length;
@@ -82,16 +85,19 @@ function loadMore() {
     showEmpty();
     renderTop();
   }).catch((e) => {
-    if (e.status === 403) location.reload();  // (unpaired, or Phone and tablet turned off: the PC's page says which)
-    else if (e instanceof TypeError) offline();  // (no answer at all: the PC's off, or this device isn't on its network)
-    else toast(e.message, true);
+    if (e.status === 403) return location.reload();  // (unpaired, or Phone and tablet turned off: the PC's page says which)
+    if (run !== S.run) return;
+    failed = true;
+    if (S.items.length) toast(e.message, true); else cantLoad(e);  // (what's here stays)
   }).finally(() => {
     if (run !== S.run) return;
     S.loading = null;
-    if (!S.end && more.getBoundingClientRect().top < innerHeight + 800) loadMore();  // (the screen isn't full yet)
+    if (failed) { if (S.items.length) setTimeout(() => { if (run === S.run) fill(); }, 5000); return; }  // (asked again in a moment, not at once over and over)
+    fill();
   });
   return S.loading;
 }
+const fill = () => { if (!S.end && more.getBoundingClientRect().top < innerHeight + 800) loadMore(); };  // (the screen isn't full yet)
 new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) loadMore(); }, { rootMargin: "800px" }).observe(more);
 
 // what's loaded, fetched again in place (after a change, or an undo): where you are in the grid stays
@@ -101,9 +107,16 @@ async function refresh() {
   S.loading = null;  // (a fetch for more that this refresh outdates never clears it itself: scrolling for more would stop for good)
   try {
     const d = await api(`/files?${params(0, Math.min(Math.max(S.items.length, PAGE), 1000))}`);  // (the most the server sends at once: the rest come as you scroll)
+    if (S.selAll) {  // (All, and the files changed: what's still in it, counted as an action would take them)
+      const n = (await api("/select", { method: "POST", body: { selection: selection() } })).ids.length;
+      if (run !== S.run) return;
+      S.allN = n < SEL_MAX ? n : Math.max(n, d.total);
+      if (!n) clearSel(false);
+    }
     if (run !== S.run) return;
     S.items = d.items;
     S.total = d.total;
+    S.newest = d.max_id || 0;
     S.end = S.items.length >= d.total;
     S.loading = null;
     const keep = new Set(S.items.map((i) => i.id));
@@ -112,15 +125,19 @@ async function refresh() {
     window.scrollTo(0, y);
     showEmpty();
     render();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    if (run === S.run && !S.items.length) cantLoad(e); else toast(e.message, true);
+  }
 }
 org.onChange(() => { refresh(); loadLists(); });
 
-// the PC doesn't answer: said plainly, with what to check and a way to try again (the app itself was kept on the phone)
-function offline() {
+// nothing to show, as the PC doesn't answer (or answers that something's wrong): said plainly, with what to check and a way
+// to try again (the app itself was kept on the phone)
+function cantLoad(e) {
   grid.replaceChildren();
   empty.hidden = false;
-  empty.replaceChildren(h("h2", {}, "Can't reach the PC"), h("p", {}, "Check that the PC is on with the Gallery running, and that this device is on the same network, or on Tailscale."),
+  empty.replaceChildren(h("h2", {}, e.offline ? "Can't reach the PC" : "Couldn't load this."),
+    h("p", {}, e.offline ? "Check that the PC is on with the Gallery running, and that this device is on the same network, or on Tailscale." : e.message),
     h("button.p-text", { type: "button", onclick: () => { loadLists().then(() => render()); reload(); } }, "Try again"));
 }
 
@@ -148,7 +165,7 @@ function withDays(items, before = null) {
 
 // ---------------------------------------------------------------- tiles: a tap opens, a long press selects
 function tile(it) {
-  const el = h("button.p-tile" + (S.sel.has(it.id) || S.selAll ? ".sel" : ""), { type: "button", "aria-label": it.name },
+  const el = h("button.p-tile" + (isSel(it) ? ".sel" : ""), { type: "button", "aria-label": it.name },
     h("img", { src: media("thumb", it.id) + (it.v ? `&v=${it.v}` : ""), alt: "", loading: "lazy", draggable: false, onerror: (e) => e.target.replaceWith(h("span.p-ph", {}, it.name)) }),
     it.kind === "video" ? h("span.p-badge", {}, icon("play")) : null,
     it.favorite ? h("span.p-fav", {}, icon("heart")) : null,
@@ -172,11 +189,11 @@ function pressable(el, tap, long) {
   el.addEventListener("click", () => { if (!fired) tap(); });
 }
 
-function toggle(it, el, on = !S.sel.has(it.id)) {
+const isSel = (it) => (S.selAll ? it.id <= S.upto : S.sel.has(it.id));  // (All: not one that came after)
+function toggle(it, el, on = !isSel(it)) {
   if (S.selAll) {  // all of them, then one let go: the loaded ones, less that one
+    S.sel = new Set(S.items.filter(isSel).map((i) => i.id));
     S.selAll = false;
-    S.sel = new Set(S.items.map((i) => i.id));
-    for (const t of grid.querySelectorAll(".p-tile")) t.classList.add("sel");
   }
   if (on) S.sel.add(it.id); else S.sel.delete(it.id);
   el.classList.toggle("sel", on);
@@ -192,8 +209,20 @@ function clearSel(again = true) {
   if (again) render();
 }
 
-const selection = () => (S.selAll ? { view: { sort: sortFor(), folder: S.view.folder, q: viewQuery() } } : [...S.sel]);
-const selCount = () => (S.selAll ? S.total : S.sel.size);
+function selectAll() {
+  S.selAll = true;
+  S.upto = S.newest;  // files that arrive later aren't in it
+  S.allN = S.total;
+  for (const t of grid.querySelectorAll(".p-tile")) t.classList.add("sel");
+  render();
+}
+
+const selection = () => (S.selAll ? { view: { sort: sortFor(), folder: S.view.folder, q: viewQuery(), upto: S.upto || undefined } } : [...S.sel]);
+const selCount = () => (S.selAll ? Math.min(S.allN, SEL_MAX) : S.sel.size);
+const selText = () => {  // (as the PC's page says it)
+  const n = selCount();
+  return !S.selAll ? `${n.toLocaleString()} selected` : n < S.allN ? `The first ${n.toLocaleString()} of ${S.allN.toLocaleString()} selected` : `All ${n.toLocaleString()} selected`;
+};
 
 async function bulk(action, value, text) {
   try {
@@ -213,24 +242,47 @@ function render() {
 function renderTop() {
   if (S.selecting) {
     top.replaceChildren(iconBtn("remove", "Clear the selection", () => clearSel()),
-      h("span.p-title", {}, `${selCount().toLocaleString()} selected`), h("span.spacer"),
-      S.selAll ? null : h("button.p-text", { type: "button", onclick: () => { S.selAll = true; for (const t of grid.querySelectorAll(".p-tile")) t.classList.add("sel"); render(); } }, "All"));
+      h("span.p-title", {}, selText()), h("span.spacer"),
+      S.selAll ? null : h("button.p-text", { type: "button", onclick: selectAll }, "All"));
     return;
   }
-  if (S.searching) {
-    const input = h("input.p-search", { type: "search", value: S.q, placeholder: "Search", enterKeyHint: "search", "aria-label": "Search", autocomplete: "off" });
-    let wait = null;
-    input.addEventListener("input", () => { clearTimeout(wait); wait = setTimeout(() => { S.q = input.value.trim(); reload(); }, 450); });
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(wait); S.q = input.value.trim(); input.blur(); reload(); } });
-    top.replaceChildren(input, h("button.p-text", { type: "button", onclick: () => { S.searching = false; if (S.q) { S.q = ""; reload(); } else renderTop(); } }, "Cancel"));
-    if (document.activeElement?.tagName !== "INPUT") setTimeout(() => input.focus(), 0);
+  if (S.searching && S.page === "grid") {  // (the same box for as long as you search: an answer that arrives never touches what's being typed)
+    if (!searchBox.isConnected) top.replaceChildren(searchBox, h("button.p-text", { type: "button", onclick: () => endSearch() }, "Cancel"));
     return;
   }
   const back = S.page === "grid" && S.view.kind !== "all" ? iconBtn("back", "Back to All", () => show({ kind: "all", title: "All" })) : null;
   top.replaceChildren(back,
     h("span.p-title", {}, S.page === "browse" ? "Browse" : S.view.title, S.page === "grid" && S.total ? h("span.p-n", {}, S.total.toLocaleString()) : null),
     h("span.spacer"),
-    S.page === "grid" ? iconBtn("search", "Search", () => { S.searching = true; renderTop(); }) : null);
+    S.page === "grid" ? iconBtn("search", "Search", startSearch) : null);
+}
+
+// the search box: one element, with its own text, which only opening a search sets
+const searchBox = h("input.p-search", { type: "search", placeholder: "Search", enterKeyHint: "search", "aria-label": "Search", autocomplete: "off" });
+let typing = null;
+function searchFor() {
+  clearTimeout(typing);
+  S.q = searchBox.value.trim();
+  reload();
+}
+searchBox.addEventListener("input", () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => { if (S.searching && searchBox.value.trim() !== S.q) searchFor(); }, 450);  // (a space at the end changes nothing yet)
+});
+searchBox.addEventListener("keydown", (e) => { if (e.key === "Enter") { searchBox.blur(); searchFor(); } });
+function startSearch() {
+  if (!S.searching) searchBox.value = S.q;
+  S.searching = true;
+  if (S.page !== "grid") { S.page = "grid"; reload(); }
+  render();
+  searchBox.focus();
+}
+function endSearch() {
+  S.searching = false;
+  const again = S.q || S.page !== "grid";
+  S.q = "";
+  S.page = "grid";
+  if (again) reload(); else render();
 }
 
 function renderBar() {
@@ -243,7 +295,7 @@ function renderBar() {
         act("tag", "Tag", () => org.tagDialog(sel, n)),
         act("album", "Album", () => org.albumDialog(sel, n)),
         act("person", who(false), () => org.characterDialog(sel, n, { characters: S.characters, label: who(false), onDone: loadLists })),
-        canSave ? act("save", "Save", () => saveToPhone(S.items.filter((i) => S.selAll || S.sel.has(i.id)), n)) : null,
+        canSave ? act("save", "Save", () => saveToPhone(S.items.filter(isSel), n)) : null,
         act("trash", "Delete", async () => { if (await org.trashFiles(sel)) clearSel(); }, ".danger")]));
     return;
   }
@@ -251,18 +303,14 @@ function renderBar() {
   const tab = (id, ico, label, fn) => h("button.p-tab" + (on === id ? ".on" : ""), { type: "button", onclick: fn, "aria-current": on === id ? "page" : null }, icon(ico), h("span", {}, label));
   bar.replaceChildren(
     tab("grid", "grid", "Library", () => {
-      if (S.searching) { S.searching = false; if (S.q) { S.q = ""; reload(); } else render(); return; }
+      if (S.searching) return endSearch();
       if (S.page === "grid" && S.view.kind === "trash") show({ kind: "all", title: "All" });
       else if (S.page === "grid") window.scrollTo({ top: 0, behavior: "smooth" });
       else { S.page = "grid"; reload(); }
     }),
     tab("browse", "folder", "Browse", openBrowse),
     h("button.p-tab", { type: "button", disabled: S.view.kind === "trash", onclick: startSwipe }, icon("swipe"), h("span", {}, "Swipe")),
-    tab("search", "search", "Search", () => {  // (the Trash is in Browse)
-      S.searching = true;
-      if (S.page !== "grid") { S.page = "grid"; reload(); }
-      render();
-    }));
+    tab("search", "search", "Search", startSearch));  // (the Trash is in Browse)
 }
 
 function rateMenu(anchor) {

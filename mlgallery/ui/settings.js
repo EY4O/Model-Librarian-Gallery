@@ -1,6 +1,6 @@
 // Model Librarian Gallery: Settings - the library, folders, phones and tablets, thumbnails, videos, Model Librarian, ComfyUI, the data folder, updates.
 
-import { KINDS, Pace, api, ask, askText, baseName, fmtDate, fmtLeft, fmtSize, h, icon, job, lib, plural, progressBar, toast } from "./util.js";
+import { KINDS, Pace, api, ask, askText, baseName, cantLoad, fmtDate, fmtLeft, fmtSize, h, icon, job, lib, plural, progressBar, toast } from "./util.js";
 import { dialog, done } from "./organize.js";
 import { qrSvg } from "./qr.js";
 
@@ -48,7 +48,7 @@ export async function renderSettings(root, ctx) {
   let s, folders, lb, inbox, remote;
   try {
     [s, { folders }, lb, { folders: inbox }, remote] = await Promise.all([api("/settings"), api("/folders"), api("/libraries"), api("/inbox/folders"), api("/remote")]);
-  } catch (e) { toast(e.message, true); return; }
+  } catch (e) { cantLoad(root, e, () => renderSettings(root, ctx)); return; }
   const save = async (patch, what) => {
     const at = document.activeElement?.id;  // (the switch you were on: still there once the page is drawn again)
     try {

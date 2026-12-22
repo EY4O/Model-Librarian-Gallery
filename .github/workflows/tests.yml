@@ -35,6 +35,7 @@ jobs:
         with:
           repository: EY4O/ComfyUI-Model-Librarian
           path: ComfyUI-Model-Librarian
+          fetch-depth: 0 # the commit they were copied from, not its newest
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
