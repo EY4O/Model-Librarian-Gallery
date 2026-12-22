@@ -293,6 +293,7 @@ If the Gallery helps you find your way around your generations, you can support 
 
 Each version's full notes are on its [release page](https://github.com/EY4O/Model-Librarian-Gallery/releases). 1.15.0 to 1.17.1 went out together in 1.18.0, 1.2.0 with 1.3.0, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.36.1** — Statistics opens at once in the range you last looked at, All time in a big library too: it's counted ahead while nothing else is going on.
 - **1.36.0** — Copy details, in Settings: what a bug report needs, from a small log that stays on your PC, with no file names, paths or prompts in it. A library that can't be opened says why.
 - **1.35.9** — A name used again within seconds of its picture moving away is told apart too, and a small PNG can't fill the memory with packed text.
 - **1.35.8** — Setup never leaves half a Gallery: the new version is unpacked beside the old one and swapped in, and if anything goes wrong the old one is back as it was. An update now brings the launcher and the uninstaller too.

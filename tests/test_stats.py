@@ -160,3 +160,44 @@ def test_families_and_made_with(lib, media, tmp_path, monkeypatch):
     assert {"Illustrious", "Moss", "SDXL"} <= set(by) and by["Illustrious"]["color"] == "#c084fc" and by["Moss"]["color"] == families.OTHER
     ck = {c["name"]: c["family"] for c in o["checkpoints"]}
     assert ck == {"dreamy_mix_v3": "Illustrious", "turbo_sample_int4": "Moss", "sample_xl_base": "SDXL"}
+
+
+def test_the_range_last_looked_at_is_counted_ahead(lib, media, monkeypatch):
+    """What's counted while nothing else goes on is what the screen then shows, with nothing left to count."""
+    library_over_days(lib, media, n=8)
+    counted = []
+    real = stats._overview
+    monkeypatch.setattr(stats, "_overview", lambda lib, days, models, parts: counted.append((days, parts)) or real(lib, days, models, parts))
+    assert stats.warm(lib, lib.models) and counted == [(30, ())]  # (never opened: the range it opens with)
+    assert not stats.warm(lib, lib.models) and len(counted) == 1  # (up to date: not again)
+    assert not stats.overview(lib, 30, lib.models)["stale"] and len(counted) == 1
+
+    stats.looked_at(lib, None, ["illustration", "ai"])
+    assert lib.settings.get("stats_last") == "0:ai,illustration"
+    lib.db.user_change()  # (you rated something)
+    assert stats.warm(lib, lib.models) and counted[-1] == (None, ("ai", "illustration"))
+    n = len(counted)
+    assert stats.overview(lib, None, lib.models, parts=["ai", "illustration"])["totals"]["n"] == 8 and len(counted) == n
+
+    stats.looked_at(lib, 90, ["ai", "photo", "illustration"])  # (every kind: no filter)
+    assert lib.settings.get("stats_last") == "90"
+    lib.settings.update({"stats_last": "nonsense:x"})
+    assert stats.warm(lib, lib.models) and counted[-1] == (None, ())
+
+
+def test_a_count_begun_before_you_changed_something_isnt_kept(lib):
+    assert lib.db.warm(("k",), lambda: lib.db.user_change() or "before")
+    assert lib.db.cached_lazy(("k",), lambda: "after") == ("after", True)
+    assert lib.db.cached_lazy(("k2",), lambda: lib.db.user_change() or "before")[0] == "before"
+    assert lib.db.cached_lazy(("k2",), lambda: "after") == ("after", True)
+
+
+def test_the_screen_says_which_range(lib, media):
+    from test_server import H, run
+
+    async def fn(c):
+        assert (await c.get("/api/stats?days=0&parts=ai", headers=H)).status == 200
+        assert lib.settings.get("stats_last") == "0:ai"
+        await c.get("/api/stats?days=365", headers=H)
+        assert lib.settings.get("stats_last") == "365"
+    run(lib, fn)

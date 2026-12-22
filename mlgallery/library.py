@@ -1595,20 +1595,24 @@ class Library:
 
     def _warm(self) -> None:
         """When indexing has gone quiet, count up Statistics and the like ahead of time, so they open at once."""
-        from . import stats
-        done = -1
+        from . import stacks, stats
+        done, again = None, 0.0
         while not self._stop.wait(20):
-            if self.scanning or self._queue or self.db.version == done:
+            now = (self.db.version, self.db.changes, time.strftime("%Y-%m-%d"))  # (a new day: other days in the range)
+            if self.scanning or self._queue or now == done:
                 continue
             try:
                 if self.thumbs.pending() or self.meta.pending():
                     continue
-                from . import stacks
                 stacks.rebuild(self.db)  # (batches: after new files, moves and deletes)
-                stats.overview(self, 30, self.models, fresh=True)
                 self.characters()
                 self.duplicates()
-                done = self.db.version
+                t = time.monotonic()
+                if t < again:
+                    continue  # (files keep coming, and counting takes a while: not over and over)
+                stats.warm(self, self.models)
+                again = time.monotonic() + 30 * (time.monotonic() - t)
+                done = now  # (as it was before: what came meanwhile is counted next time)
             except Exception:
                 log.oops("Getting the slow pages ready")
                 continue

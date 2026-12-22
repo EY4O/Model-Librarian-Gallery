@@ -363,6 +363,7 @@ class Database:
         self._cache_lock = threading.Lock()
         self._lazy: dict = {}           # key -> (version, result): shown at once, recounted behind the scenes
         self._refreshing: set = set()
+        self.changes = 0                # what you did (user_change): a count begun before it isn't kept after it
         with self.connect() as c:
             c.execute("PRAGMA journal_mode=WAL")
             self._migrate(c)
@@ -384,7 +385,7 @@ class Database:
         """For the big counts (Statistics, characters, duplicates): the last result at once, even if the index has
         changed since, while a fresh one is worked out in the background for next time. Only the very first
         call waits. -> (result, fresh)"""
-        v = self.version
+        v, mine = self.version, self.changes
         with self._cache_lock:
             hit = self._lazy.get(key)
             stale = hit is not None and hit[0] != v
@@ -394,21 +395,34 @@ class Database:
         if hit is None:
             out = fn()
             with self._cache_lock:
-                self._lazy[key] = (v, out)
+                if mine == self.changes:
+                    self._lazy[key] = (v, out)
             return out, True
         return hit[1], not stale
 
     def user_change(self) -> None:
         """You changed something: the counts are worked out afresh when next asked for (no stale view of your own change)."""
         with self._cache_lock:
+            self.changes += 1
             self._lazy.clear()
+
+    def warm(self, key, fn) -> bool:
+        """cached_lazy's result worked out ahead, here and now, unless it's there and up to date. -> whether it was."""
+        with self._cache_lock:
+            hit = self._lazy.get(key)
+            if (hit is not None and hit[0] == self.version) or key in self._refreshing:
+                return False
+            self._refreshing.add(key)
+        self._refresh(key, fn)
+        return True
 
     def _refresh(self, key, fn) -> None:
         try:
-            v = self.version
+            v, mine = self.version, self.changes
             out = fn()
             with self._cache_lock:
-                self._lazy[key] = (v, out)
+                if mine == self.changes:  # (you changed something meanwhile: counted afresh when next asked for)
+                    self._lazy[key] = (v, out)
         finally:
             with self._cache_lock:
                 self._refreshing.discard(key)

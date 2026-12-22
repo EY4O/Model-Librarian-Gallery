@@ -23,11 +23,30 @@ def parts_of(parts) -> tuple[str, ...]:
     return () if len(got) == len(FILE_IS) else got
 
 
+def _key(days, models, parts) -> tuple:
+    return ("stats", days, models is not None and models.data_dir(), parts, time.strftime("%Y-%m-%d"))  # (a new day: counted again)
+
+
+def looked_at(lib, days: int | None, parts=None) -> None:
+    """Statistics was opened like this: the range and kinds counted ahead from now on, and after a restart."""
+    last = str(days or 0) + (":" + ",".join(parts_of(parts)) if parts_of(parts) else "")
+    if last != lib.settings.get("stats_last"):
+        lib.settings.update({"stats_last": last})
+
+
+def warm(lib, models=None) -> bool:
+    """Count up the Statistics last looked at (30 days to start), so the screen opens at once. -> whether it had to."""
+    days, _, kinds = str(lib.settings.get("stats_last") or "30").partition(":")
+    days = int(days) if days.isdigit() and int(days) > 0 else None
+    parts = parts_of(kinds.split(","))
+    return lib.db.warm(_key(days, models, parts), lambda: _overview(lib, days, models, parts))
+
+
 def overview(lib, days: int | None = 30, models=None, *, fresh: bool = False, parts=None) -> dict:
     """Counting up a library of 250,000 takes a few seconds, so the last count is shown at once and a new one made
     in the background when the index has changed (`fresh` waits for an up-to-date one)."""
     parts = parts_of(parts)
-    key = ("stats", days, models is not None and models.data_dir(), parts, time.strftime("%Y-%m-%d"))  # (a new day: counted again)
+    key = _key(days, models, parts)
     if fresh:
         return lib.db.cached(key, lambda: _overview(lib, days, models, parts))
     out, is_fresh = lib.db.cached_lazy(key, lambda: _overview(lib, days, models, parts))

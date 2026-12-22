@@ -2250,7 +2250,15 @@ async def stats_view(request):
     d = request.query.get("days", "30")
     days = int(d) if d.isdigit() and int(d) > 0 else None
     parts = [p for p in request.query.get("parts", "").split(",") if p]  # (some kinds of file only: ai, photo, illustration)
-    return web.json_response(await asyncio.to_thread(lambda: stats.overview(_lib(request), days, _lib(request).models, parts=parts)))
+    lib = _lib(request)
+
+    def count() -> dict:
+        try:
+            stats.looked_at(lib, days, parts)
+        except OSError:  # (the settings can't be written: shown all the same)
+            log.oops("Keeping which Statistics you look at")
+        return stats.overview(lib, days, lib.models, parts=parts)
+    return web.json_response(await asyncio.to_thread(count))
 
 
 def _settings_out(lib, updater: Updater, can_restart: bool) -> dict:
