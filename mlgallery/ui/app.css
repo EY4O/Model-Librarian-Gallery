@@ -377,6 +377,9 @@ a.btn { text-decoration: none; }
 /* a screen of its own (Statistics, To review, Settings...) has no toolbar: with the sidebar hidden, its own way back */
 .side-show-page { position: absolute; top: 12px; left: 10px; z-index: 3; }
 .app.side-hidden .main.paged .stats { padding-left: 58px; }
+.v-similar { margin-top: 10px; }
+.page-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-bottom: -6px; }
+.page-back svg { width: 16px; height: 16px; }
 .stats .page-root { display: contents; }  /* (a page's own container: its parts are the column's, as before) */
 .stats[aria-busy="true"] > *, .stats .page-root[aria-busy="true"] > * { opacity: .6; transition: opacity var(--t-med) ease .15s; }
 .st-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }

@@ -108,7 +108,7 @@ export async function renderArtist(root, id, ctx) {
   } catch (e) {
     if (e.status !== 404) return cantLoad(root, e, () => renderArtist(root, id, ctx));
     toast(e.message, true);
-    if (root.isConnected) ctx.show("artists");  // (gone: the list; not if you've gone on to another page meanwhile)
+    if (root.isConnected) ctx.gone("artists");  // (gone: the list; not if you've gone on to another page meanwhile)
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const filter = (more = []) => ctx.open([{ key: "artist", value: a.name }, ...more]);
@@ -126,7 +126,7 @@ export async function renderArtist(root, id, ctx) {
         h("div.row", {},
           h("button.btn.primary", { type: "button", onclick: () => filter(), disabled: !a.n }, icon("grid"), "Show all pictures"),
           h("button.btn", { type: "button", onclick: () => editArtist(a, ctx) }, "Edit"),
-          h("button.btn.danger.c-del", { type: "button", onclick: async () => { if (await deleteArtist(a)) ctx.show("artists"); } }, "Delete")))),
+          h("button.btn.danger.c-del", { type: "button", onclick: async () => { if (await deleteArtist(a)) ctx.gone("artists"); } }, "Delete")))),
     stacks([
       h("section.st-card", { "aria-label": "Where they're from" },
         h("div.st-card-head", {}, h("h2", {}, "Where they're from"), h("span", {}, "The sites their pictures came from")),

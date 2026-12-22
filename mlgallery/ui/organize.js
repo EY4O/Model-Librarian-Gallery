@@ -1,11 +1,12 @@
 // Model Librarian Gallery: organising - the dialogs for tags, albums and moves, the Duplicates and History
 // pages, and Undo. A selection is a list of file ids, or a whole view ({view: {...}}).
 
-import { api, ask, baseName, cantLoad, emptyArt, midName, fmtDate, fmtDur, fmtSize, h, holdFocus, icon, media, plural, showToast, stars, store, toast } from "./util.js";
+import { api, ask, baseName, cantLoad, emptyArt, failed, midName, fmtDate, fmtDur, fmtSize, h, holdFocus, icon, media, passing, plural, showToast, stars, store, toast } from "./util.js";
 import { preview } from "./characters.js";
 
-let refreshAll = () => {};
+let refreshAll = () => {}, undone = () => {};
 export function onChange(fn) { refreshAll = fn; }
+export function onUndone(fn) { undone = fn; }  // (fn(ids): the files the step undone was about, when they're few)
 
 // a toast with Undo, after anything that changed files
 export function done(res, text) {
@@ -16,12 +17,18 @@ export function done(res, text) {
 
 const stuck = new Set();  // steps Ctrl+Z has tried that can't be undone (all the way): it goes on to the one before
 export async function undo(opId) {
+  let r = null;
   try {
-    const r = await api(`/ops/${opId}/undo`, { method: "POST" });
+    r = await api(`/ops/${opId}/undo`, { method: "POST" });
     if (r.failed?.length) stuck.add(opId);
     toast(r.failed?.length ? `Undone, except ${plural(r.failed.length, "file")} that changed since.` : r.what ? `Undone: ${r.what}.` : "Undone.");
-  } catch (e) { stuck.add(opId); toast(e.message, true); }
-  refreshAll();
+  } catch (e) {
+    if (passing(e)) return failed(e, () => undo(opId));  // (it can still be undone: not one to step over)
+    stuck.add(opId);
+    toast(e.message, true);
+  }
+  await refreshAll();
+  if (r?.files?.length) await undone(r.files);
 }
 
 // Ctrl+Z: the latest thing that can be undone (one at a time: two quick presses undo two steps, not the same one twice)
@@ -389,7 +396,7 @@ export async function trashFiles(selection) {
     done(r, r.trashed ? `${plural(r.trashed, "file")} moved to the Trash${r.failed.length ? ` (${r.failed.length} couldn't be: ${why})` : ""}.`
       : `Nothing moved to the Trash: ${why}.`);
     return r;
-  } catch (e) { toast(e.message, true); return null; }
+  } catch (e) { failed(e, () => trashFiles(selection)); return null; }
 }
 
 export async function restoreFiles(selection) {
@@ -397,7 +404,7 @@ export async function restoreFiles(selection) {
     const r = await api("/ops/restore", { method: "POST", body: { selection } });
     done(r, `Put back ${plural(r.restored, "file")}.`);
     return r;
-  } catch (e) { toast(e.message, true); return null; }
+  } catch (e) { failed(e, () => restoreFiles(selection)); return null; }
 }
 
 export async function emptyTrash(selection, count) {

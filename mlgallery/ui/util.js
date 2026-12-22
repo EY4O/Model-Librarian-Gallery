@@ -145,6 +145,15 @@ export function toast(text, err = false) {
   showToast(h("div.toast" + (err ? ".err" : ""), { role: err ? "alert" : "status" }, text), err ? 7000 : 3500);
 }
 
+// something you did that didn't go through: when it may the next time (no answer, or a mistake of the Gallery's own), with
+// Try again right there; what was refused (`e` says why) is only said
+export const passing = (e) => !!e.offline || e.status >= 500;
+export function failed(e, again) {
+  if (!passing(e)) return toast(e.message, true);
+  const t = showToast(h("div.toast.err", { role: "alert" }, h("span", {}, e.message),
+    h("button.btn.small", { type: "button", onclick: () => { t.remove(); again(); } }, "Try again")), 12000);
+}
+
 // one message at a time, for `ms`: it rises in (app.css); one taking the place of another that's still up just
 // changes there, with no second entrance, so a run of them (Ctrl+Z, Ctrl+Z…) doesn't bob
 let toastTimer = null;

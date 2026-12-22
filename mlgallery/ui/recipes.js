@@ -190,7 +190,7 @@ export async function renderRecipe(root, id, ctx) {
   try { ({ recipe: r, summary: sum } = await api(`/recipes/${id}`)); } catch (e) {
     if (e.status !== 404) return cantLoad(root, e, () => renderRecipe(root, id, ctx));
     toast(e.message, true);  // (it's gone: the list)
-    if (root.isConnected) ctx.show("recipes");
+    if (root.isConnected) ctx.gone("recipes");
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const again = () => renderRecipe(root, id, ctx);
@@ -247,7 +247,7 @@ export async function renderRecipe(root, id, ctx) {
           h("button.btn.small", { type: "button", onclick: () => copyText(allText(r), "Recipe copied") }, icon("copy"), "Copy all"),
           h("button.btn.small.danger", { type: "button", onclick: async () => {
             if (!await ask(`Delete the recipe ${r.title}?`, "It's taken out of Model Librarian's recipes too (into recipes\\_deleted in its folder, where it can be put back by hand). Pictures are untouched.", { ok: "Delete the recipe", danger: true })) return;
-            try { await api(`/recipes/${id}`, { method: "DELETE" }); toast(`Deleted the recipe ${r.title}.`); ctx.counts(); ctx.show("recipes"); } catch (e) { toast(e.message, true); }
+            try { await api(`/recipes/${id}`, { method: "DELETE" }); toast(`Deleted the recipe ${r.title}.`); ctx.counts(); ctx.gone("recipes"); } catch (e) { toast(e.message, true); }
           } }, icon("trash"), "Delete")))),
     h("div.rc-cols", {},
       h("div.rc-col", {},

@@ -647,7 +647,15 @@ def undo(db, op_id: int) -> dict:
     if result.get("failed") and not result.get("undone"):
         raise OpError("Nothing could be undone: the files changed since (moved again, or something else took their place).")
     result["what"] = op["summary"]
+    result["files"] = _about(data)
     return result
+
+
+def _about(data, most: int = 4) -> list[int]:
+    """The files a step was about, when they're few: the viewer goes back to the one whose step was undone."""
+    items = data if isinstance(data, list) else (data.get("items") or [data]) if isinstance(data, dict) else []
+    ids = {i for it in items if isinstance(it, dict) and isinstance(i := it.get("file_id", it.get("id")), int)}
+    return sorted(ids) if len(ids) <= most else []
 
 
 def history(db, limit: int = 100) -> list[dict]:

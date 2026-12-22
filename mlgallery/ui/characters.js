@@ -84,7 +84,7 @@ export async function renderCharacter(root, id, ctx, again = null) {
   } catch (e) {
     if (e.status !== 404) return cantLoad(root, e, () => renderCharacter(root, id, ctx, again), { stale: again?.done });
     toast(e.message, true);
-    if (root.isConnected) ctx.show("characters");  // (gone: the list; not if you've gone on to another page meanwhile)
+    if (root.isConnected) ctx.gone("characters");  // (gone: the list; not if you've gone on to another page meanwhile)
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const filter = () => ctx.open([{ key: "character", value: c.name }]);
@@ -112,7 +112,7 @@ export async function renderCharacter(root, id, ctx, again = null) {
             if (!await ask(`Delete the ${who(false, false)} ${c.name}?`, `Its rules and your yes and no answers go; the files themselves are untouched.${c.shared?.linked ? " It's taken out of Model Librarian's characters (and Character Select) too." : ""}`, { ok: `Delete the ${who(false, false)}`, danger: true })) return;
             await api(`/characters/${id}`, { method: "DELETE" }).catch((e) => toast(e.message, true));
             ctx.refresh();
-            ctx.show("characters");
+            ctx.gone("characters");
           } }, "Delete")))),
     c.who !== "person" ? promptCard(c) : null,
     stacks([

@@ -3,7 +3,7 @@
 // scrolls the same at 200 files or 250,000. Day headings come from a per-day count (one small request),
 // so every tile's place is known without fetching the pages above it.
 
-import { $, KINDS, allOf, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, closeMenu, copyText, dayLabel, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, reach, sameName, showToast, stars, store, toast, who } from "./util.js";
+import { $, KINDS, allOf, emptyArt, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, cantLoad, closeMenu, copyText, dayLabel, failed, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, reach, sameName, showToast, stars, store, toast, who } from "./util.js";
 import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
@@ -82,22 +82,29 @@ function addChip(key, value, { replace = false } = {}) {
   searchChanged();
 }
 
-// Find similar: the pictures that look most like this one, most alike first (similar:<id>, its chip showing the name)
+// Find similar: the pictures in the whole library that look most like this one, most alike first (similar:<id>, its chip showing the name)
 function findSimilar(item) {
   if (!item) return;
-  if (!$("viewer").hidden) closeViewer();
-  clearSearch();
-  state.chips.push({ key: "similar", value: String(item.id), label: item.name });
-  searchChanged();
+  const narrow = !["all", "random", "recent"].includes(state.view);
+  everywhere({ key: "similar", value: String(item.id), label: item.name });
   if (!["newest", "oldest"].includes(sortFor())) toast("Sorted by date, the most alike come first.");
+  else if (narrow) toast("From the whole library. Choose a folder or an album in the sidebar to keep to it.");
+}
+
+// the whole library, searched for just this
+function everywhere(chip) {
+  jump(() => {
+    clearTimeout(searchTimer);
+    Object.assign(state, { chips: [chip], text: "" });
+    $("q").value = "";
+    renderChips();
+    selectView("all");
+  });
 }
 
 // a stack's badge, or Show the batch: every file of the batch this one was made in
 function showBatch(id, n) {
-  if (!$("viewer").hidden) closeViewer();
-  clearSearch();
-  state.chips.push({ key: "stack", value: String(id), label: n ? `a batch of ${n}` : "its batch" });
-  searchChanged();
+  everywhere({ key: "stack", value: String(id), label: n ? `a batch of ${n}` : "its batch" });
 }
 
 function removeChips(test) {
@@ -647,7 +654,7 @@ async function loadAlbums() {
     state.albumGroups = d.groups || [];
     if (state.view === "album" && ![...state.albums, ...state.albumGroups].some((a) => sameName(a.name, state.album))) {
       const same = state.albumId && state.albums.find((a) => a.id === state.albumId);  // (renamed under it: an Undo, say)
-      if (same) { state.album = albumName(same.name); reload(false); } else selectView("all");
+      if (same) { state.album = albumName(same.name); reload(false); } else pageCtx.gone("all");
     }
     renderSide();
     clearTimeout(albumsAgain);  // a smart album (or a parent's whole count) being counted again: its new count in a moment
@@ -799,14 +806,107 @@ const isPage = () => PAGES.has(state.view);
 const PAGE_LABELS = { stats: "Statistics", characters: "Characters", character: "Character", review: "To review", artists: "Artists", artist: "Artist",
   downloads: "New downloads", recipes: "Recipes", recipe: "Recipe", duplicates: "Duplicates", history: "History", settings: "Settings" };
 let pageRoot = null;  // (the container the page on show draws into: see selectView)
-const pageCtx = { open: (chips) => openFromStats(chips), show: (view, id) => selectView(view, id), refresh: () => loadCharacters(),
+const pageCtx = { open: (chips) => jump(() => openFromStats(chips)), show: (view, id) => jump(() => selectView(view, id)),
+  gone: (view) => { hopping = true; try { selectView(view); } finally { hopping = false; } showBack(); },  // (what the page was about is gone: its list, and no way back to it)
+  refresh: () => loadCharacters(),
   counts: () => pollSoon(), folders: () => state.folders };
 
+// ---------------------------------------------------------------- the way back
+// Where you were, each time you go somewhere else: Alt+Left (or the mouse's back button) goes back there, to the picture you
+// were on, the viewer open if it was. After a jump out of what you were looking at (a link in the details, Find similar, a bar
+// in Statistics) there's a button for it too; choosing a place in the sidebar shows none.
+const TRAIL_MAX = 50;
+const trail = [];      // {view, folder, sub, album, albumId, arg, chips, text, seed, name, jump, at, focus, scroll}
+let hopping = false;   // (a jump or a way back is under way: its own steps aren't noted)
+const placeKey = () => JSON.stringify([state.view, state.folder, state.sub, state.album, state.arg, state.chips.map(chipText), state.text.trim()]);
+
+function placeNow() {
+  const open = viewing >= 0 && shown, tile = document.activeElement?.classList.contains("tile") ? Number(document.activeElement.dataset.i) : -1;
+  return { view: state.view, folder: state.folder, sub: state.sub, album: state.album, albumId: state.albumId, arg: state.arg, chips: [...state.chips], text: state.text,
+    seed: state.seed, name: open ? shown.name : isPage() ? PAGE_LABELS[state.view] : queryString() ? `${$("view-title").textContent}: ${[...state.chips.map((c) => c.label || c.value), state.text.trim()].filter(Boolean).join(" ")}` : $("view-title").textContent,
+    at: open ? { id: shown.id, i: viewing, open: true } : isPage() ? null : topTile(), focus: open || tile < 0 ? null : itemAt(tile)?.id ?? null,
+    scroll: isPage() ? $("stats").scrollTop : 0 };
+}
+function leave(place, jump) {
+  trail.push({ ...place, jump });
+  if (trail.length > TRAIL_MAX) trail.shift();
+  showBack();
+}
+function showBack() {
+  const to = trail[trail.length - 1], on = !!to?.jump, title = on ? `Back to ${to.name} (Alt+←)` : "";
+  $("back").hidden = !on;
+  $("back").title = title;
+  $("stats").querySelector(":scope > .page-back")?.remove();
+  if (on && isPage()) $("stats").prepend(h("button.link.page-back", { type: "button", title, onclick: goBack }, icon("back"), `Back to ${to.name}`));
+}
+
+// go somewhere from what's on show: `fn` changes the view, the search or both
+function jump(fn) {
+  const place = placeNow(), was = placeKey(), outer = hopping;
+  hopping = true;
+  try { closeViewer(); fn(); } finally { hopping = outer; }
+  if (!hopping && placeKey() !== was) leave(place, true);
+}
+
+// a place that's gone since (its folder taken out, its album deleted) is passed over
+function stillThere(p) {
+  if (p.view === "folder") return state.folders.some((f) => f.id === p.folder);
+  if (p.view !== "album") return true;
+  if ([...state.albums, ...state.albumGroups].some((a) => sameName(a.name, p.album))) return true;
+  const same = p.albumId && state.albums.find((a) => a.id === p.albumId);  // (renamed since)
+  if (same) p.album = same.name;
+  return !!same;
+}
+
+async function goBack() {
+  if (!$("viewer").hidden) return closeViewer();  // (the viewer is in front of where you are: the grid first)
+  let p = trail.pop();
+  while (p && !stillThere(p)) p = trail.pop();
+  if (!p) { showBack(); return; }
+  clearTimeout(searchTimer);
+  Object.assign(state, { chips: p.chips, text: p.text });
+  $("q").value = p.text;
+  renderChips();
+  hopping = true;
+  let ready;
+  try { state.seed = p.seed; ready = selectView(p.view, p.view === "folder" ? p.folder : p.view === "album" ? p.album : p.arg, p.sub); } finally { hopping = false; }
+  showBack();
+  if (isPage()) return scrollBack(pageRoot, p.scroll);
+  const gen = state.gen;
+  await ready;
+  if (gen !== state.gen || isPage()) return;
+  if (p.at) await loadNear(p.at.i);
+  if (gen !== state.gen || !$("viewer").hidden || !state.total) return;
+  const at = p.at ? indexOfId(p.at.id) : -1;
+  if (p.at?.open && at >= 0) return openViewer(at);
+  if (p.at) {
+    scroller.scrollTop = place(at >= 0 ? at : Math.min(p.at.i, state.total - 1), layout()).top + sizer.offsetTop - (at >= 0 ? p.at.off || 0 : 0);
+    draw();
+  }
+  const i = p.focus !== null ? indexOfId(p.focus) : -1;
+  if (i >= 0) focusTile(i);
+}
+// a page fills in as its answer comes: down to where it was once it's long enough
+function scrollBack(root, top, tries = 30) {
+  const box = $("stats");
+  if (!top || pageRoot !== root || !tries) return;
+  if (box.scrollHeight - box.clientHeight >= top) box.scrollTop = top;
+  else setTimeout(() => scrollBack(root, top, tries - 1), 100);
+}
+$("back").onclick = goBack;
+addEventListener("mouseup", (e) => {  // the mouse's own back button
+  if (e.button !== 3) return;
+  e.preventDefault();
+  if (!document.querySelector("dialog[open], .preview, .swipe, .cmp")) goBack();
+});
+
 function selectView(view, arg = null, sub = null) {
+  const from = hopping ? null : placeNow(), was = placeKey();
   closeMenu();
   closeViewer();
-  if (view === "random" && state.view === "random") state.seed = 1 + Math.floor(Math.random() * 1e9); // Random again: a new shuffle
+  if (view === "random" && state.view === "random" && !hopping) state.seed = 1 + Math.floor(Math.random() * 1e9); // Random again: a new shuffle
   state.view = view;
+  state.arg = PAGES.has(view) ? arg : null;
   state.folder = view === "folder" ? arg : null;
   state.character = view === "character" ? arg : null;
   state.album = view === "album" ? arg : null;
@@ -814,6 +914,7 @@ function selectView(view, arg = null, sub = null) {
   state.sub = view === "folder" ? sub : null;  // (a subfolder of that folder: "Characters/Aurelia")
   if (view === "album" && arg) openTo(arg);
   clearSel();
+  if (from && placeKey() !== was) leave(from, false);
   const page = isPage();
   document.querySelector(".toolbar").hidden = page;
   document.querySelector("main.main").classList.toggle("paged", page);
@@ -829,6 +930,7 @@ function selectView(view, arg = null, sub = null) {
   pageRoot = h("div.page-root");
   $("stats").replaceChildren(pageRoot);
   $("stats").setAttribute("aria-label", PAGE_LABELS[view] || "Page");
+  showBack();
   if (view === "stats") renderStats(pageRoot, pageCtx);
   else if (view === "characters") renderCharacters(pageRoot, pageCtx);
   else if (view === "character") renderCharacter(pageRoot, arg, pageCtx);
@@ -1043,10 +1145,22 @@ async function fetchPage(p) {
     if (res.total !== state.total) { state.total = res.total; showCount(); if (state.groups.length) loadDays(); }
     draw();
   } catch (e) {
+    if (p === 0 && gen === state.gen && !state.pages.size && !state.shownPages) return cantShow(e);
     toast(e.message, true);
   } finally {
     if (gen === state.gen) state.loading.delete(p);
   }
+}
+
+// a view with nothing in it yet that couldn't be fetched: said in its place, with Try again
+function cantShow(e) {
+  const box = h("div");
+  Object.assign(state, { total: 0, groups: [], lost: true });
+  $("count").textContent = "";
+  delete $("empty").dataset.shows;
+  $("empty").replaceChildren(box);
+  $("empty").hidden = false;
+  cantLoad(box, e, () => reload(true));
 }
 
 async function loadShapes() {
@@ -1560,6 +1674,7 @@ function topTile() {
 function reload(toTop = false) {
   if (toTop) clearSel(); // a new view, search, sort or kind: the bar never acts on files the grid no longer shows
   const hadFocus = !toTop && document.activeElement?.classList.contains("tile");
+  state.lost = false;
   // (a refresh as ComfyUI saves new files: the picture at the top stays at the top, and Shift+click's anchor stays on its file)
   const keepAt = toTop ? null : topTile();
   const anchorId = !toTop && state.anchor >= 0 ? itemAt(state.anchor)?.id ?? null : null;
@@ -1669,6 +1784,7 @@ function showCount() {
 
 function showEmpty() {
   const empty = $("empty");
+  if (state.lost && !isPage()) return;  // (it couldn't be fetched: cantShow says so)
   if (state.total || isPage()) { empty.hidden = true; delete empty.dataset.shows; return; }
   empty.hidden = false;
   if (state.folders.length) delete empty.dataset.shows;
@@ -1753,7 +1869,7 @@ async function rate(item, n) {
   try {
     const r = await api(`/file/${item.id}/mark`, { method: "POST", body: { rating } });
     updateItem(item.id, { rating: r.rating });
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { failed(e, () => rate(item, n)); }
 }
 
 async function favourite(item) {
@@ -1761,7 +1877,7 @@ async function favourite(item) {
   try {
     const r = await api(`/file/${item.id}/mark`, { method: "POST", body: { favorite: !item.favorite } });
     updateItem(item.id, { favorite: r.favorite });
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { failed(e, () => favourite(item)); }
 }
 
 // culling: picked (1) or rejected (-1); the same again clears it. A pick or reject moves on to the next picture
@@ -1773,7 +1889,7 @@ async function flag(item, v) {
     await api("/ops/bulk", { method: "POST", body: { selection: [item.id], action: "flag", value: to } });
     updateItem(item.id, { flag: to || null });
     if (to && state.show.cullNext !== false && viewing >= 0 && shown?.id === item.id && viewing < state.total - 1) step(1);
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { failed(e, () => flag(item, v)); }
 }
 
 function renderMarks(item) {
@@ -1786,6 +1902,7 @@ function renderMarks(item) {
   $("v-reject").setAttribute("aria-pressed", String(item.flag === -1));
 }
 $("v-pick").onclick = () => flag(shown, 1);
+$("v-undo").onclick = () => undoHere();
 $("v-frame").onclick = () => saveFrame(shown);
 $("v-reject").onclick = () => flag(shown, -1);
 
@@ -1815,7 +1932,8 @@ function openViewer(i) {
     : item.kind === "video" ? h("img.v-poster", { src: media("thumb", item.id) + "&s=768", alt: item.name })  // AVI, 3GP: the window can't play them
     : h("img", { src, alt: item.name });
   el.addEventListener("error", () => $("v-media").replaceChildren(h("div.v-broken", {}, h("p", {}, `This ${item.kind === "video" ? "video" : "picture"} can't be shown.`),
-    h("p.note", {}, item.size ? "It may be damaged, or only partly saved." : "The file is empty (0 bytes)."))));
+    h("p.note", {}, item.size ? "It may be damaged, only partly saved, or on a drive that isn't connected." : "The file is empty (0 bytes)."),
+    h("button.btn.small", { type: "button", onclick: () => { if (viewing >= 0 && shown?.id === item.id) openViewer(viewing); } }, "Try again"))));
   $("v-media").replaceChildren(el);
   $("v-frame").hidden = !(item.kind === "video" && playable(item) && state.view !== "trash");
   $("v-media").onmouseenter = $("v-media").onmouseleave = null;
@@ -1842,7 +1960,7 @@ async function loadDetails(item) {
     if (gen !== infoGen) return;
     renderDetails(info);
   } catch (e) {
-    if (gen === infoGen) $("v-panel").replaceChildren(h("p.note", {}, e.message));
+    if (gen === infoGen) $("v-panel").replaceChildren(h("p.note", {}, e.message), h("button.btn.small", { type: "button", onclick: () => loadDetails(item) }, "Try again"));
   } finally {
     if (gen === infoGen) $("v-panel").removeAttribute("aria-busy");
   }
@@ -1855,7 +1973,7 @@ function section(title, ...kids) {
 }
 
 function filterLink(key, value, label = value) {
-  return h("button.link", { type: "button", title: `Show everything with ${key}:${value}`, onclick: () => { closeViewer(); addChip(key, value); } }, label);
+  return h("button.link", { type: "button", title: `Show everything with ${key}:${value}`, onclick: () => jump(() => addChip(key, value)) }, label);
 }
 
 function promptBlock(text, cls = "") {
@@ -1874,8 +1992,8 @@ function swatches(info) {
     const label = `${hex} (${(c.ratio * 100).toFixed(1)}%)`;
     return h("button.swatch", { type: "button", role: "listitem", title: label, "aria-label": label, style: { background: c.hex },
       onclick: (e) => menu(e.currentTarget, [
-        { label: `Files with this colour`, icon: "filter", onclick: () => { closeViewer(); addChip("color", c.hex); } },
-        { label: `Files with ${c.family} in them`, icon: "filter", onclick: () => { closeViewer(); addChip("color", c.family); } },
+        { label: `Files with this colour`, icon: "filter", onclick: () => jump(() => addChip("color", c.hex)) },
+        { label: `Files with ${c.family} in them`, icon: "filter", onclick: () => jump(() => addChip("color", c.family)) },
         { label: `Copy ${hex}`, icon: "copy", onclick: () => copyText(hex, `${hex} copied`) },
       ]) });
   }));
@@ -1937,7 +2055,8 @@ function renderDetails(info) {
   const ext = info.name.split(".").pop().toUpperCase();
   const parts = [h("header.v-head", {}, h("h2.v-fname", {}, info.name),
     h("p.v-sub", {}, [info.width && info.height ? `${info.width} × ${info.height}` : "", info.kind === "video" ? fmtDur(info.duration) : "", fmtSize(info.size), ext, fmtDate(info.taken || info.mtime)]
-      .filter(Boolean).join(" · ")), swatches(info))];
+      .filter(Boolean).join(" · ")), swatches(info),
+    state.view === "trash" ? null : h("button.btn.small.v-similar", { type: "button", title: "The pictures in the whole library that look most like this one (S)", onclick: () => findSimilar(shown) }, icon("search"), "Find similar"))];
   if (info.stack && state.view !== "trash") {
     parts.push(section("Batch", h("p.note", {}, `One of ${info.stack.n} made together (the same prompt and settings).`),
       h("div.row", {}, h("button.btn", { type: "button", onclick: () => showBatch(info.id, info.stack.n) }, icon("copy"), "Show the batch"))));
@@ -1947,7 +2066,7 @@ function renderDetails(info) {
   parts.push(section("Albums", albumEditor(info)));
   parts.push(section(who(), characterEditor(info)));
   if (has("illustrations") || info.credit?.artist || info.credit?.url) {
-    parts.push(section("Artist", creditEditor(info, { onFilter: (key, value) => { closeViewer(); addChip(key, value); }, onChanged: () => { state.stale = true; } })));
+    parts.push(section("Artist", creditEditor(info, { onFilter: (key, value) => jump(() => addChip(key, value)), onChanged: () => { state.stale = true; } })));
   }
   parts.push(...gen);
   const rows = [
@@ -2063,7 +2182,7 @@ function albumEditor(info) {
       else pick.value = "";
     };
     wrap.replaceChildren(...list.map((a) => h("span.chip.tag" + (a.source === "workflow" ? ".wf" : ""), { title: a.source === "workflow" ? "From the workflow's Gallery Info node" : "" },
-      h("button.link", { type: "button", onclick: () => { closeViewer(); selectView("album", a.name); } }, a.name),
+      h("button.link", { type: "button", onclick: () => jump(() => selectView("album", a.name)) }, a.name),
       h("button.x", { type: "button", "aria-label": `Take it out of ${a.name}`, onclick: () => change("unalbum", a.name) }, icon("remove")))), pick);
   };
   const change = async (action, name) => {
@@ -2484,6 +2603,7 @@ function showPlace() {
 async function refreshViewer() {
   if (!shown) return;
   showPlace();
+  renderMarks(shown);  // (its stars and flag too: an Undo changes them)
   loadDetails(shown);
 }
 
@@ -2625,6 +2745,20 @@ function paceMenu(anchor) {
   menu(anchor, [2, 4, 8, 15].map((s) => ({ label: `Every ${s} seconds`, icon: store.get("slidePace", 4) === s ? "check" : null,
     onclick: () => { store.set("slidePace", s); if (slides) slideshow(true); } })));
 }
+
+// Undo, in the viewer too: a flip, turn or crop not saved yet goes first; then the last thing you did, and the viewer
+// goes to the picture it was about (a reject moved on to the next one, a delete took it out of the view)
+function undoHere() {
+  if (!$("viewer").hidden && vz.edited) { cancelEdit(); toast("The edit is gone; nothing was saved."); return; }
+  org.undoLast();
+}
+org.onUndone(async (ids) => {
+  if ($("viewer").hidden || vz.edited || ids.includes(shown?.id)) return;
+  await loadNear(viewing);
+  if ($("viewer").hidden || vz.edited) return;
+  const i = firstOf(ids);
+  if (i >= 0) openViewer(i);
+});
 
 function step(d) {
   if (vz.edited) return toast("Save or cancel the edit first.");
@@ -2984,7 +3118,7 @@ $("v-details").onclick = () => setDetails($("viewer").classList.contains("no-det
 function showHelp() {
   if (document.querySelector("dialog.help")) return;
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
-    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
+    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["Alt+←", "back to where you were"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
     ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], [", .", "a video: a frame back, on"], ["Shift+S", "a video: save this frame"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
     ["Compare", [["Wheel, drag, double-click", "zoom and pan them all together"], ["← →", "the next picture"], ["1 – 5", "rate it"], ["F", "favourite"], ["X", "drop it (again: bring it back)"], ["0", "fit them all"], ["Esc", "back"]]],
@@ -3049,7 +3183,12 @@ document.addEventListener("keydown", (e) => {
   }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !inField) {
     e.preventDefault();
-    org.undoLast();
+    undoHere();
+    return;
+  }
+  if (e.key === "ArrowLeft" && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey) {
+    e.preventDefault();  // (nor the browser's own Back, out of the Gallery)
+    goBack();
     return;
   }
   if ($("viewer").hidden && !inField && !isPage()) {
