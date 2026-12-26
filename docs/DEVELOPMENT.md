@@ -99,7 +99,7 @@ The installer's test (`test_installer`) builds it and installs, starts, updates 
 
 `MLG_SHOTS=<folder>` makes `test_ui` save screenshots there; `python tools/shots.py <folder>` takes the same views as the README's on a fresh sample library (its docstring says which; `--only compare,hero` for some).
 
-The README's own (hero, viewer, compare, similar, grouped, phone) were taken in 1.38.0 with a changed copy of that script, on 46 sample pictures made for it in ComfyUI. Neither is in this repository: in the suite's folder, the pictures are in `ComfyUI-portable/_work/pictures/site` and the copy is `website/.impeccable/review/readme/shots_krea.py`. `stats.png` is still `tools/shots.py`'s.
+The README's own (hero, viewer, compare, similar, grouped, phone) were taken in 1.38.0 with a changed copy of that script, on 46 sample pictures made for it in ComfyUI. Neither is in this repository: in the suite's folder, the pictures are in `ComfyUI-portable/_work/pictures/site` and the copy is `website/.impeccable/review/readme/shots_krea.py`. `stats.png` was taken in 1.45.0 on the same pictures, dated over 30 days.
 
 ## The shared metadata readers
 
