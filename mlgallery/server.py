@@ -419,8 +419,8 @@ async def _not_that(request) -> web.Response | None:
                 return None
             for kind, i in ids:
                 if kind == "ops":
-                    op = c.execute("SELECT kind, summary, data FROM ops WHERE id=?", (i,)).fetchone()
-                    gone = op and private.hides_op(c, op["kind"], op["summary"], json.loads(op["data"]))
+                    op = c.execute("SELECT at, kind, summary, data, hidden FROM ops WHERE id=?", (i,)).fetchone()
+                    gone = op and private.keeps(c, op)
                 else:
                     gone = private.hides_file(c, i) if kind == "files" else private.hides(c, kind, i)
                 if gone:
@@ -1633,7 +1633,8 @@ async def undo(request):
                 return r[0] if r else None
             if await asyncio.to_thread(kind) not in remote.UNDO:
                 return _err("Undo that on the PC.", 403)
-        return web.json_response(await asyncio.to_thread(fileops.undo, _lib(request).db, oid))
+        db = _lib(request).db
+        return web.json_response(await asyncio.to_thread(lambda: private.undone(db, oid, fileops.undo(db, oid))))
     except fileops.OpError as ex:
         return _err(str(ex), 422)
     except ValueError:
@@ -2011,16 +2012,20 @@ async def export_start(request):
         return _err(str(ex), 422)
     except (TypeError, ValueError):
         return _err("The size and quality are numbers.", 422)
+    request.app[EXPORT].showing = not lib.db.hiding
     return web.json_response(st)
 
 
 async def export_status(request):
-    return web.json_response(request.app[EXPORT].status())
+    st, lib = request.app[EXPORT].status(), _lib(request)
+    if lib.db.hiding and request.app[EXPORT].showing:  # (begun while what's Private was showing: the names may be of that)
+        st = {**st, "failed": [{**f, "name": "A file"} for f in st.get("failed", [])]}
+    return web.json_response(st)
 
 
 async def export_stop(request):
     request.app[EXPORT].stop()
-    return web.json_response(request.app[EXPORT].status())
+    return await export_status(request)
 
 
 async def get_models(request):

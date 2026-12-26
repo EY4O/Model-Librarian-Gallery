@@ -220,11 +220,21 @@ def holds(c, fid, rel: str = "") -> bool:
             or c.execute("SELECT 1 FROM temp.hidden_dirs WHERE folder_id=? LIMIT 1", (int(fid),)).fetchone() is not None)
 
 
-def _said(data, ids: set, names: list) -> None:
-    """The files a History step is about, and the names in it."""
+# steps whose summary names no picture: made while what's Private was out of sight, they may have changed Private ones too
+WIDE = {"tag_names", "artist_delete", "album_delete", "dupes_unkept"}
+JUST_NOW = 600  # seconds a step made then can be undone though it's about something Private (you just made it)
+PLAIN = {"move": "Moved files", "trash": "Moved files to the Trash", "restore": "Put files back from the Trash", "marks": "Changed ratings or favourites",
+         "flags": "Changed flags", "tags": "Changed tags", "tag_names": "Changed the names of tags", "albums": "Changed what's in an album", "album_move": "Renamed an album",
+         "album_delete": "Deleted an album", "characters": "Changed a character's pictures", "review": "Reviewed a character's pictures", "credits": "Changed an artist or source",
+         "artist_delete": "Deleted an artist", "edit": "Edited a file", "rename": "Renamed files", "file": "Filed downloads", "copy_in": "Copied files in",
+         "dir_make": "Made a folder", "dir_move": "Moved or renamed a folder", "dir_delete": "Deleted a folder"}
+
+
+def _said(data, ids: set, names: list, tags: list) -> None:
+    """The files a History step is about, and the names and tags in it."""
     if isinstance(data, list):
         for x in data:
-            _said(x, ids, names)
+            _said(x, ids, names, tags)
         return
     if not isinstance(data, dict):
         return
@@ -235,19 +245,31 @@ def _said(data, ids: set, names: list) -> None:
             ids.update(i for i in v if isinstance(i, int))
         elif k == "keys" and isinstance(v, list):  # (duplicates kept: "12,15")
             ids.update(int(i) for key in v for i in str(key).split(",") if i.isdigit())
-        elif k in ("tag", "name") and isinstance(v, str):
+        elif k == "tag" and isinstance(v, str):
+            tags.append(v)
+        elif k == "name" and isinstance(v, str):
             names.append(v)
-        elif k in ("named", "names") and isinstance(v, list):
-            names += [x for y in v for x in (y if isinstance(y, list) else [y]) if isinstance(x, str)]
+        elif k in ("named", "names") and isinstance(v, list):  # (a tag renamed; albums moved)
+            (tags if k == "named" else names).extend(x for y in v for x in (y if isinstance(y, list) else [y]) if isinstance(x, str))
         if isinstance(v, (dict, list)):
-            _said(v, ids, names)
+            _said(v, ids, names, tags)
 
 
-def hides_op(c, kind: str, summary: str, data) -> bool:
-    """Is a History step out of sight: about a Private picture, folder, album or tag, or naming one?"""
+def _names_it(c, text: str) -> bool:
+    """Is there the name of something Private in that, as a word?"""
+    text = _fold(text).replace("\\", "/")
+    for k, name in rules(c):
+        short = os.path.basename(os.path.normpath(name)) if k == "folder" else _album(name).split(" / ")[-1] if k == "album" else name
+        if short and re.search(rf"(?<!\w){re.escape(_fold(short))}(?!\w)", text):
+            return True
+    return False
+
+
+def hides_op(c, kind: str, summary: str, data) -> str:
+    """Is a History step about something Private: "name" (that folder, album or tag itself), "files" (pictures of it), or "" (no)?"""
     if kind in WHOLE:
-        return False
-    ids, names = set(), [summary]
+        return ""
+    ids, names, tags = set(), [], []
     if kind == "album_delete":  # (an "id" in there is an album's)
         for a in data["albums"]:
             names.append(a["name"])
@@ -255,39 +277,91 @@ def hides_op(c, kind: str, summary: str, data) -> bool:
     elif kind == "artist_delete":
         ids.update(i["file_id"] for i in data["items"])
     else:
-        _said(data, ids, names)
+        _said(data, ids, names, tags)
+    for k, name in rules(c):
+        if k == "tag" and any(_same(k, t, name) for t in tags) or k == "album" and kind.startswith("album") and any(_in(_album(x), _album(name), " / ") for x in names):
+            return "name"
+    if isinstance(data, dict):
+        for key, table in (("album", "albums"), ("character", "characters")):
+            if isinstance(data.get(key), int) and hides(c, table, data[key]):
+                return "name"
+        if kind == "album_move" and any(hides(c, "albums", x[0]) for x in data.get("names") or []):
+            return "name"
+        for f, r in (("folder", "rel"), ("from_folder", "from_rel"), ("to_folder", "to_rel")):
+            if isinstance(data.get(f), int) and hides_dir(c, data[f], data.get(r) or ""):
+                return "name"
+        if kind in ("dir_make", "dir_move"):  # (a folder that has had another name since: it may be the Private one)
+            f, r = ("folder", "rel") if kind == "dir_make" else ("to_folder", "to_rel")
+            root = c.execute("SELECT path FROM main.folders WHERE id=?", (data.get(f),)).fetchone()
+            if not root or not os.path.isdir(os.path.join(root[0], *str(data.get(r) or "").split("/"))):
+                return "name"
     ids, n, known = sorted(ids), 0, 0
     for k in range(0, len(ids), 500):
         some = ids[k:k + 500]
         marks = ",".join("?" * len(some))
         if c.execute(f"SELECT 1 FROM temp.hidden WHERE file_id IN ({marks}) LIMIT 1", some).fetchone():
-            return True
+            return "files"
         n += len(some)
         known += c.execute(f"SELECT COUNT(*) FROM main.files WHERE id IN ({marks})", some).fetchone()[0]
     if n and not known:
-        return True  # (its files are gone for good: whether they were Private can't be told any more)
-    if isinstance(data, dict):
-        for key, table in (("album", "albums"), ("character", "characters")):
-            if isinstance(data.get(key), int) and hides(c, table, data[key]):
-                return True
-        if kind == "album_move" and any(hides(c, "albums", x[0]) for x in data.get("names") or []):
-            return True
-        for f, r in (("folder", "rel"), ("from_folder", "from_rel"), ("to_folder", "to_rel")):
-            if isinstance(data.get(f), int) and hides_dir(c, data[f], data.get(r) or ""):
-                return True
-        if kind in ("dir_make", "dir_move"):  # (a folder that has had another name since: it may be the Private one)
-            f, r = ("folder", "rel") if kind == "dir_make" else ("to_folder", "to_rel")
-            root = c.execute("SELECT path FROM main.folders WHERE id=?", (data.get(f),)).fetchone()
-            if not root or not os.path.isdir(os.path.join(root[0], *str(data.get(r) or "").split("/"))):
-                return True
-    if not names:
+        return "files"  # (its files are gone for good: whether they were Private can't be told any more)
+    if not n and not tags and not (isinstance(data, dict) and any(k in data for k in ("album", "character", "folder", "from_folder", "to_folder"))) \
+            and _names_it(c, "\n".join([summary, *names])):
+        return "name"  # (nothing but its words to go by)
+    return ""
+
+
+def keeps(c, op) -> bool:
+    """Is a History step (its row) kept out of sight? One made while what's Private was, isn't at once: you just made it, and
+    its Undo has to work. Nor is one that changed a tag, an artist or an album everywhere, Private pictures among them."""
+    why = hides_op(c, op["kind"], op["summary"], json.loads(op["data"]))
+    if not why:
         return False
-    text = _fold("\n".join(names)).replace("\\", "/")
-    for k, name in rules(c):
-        short = os.path.basename(os.path.normpath(name)) if k == "folder" else _album(name).split(" / ")[-1] if k == "album" else name
-        if short and re.search(rf"(?<!\w){re.escape(_fold(short))}(?!\w)", text):
-            return True
-    return False
+    import time
+    return not (op["hidden"] and (why == "files" and op["kind"] in WIDE or time.time() - op["at"] < JUST_NOW))
+
+
+def said(c, op) -> str:
+    """What a step that isn't kept out of sight is called there: its summary, or without names where they may be Private ones."""
+    why = hides_op(c, op["kind"], op["summary"], json.loads(op["data"]))
+    if (not why or why == "files" and op["kind"] in WIDE) and not _names_it(c, op["summary"]):
+        return op["summary"]
+    return PLAIN.get(op["kind"], "Changed something")
+
+
+def undone(db, op_id: int, result: dict) -> dict:
+    """What an Undo is answered with, where what's Private is out of sight: no name of it, nor its files."""
+    if db.hiding:
+        with db.read() as c:
+            op = c.execute("SELECT kind, summary, data FROM ops WHERE id=?", (int(op_id),)).fetchone()
+            if op and "what" in result:
+                result["what"] = said(c, op)
+            if result.get("files"):
+                result["files"] = [i for i in result["files"] if not hides_file(c, i)]
+    return result
+
+
+def seen(db, ids) -> int:
+    """How many of these files whoever asked sees."""
+    ids = {int(i) for i in ids}
+    with db.as_asked():
+        if not db.hiding:
+            return len(ids)
+        with db.read() as c:
+            return len(ids - {r[0] for r in c.execute("SELECT file_id FROM temp.hidden")}) if db.hiding else len(ids)
+
+
+def originals(c) -> set[str]:
+    """The originals kept for undoing edits of Private pictures (their paths, as os.path.normcase has them)."""
+    out = set()
+    roots = {r[0]: r[1] for r in c.execute("SELECT id, path FROM main.folders")}
+    for (data,) in c.execute("SELECT data FROM main.ops WHERE kind='edit' AND undone IS NULL").fetchall():
+        d = json.loads(data)
+        rel, i = d.get("backup_rel"), d.get("id")
+        r = c.execute("SELECT folder_id FROM main.files WHERE id=?", (i,)).fetchone() if rel and isinstance(i, int) and hides_file(c, i) else None
+        if r and r[0] in roots:
+            out.add(os.path.normcase(os.path.join(roots[r[0]], *rel.split("/"))))
+    return out
 
 
 # ---------------------------------------------------------------- the list
@@ -348,7 +422,17 @@ def change(lib, kind, on: bool, name=None, folder=None, rel=None, check: bool = 
 
 
 def _same(kind: str, a: str, b: str) -> bool:
-    return _path(a) == _path(b) if kind == "folder" else _album(a) == _album(b) if kind == "album" else _fold(a) == _fold(b)
+    if kind == "folder":
+        return _path(a) == _path(b)
+    if kind == "album":
+        return _album(a) == _album(b)
+    from .metadata import nocase
+    return nocase(a) == nocase(b)  # (as the index has them: été and Été are two)
+
+
+def among(kind: str, name: str, names) -> bool:
+    """Is one of these tags or albums that Private one (or an album in it)?"""
+    return any(_same(kind, n, name) if kind == "tag" else _in(_album(n), _album(name), " / ") for n in names)
 
 
 def add(c, kind: str, name: str) -> bool:
@@ -375,9 +459,31 @@ def moved(c, src: str, dst: str) -> None:
             add(c, "folder", new)
 
 
-def followed(c, src: str, dst: str) -> None:
-    """A file, src, was found at dst: where it's because its Private folder was renamed or moved in Explorer, the folder is
-    Private under its new name too (or its pictures would come out of Private without a word)."""
+def _renamed_to(c, old: str, new: str, seen: float) -> bool:
+    """Is the folder new what the Private folder old, gone from the disk, is called now - not another one that a picture of it
+    was put in? seen: when that picture was last seen in the old one. A folder that had pictures by then is another one,
+    unless more of the old one's are in it than of its own."""
+    others = 0
+    for fid, rel in _folders(c, new):
+        if not rel and c.execute("SELECT added FROM folders WHERE id=?", (fid,)).fetchone()[0] <= seen:
+            return False  # (all of a library folder that was there already)
+        where, args = ("AND rel>=? AND rel<?", (rel + "/", rel + "0")) if rel else ("", ())
+        others += c.execute(f"SELECT COUNT(*) FROM files WHERE folder_id=? AND missing=0 AND first_seen<=? {where}", (fid, seen, *args)).fetchone()[0]
+    if not others:
+        return True
+    here = there = 0
+    for fid, rel in _folders(c, old):
+        root = os.path.normpath(c.execute("SELECT path FROM folders WHERE id=?", (fid,)).fetchone()[0])
+        for (r,) in c.execute("SELECT rel FROM files WHERE folder_id=? AND missing<>2" + (" AND rel>=? AND rel<?" if rel else "") + " LIMIT 500",
+                              (fid, rel + "/", rel + "0") if rel else (fid,)).fetchall():
+            here += 1
+            there += os.path.isfile(new + os.path.join(root, *r.split("/"))[len(old.rstrip(os.sep)):])
+    return there * 2 >= here and there > others
+
+
+def followed(c, src: str, dst: str, seen: float) -> None:
+    """A file, src (last seen there then), was found at dst: where it's because its Private folder was renamed or moved in
+    Explorer, the folder is Private under its new name too (or its pictures would come out of Private without a word)."""
     s, d = os.path.normpath(src), os.path.normpath(dst)
     for kind, name in rules(c):
         if kind != "folder":
@@ -393,8 +499,7 @@ def followed(c, src: str, dst: str) -> None:
             continue
         if d.casefold().endswith(tail.casefold()) and not os.path.isdir(p):
             new = d[:-len(tail)]
-            if new and all(rel and not c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel>=? AND rel<? LIMIT 1", (fid, rel + "/", rel + "0")).fetchone()
-                           for fid, rel in _folders(c, new)):  # (not into a folder that has other pictures: only this one, renamed)
+            if new and not any(k == "folder" and _same(k, n, new) for k, n in rules(c)) and _renamed_to(c, p, new, seen):
                 add(c, "folder", new)
 
 
@@ -440,11 +545,11 @@ def like(c, src: int, new: int | None) -> None:
 
 
 def history(c, limit: int) -> list:
-    """The last steps with nothing Private in them (on a connection of look())."""
+    """The last steps that aren't kept out of sight (on a connection of look())."""
     out = []
-    for r in c.execute("SELECT id, at, kind, summary, undone, data FROM ops ORDER BY id DESC LIMIT ?", (LOOK,)):
-        if not hides_op(c, r["kind"], r["summary"], json.loads(r["data"])):
-            out.append(r)
+    for r in c.execute("SELECT id, at, kind, summary, undone, data, hidden FROM ops ORDER BY id DESC LIMIT ?", (LOOK,)).fetchall():
+        if not keeps(c, r):
+            out.append({**dict(r), "summary": said(c, r)})
             if len(out) >= limit:
                 break
     return out

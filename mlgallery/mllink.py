@@ -9,13 +9,14 @@ Nothing is required: without it, statistics just leave out "never used".
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
 import string
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 from . import log
 
@@ -85,6 +86,34 @@ def _where(d) -> dict | None:
     return {"data_dir": data if isinstance(data, str) and os.path.isabs(data) else "", "folders": paths(d.get("folders")), "archive": paths(d.get("archive"))}
 
 
+def _get(url: str, seconds: float = 3) -> bytes:
+    """What a program on this PC answers: straight from it (no proxy, and nowhere it sends us on to), in so many seconds in all."""
+    u = urllib.parse.urlsplit(url)
+    conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port, timeout=min(2, seconds))
+    late = None
+    try:
+        conn.connect()
+        sock = conn.sock
+
+        def stop() -> None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        late = threading.Timer(seconds, stop)
+        late.daemon = True
+        late.start()
+        conn.request("GET", u.path)
+        r = conn.getresponse()
+        if r.status != 200:
+            raise OSError(f"HTTP {r.status}")
+        return r.read(1 << 20)
+    finally:
+        if late:
+            late.cancel()
+        conn.close()
+
+
 def ask(comfy_url: str = "") -> str | None:
     """The data folder of the Model Librarian in a ComfyUI running on this PC, or None: the address in Settings when it's
     this PC's, then the usual ports. Nothing but this PC is asked (its answer is about this PC's folders)."""
@@ -95,12 +124,10 @@ def ask(comfy_url: str = "") -> str | None:
     except ValueError:
         pass
     bases += [f"http://127.0.0.1:{p}" for p in PORTS]
-    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for base in dict.fromkeys(bases):
         try:
-            with direct.open(base + "/sm-fetcher/gallery/where", timeout=2) as r:
-                got = _where(json.loads(r.read(1 << 20)))
-        except (OSError, ValueError):
+            got = _where(json.loads(_get(base + "/sm-fetcher/gallery/where")))
+        except (OSError, ValueError, http.client.HTTPException, RecursionError):
             continue  # (nothing there, another program, or a Model Librarian that doesn't answer this yet)
         if got and got["data_dir"] and _is_ml(got["data_dir"]):
             return os.path.normpath(got["data_dir"])

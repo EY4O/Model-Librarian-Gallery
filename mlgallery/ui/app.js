@@ -492,19 +492,31 @@ async function copyInRun(entries, loose, f, rel) {
       out.push(...got);
     }
   };
-  const walk = async (entry, sub) => {
+  // all of it looked through first, then the folders made: one copied into itself doesn't find its own copy in there
+  const look = async (entry) => {
     if (entry.isFile) {
-      if (COPY_EXT.test(entry.name)) jobs.push({ file: await fileOf(entry), sub }); else skipped++;
+      if (COPY_EXT.test(entry.name)) return { file: await fileOf(entry) };
+      skipped++;
     } else if (!/^[.$]/.test(entry.name)) {  // (hidden folders stay behind, as a scan leaves them out)
-      const d = await api(`/folders/${f.id}/copy/dir`, { method: "POST", body: { parent: sub, name: entry.name, fresh: sub === rel } });
-      if (d.made) dirs.push(d.rel);
-      for (const e of await listOf(entry)) await walk(e, d.rel);
+      const kids = [];
+      for (const e of await listOf(entry)) kids.push(await look(e));
+      return { name: entry.name, kids };
     }
+    return null;
+  };
+  const make = async (node, sub) => {
+    if (node?.file) jobs.push({ file: node.file, sub });
+    if (!node?.kids) return;
+    const d = await api(`/folders/${f.id}/copy/dir`, { method: "POST", body: { parent: sub, name: node.name, fresh: sub === rel } });
+    if (d.made) dirs.push(d.rel);
+    for (const k of node.kids) await make(k, d.rel);
   };
   const line = h("span", {}, `Getting ready to copy into ${into}…`);
   showToast(h("div.toast", { role: "status" }, line), 600000);
   try {
-    for (const e of entries) await walk(e, rel);
+    const found = [];
+    for (const e of entries) found.push(await look(e));
+    for (const node of found) await make(node, rel);
   } catch (e) { return toast(e.message, true); }
   for (const file of loose) { if (COPY_EXT.test(file.name)) jobs.push({ file, sub: rel }); else skipped++; }
   // the hidden ._name.png a Mac leaves beside a picture on a USB stick (scan.py: mac_extra) stays behind too

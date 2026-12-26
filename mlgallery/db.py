@@ -358,8 +358,11 @@ MIGRATIONS = [
         PRIMARY KEY (kind, name)
     );
     """,
+    # 23: a History step made while what's Private was out of sight (private.keeps)
+    "ALTER TABLE ops ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
 ]
 _hide = contextvars.ContextVar("mlg-hide", default=False)  # is what's Private left out of what's read here (Database.hide)?
+_asked = contextvars.ContextVar("mlg-asked", default=False)  # and is it out of sight for whoever asked for this (kept in `whole` work)?
 CACHE = 256  # cached query results kept (each tied to the index as it was)
 
 
@@ -374,6 +377,11 @@ def whole(fn):
         finally:
             _hide.reset(was)
     return run
+
+
+def asked_away() -> bool:
+    """Is what's Private out of sight for whoever asked for what's being done?"""
+    return _asked.get()
 
 
 class NewerLibrary(RuntimeError):
@@ -457,7 +465,18 @@ class Database:
     def hide(self, on: bool = True):
         """What's read inside this (and in the threads asyncio.to_thread starts from it) leaves out what's Private, or (False)
         doesn't. The Gallery's own work goes by the whole index; a page's requests are put in here (server._run)."""
-        was = _hide.set(bool(on))
+        was, asked = _hide.set(bool(on)), _asked.set(True) if on else None
+        try:
+            yield
+        finally:
+            _hide.reset(was)
+            if asked:
+                _asked.reset(asked)
+
+    @contextmanager
+    def as_asked(self):
+        """In `whole` work: what's read inside this is what whoever asked for it sees (what they're answered with)."""
+        was = _hide.set(_asked.get())
         try:
             yield
         finally:

@@ -44,11 +44,11 @@ def _follow(c, old: set[str], new: str) -> list:
     """Smart albums and folders that look for one of the tags: for the new one from now on -> [[id, query, query now,
     rules, rules now]], for Undo."""
     def fn(name: str) -> str | None:
-        return new if name.lower() in old else None
+        return new if metadata.nocase(name) in old else None
 
     out = []
     for aid, q, r in c.execute("SELECT id, query, rules FROM albums WHERE query IS NOT NULL").fetchall():
-        q2, r2 = search.TAG_FILTER.sub(lambda m: smart_rules.renamed(m, fn), q), r
+        q2, r2 = search.swap(search.TAG_FILTER, lambda m: smart_rules.renamed(m, fn), q), r
         if r:
             try:
                 got = smart_rules.rename_tag(json.loads(r), fn)
@@ -64,13 +64,13 @@ def _follow(c, old: set[str], new: str) -> list:
 def _still(c, gone: set[str]) -> list[str]:
     """The smart albums and folders that look for one of the tags."""
     return [name for name, q in c.execute("SELECT name, query FROM albums WHERE query IS NOT NULL ORDER BY name COLLATE NOCASE")
-            if any(_named(m).lower() in gone for m in search.TAG_FILTER.finditer(q))]
+            if any(metadata.nocase(_named(m)) in gone for m in search.filters(search.TAG_FILTER, q))]
 
 
 def change(db, names, to: str | None = None) -> dict:
     """names: the tags to rename or merge into `to` (one of them, another tag, or a new one), or to delete (None). In every
     picture, those in the Trash too. -> {count, name, op, smart: the smart albums still looking for a deleted one}."""
-    names = metadata._split([n for n in names if isinstance(n, str)] if isinstance(names, list) else [])
+    names = [n.strip()[:metadata.TEXT_CAP] for n in names if isinstance(n, str)] if isinstance(names, list) else []
     if to is not None:
         to = " ".join(str(to).split())
         if not to:
@@ -80,7 +80,7 @@ def change(db, names, to: str | None = None) -> dict:
         if len(to) > metadata.TEXT_CAP:
             raise fileops.OpError("That's too long for a tag.")
     with db.write() as c:
-        rows = [r for r in (c.execute("SELECT id, name FROM tags WHERE name=? COLLATE NOCASE", (n,)).fetchone() for n in names) if r]
+        rows = [r for r in (c.execute("SELECT id, name FROM tags WHERE name=? COLLATE NOCASE", (n,)).fetchone() for n in dict.fromkeys(names)) if r]
         if not rows:
             raise fileops.OpError("That tag isn't there any more.")
         have = {r["id"]: r["name"] for r in rows}
@@ -98,6 +98,8 @@ def change(db, names, to: str | None = None) -> dict:
         gone = {i: n for i, n in have.items() if i != tid}
         if to and not gone and not data.get("named"):
             raise fileops.OpError("That's its name already.")
+        if to:
+            data["to"] = to
         for i, name in gone.items():
             for r in c.execute("SELECT file_id, source FROM file_tags WHERE tag_id=? AND removed=0", (i,)).fetchall():
                 fid = r["file_id"]
@@ -111,7 +113,7 @@ def change(db, names, to: str | None = None) -> dict:
             c.execute("UPDATE file_tags SET removed=1 WHERE tag_id=? AND source IN ('workflow', 'site')", (i,))
             c.execute("DELETE FROM file_tags WHERE tag_id=? AND source NOT IN ('workflow', 'site')", (i,))
         files = {it["file_id"] for it in data["items"]}
-        old = {n.lower() for n in gone.values()}
+        old = {metadata.nocase(n) for n in gone.values()}
         if to:  # (a Private tag's new name is Private too, whatever it was merged into)
             data["private"] = private.renamed(c, "tag", [(n, to) for n in [*gone.values(), *(data.get("named") or [])[:1]]])
         smart: list[str] = []
@@ -125,29 +127,45 @@ def change(db, names, to: str | None = None) -> dict:
         for fid in files:
             metadata.refresh_search(c, fid)
             chars.match_file(c, fid, some)
+        for cid in {cid for cid, _ in data.get("rules") or []}:  # (known by the new tag too: in the pictures that had it already)
+            chars.rematch(c, cid)
         c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
         said = ", ".join(gone.values()) if len(gone) <= 4 else f"{len(gone)} tags"
         what = f"Deleted the tag{'s' if len(gone) > 1 else ''} {said}" if not to else f"Renamed the tag {data['named'][0]} to {to}" if not gone else \
             f"Renamed the tag {said} to {to}" if len(gone) == 1 and fresh else f"Merged the tag{'s' if len(gone) > 1 else ''} {said} into {to}"
-        op = fileops.record(c, "tags", what, data)
-        count = c.execute("SELECT COUNT(DISTINCT ft.file_id) FROM file_tags ft JOIN files f ON f.id=ft.file_id WHERE f.missing=0 AND ft.removed=0 AND ft.tag_id=?", (tid,)).fetchone()[0] if to \
-            else len(files)
+        op = fileops.record(c, "tag_names", what, data)  # (a kind of its own: a phone may undo tagging a picture, not this)
+        have = [r[0] for r in c.execute("SELECT DISTINCT ft.file_id FROM file_tags ft JOIN files f ON f.id=ft.file_id WHERE f.missing=0 AND ft.removed=0 AND ft.tag_id=?", (tid,))] \
+            if to else files
     db.user_change()
-    return {"count": count, "name": to, "op": op, "smart": smart, **({"private": True} if data.get("private") else {})}
+    return {"count": private.seen(db, have), "name": to, "op": op, "smart": smart, **({"private": True} if data.get("private") else {})}
 
 
 def _also(c, old: set[str], new: str) -> list:
     """A character known by one of the tags is known by the new one too (the old stays: it may be in prompts) -> the rules
-    added: [[character, id]]."""
+    added: [[character, value]] (not their ids: a character that's saved again may give those to others)."""
     out = []
     rules = c.execute("SELECT character_id, value, strength, muted FROM character_rules WHERE kind='tag' ORDER BY id").fetchall()
-    has = {(r["character_id"], r["value"].lower()) for r in rules}
+    key = metadata.nocase
+    has = {(r["character_id"], key(r["value"])) for r in rules}
     for r in rules:
-        if r["value"].lower() in old and (r["character_id"], new.lower()) not in has:
-            has.add((r["character_id"], new.lower()))
-            out.append([r["character_id"], c.execute("INSERT INTO character_rules (character_id, kind, value, strength, muted) VALUES (?, 'tag', ?, ?, ?)",
-                                                     (r["character_id"], new, r["strength"], r["muted"])).lastrowid])
+        if key(r["value"]) in old and (r["character_id"], key(new)) not in has:
+            has.add((r["character_id"], key(new)))
+            c.execute("INSERT INTO character_rules (character_id, kind, value, strength, muted) VALUES (?, 'tag', ?, ?, ?)", (r["character_id"], new, r["strength"], r["muted"]))
+            out.append([r["character_id"], new])
     return out
+
+
+def still(c, data: dict) -> list:
+    """What Undo has to put back in pictures: not in one the new name was taken off since. Taken off all of them (renamed
+    again, say), that's to be undone first."""
+    to, items = data.get("to"), data["items"]
+    if not to or not items:
+        return items
+    have = {r[0] for r in c.execute("SELECT file_id FROM file_tags WHERE removed=0 AND tag_id=(SELECT id FROM tags WHERE name=? COLLATE NOCASE)", (to,))}
+    kept = [it for it in items if it["file_id"] in have]
+    if not kept:
+        raise fileops.OpError(f"The tag {to} was changed again since: undo that first.")
+    return kept
 
 
 def undo_names(c, data: dict) -> None:
@@ -158,5 +176,6 @@ def undo_names(c, data: dict) -> None:
         c.execute("UPDATE tags SET name=? WHERE name=?", (was, now))
     for aid, q, q2, r, _ in data.get("queries") or []:  # (changed again since: as it is)
         c.execute("UPDATE albums SET query=?, rules=? WHERE id=? AND query=?", (q, r, aid, q2))
-    c.executemany("DELETE FROM character_rules WHERE character_id=? AND id=?", data.get("rules") or [])
+    for cid, what in data.get("rules") or []:  # (a step from before 1.44.1 has the rule's id)
+        c.execute(f"DELETE FROM character_rules WHERE character_id=? AND kind='tag' AND {'id=?' if isinstance(what, int) else 'value=? COLLATE NOCASE'}", (cid, what))
     private.put_back(c, data.get("private"))

@@ -382,6 +382,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         has_credits = bool(src.execute("SELECT 1 FROM sqlite_master WHERE name='credits'").fetchone())  # (a library from before 1.5.0 has none)
         s_credits = q("SELECT file_id, artist, site, post, url FROM credits WHERE src='user' AND file_id IN (%s)", sid_to) if has_credits else []
         s_artists = src.execute("SELECT name, aliases, links FROM artists WHERE auto=0").fetchall() if has_credits else []
+        s_private = src.execute("SELECT kind, name FROM private").fetchall() if src.execute("SELECT 1 FROM sqlite_master WHERE name='private'").fetchone() else []  # (1.44.0)
     finally:
         src.close()
 
@@ -393,7 +394,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         return ids[0] if ids else None
     now = time.time()
     rec = {"marks": [], "tags": [], "albums": [], "notes": [], "new_albums": [], "new_characters": [], "decided": [], "folders": [],
-           "credits": [], "new_artists": [], "flags": [], "artists_to": {}, "folders_to": {}}  # ("to": what it gave, so Undo knows what you changed since)
+           "credits": [], "new_artists": [], "flags": [], "private": [], "artists_to": {}, "folders_to": {}}  # ("to": what it gave, so Undo knows what you changed since)
     touched = set()
     with db.write() as c:
         for m in s_marks:
@@ -490,10 +491,15 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 c.execute("UPDATE folders SET icon=?, color=? WHERE id=?", (src_f["icon"], src_f["color"], f["id"]))
         for fid in touched:
             metadata.refresh_search(c, fid)
+        for r in s_private:  # (a tag or album that came along, or a folder that's in this library too)
+            if (bool(private._folders(c, r["name"])) if r["kind"] == "folder" else private.among(r["kind"], r["name"], {x["name"] for x in (s_tags if r["kind"] == "tag" else s_albums)})) \
+                    and private.add(c, r["kind"], r["name"]):
+                rec["private"].append([r["kind"], r["name"]])
         files = len({fid for _, ids in pairs for fid in ids})
-        changed = sum(len(rec[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters", "new_albums", "folders", "credits", "new_artists", "flags"))
+        changed = sum(len(rec[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters", "new_albums", "folders", "credits", "new_artists", "flags", "private"))
         op = fileops.record(c, "carry", f"Brought ratings, tags, albums, characters, notes and artists from {name} ({files:,} file{'s' if files != 1 else ''} matched)",
                             rec) if changed else None
+    private.refresh(db)
     return {"op": op, "files": files, "ratings": len(rec["marks"]), "tags": len(rec["tags"]), "albums": len(rec["albums"]),
             "notes": len(rec["notes"]), "characters": len(rec["new_characters"]), "decisions": len(rec["decided"]), "artists": len(rec["credits"])}
 
@@ -571,6 +577,8 @@ def undo_bring(db, data: dict) -> dict:
                 c.execute("UPDATE folders SET icon=NULL, color=NULL WHERE id=?", (fid,))
         for fid in {i["file_id"] for k in ("marks", "tags", "albums", "notes") for i in data[k]}:
             metadata.refresh_search(c, fid)
+        c.executemany("DELETE FROM private WHERE kind=? AND name=?", data.get("private") or [])
+    private.refresh(db)
     return {"undone": sum(len(data[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters"))}
 
 

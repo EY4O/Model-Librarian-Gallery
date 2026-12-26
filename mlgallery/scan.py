@@ -506,13 +506,28 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
     return moved
 
 
+# when a file was last known to be where its record says (f: it; d: its folder)
+SEEN = "MIN(MAX(f.last_seen, COALESCE(d.last_scan, 0)), CASE WHEN f.missing=1 THEN COALESCE(f.gone, 9e9) ELSE 9e9 END)"
+
+
 def _private_folder(c, i: int, fid: int, rel: str) -> None:
     """A file found under another name: if that's its Private folder renamed in Explorer, the folder stays Private."""
     from . import private
-    was = c.execute("SELECT d.path, f.rel FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?", (i,)).fetchone()
+    was = c.execute(f"SELECT d.path, f.rel, {SEEN} FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?", (i,)).fetchone()
     now = c.execute("SELECT path FROM folders WHERE id=?", (fid,)).fetchone()
     if was and now:
-        private.followed(c, os.path.join(was[0], *was[1].split("/")), os.path.join(now[0], *rel.split("/")))
+        private.followed(c, os.path.join(was[0], *was[1].split("/")), os.path.join(now[0], *rel.split("/")), was[2])
+
+
+def _private_copy(c, i: int) -> None:
+    """A file that's new here: where it's one of a Private library folder that isn't there any more (renamed in Explorer and
+    added anew, say), this one is Private too."""
+    from . import private
+    new = c.execute("SELECT f.fp, f.size, f.rel, f.folder_id, d.path FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?", (i,)).fetchone()
+    for r in c.execute(f"SELECT d.path, f.rel, {SEEN} FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.fp=? AND f.size=? AND f.folder_id<>? AND f.missing<>2 LIMIT 20",
+                       (new["fp"], new["size"], new["folder_id"])).fetchall() if new and new["fp"] else ():
+        if not os.path.isdir(r[0]):
+            private.followed(c, os.path.join(r[0], *r[1].split("/")), os.path.join(new["path"], *new["rel"].split("/")), r[2])
 
 
 def _flush(db, now, touched: list, pending: list) -> None:
@@ -541,6 +556,8 @@ def _flush(db, now, touched: list, pending: list) -> None:
                                 f" VALUES ({NEXT_ID},?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (folder_id, rel) DO NOTHING", args)
                 if cur.rowcount:  # findable by its name at once; reading its metadata fills in the rest
                     c.execute("INSERT INTO search (rowid, name, prompt, negative, models, tags) VALUES (?,?,'','','','')", (cur.lastrowid, search_name(args[2])))
+                    if db.private:
+                        _private_copy(c, cur.lastrowid)
             elif op == "recase":  # the same file, its name (or a folder's) now with other capitals
                 fid, rel, oid = args
                 if c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel=? AND id<>?", (fid, rel, oid)).fetchone():

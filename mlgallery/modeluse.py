@@ -84,6 +84,8 @@ class ModelUse:
         self._counted: int | None = None   # the index's version when it was last counted
         self._at: float | None = None
         self._dir: str | None = None
+        self._must = False                 # something that can't wait, until it's written
+        self._away = (0, 0)                # what was Private when it was last counted
 
     def _part(self) -> str:
         me = os.path.normcase(os.path.abspath(self.lib.data_dir))
@@ -106,60 +108,103 @@ class ModelUse:
             out.append(d["models"])
         return out
 
+    @staticmethod
+    def _gone(folder) -> bool:
+        """The file taken out of a data folder of Model Librarian's -> whether there was one."""
+        try:
+            if isinstance(folder, str) and os.path.isfile(os.path.join(folder, FILE)):
+                fileops.remove(os.path.join(folder, FILE))
+                return True
+        except OSError:
+            pass  # (a drive that went)
+        return False
+
     def now(self) -> None:
         """Something that can't wait (a picture made Private, the setting): written at the next moment."""
-        self._at = self._counted = None
+        self._must = True
         self.wake.set()
+
+    def _hidden(self) -> tuple:
+        """What's Private, as (how many files, the sum of their ids): another one, and other pictures are."""
+        if not self.lib.db.private:
+            return 0, 0
+        with self.lib.db.hide(), self.lib.db.read() as c:
+            return tuple(c.execute("SELECT COUNT(*), COALESCE(SUM(file_id), 0) FROM temp.hidden").fetchone()) if self.lib.db.hiding else (0, 0)
 
     def write(self) -> bool:
         """Counts and writes it, when something changed since -> whether the file did."""
         with self._lock:
             d = self.lib.models.data_dir()
+            self.lib.settings.fresh()  # (turned off in another Gallery on this PC)
+            if not self.lib.settings.get("model_use"):
+                self._counted, gone = None, False
+                for p in glob.glob(os.path.join(glob.escape(os.path.join(self.lib.home, PARTS)), "*.json")):
+                    part = _load(p) or {}
+                    was_in = part.get("dir")  # (Model Librarian's folder may have been another one then)
+                    gone = self._gone(was_in) or gone
+                    if isinstance(was_in, str) and (os.path.isfile(os.path.join(was_in, FILE)) or not os.path.isdir(was_in)):
+                        if "models" in part:  # (in use, or its drive is away: tried again until it's gone)
+                            write_atomic(p, json.dumps({"dir": was_in}).encode("utf-8"))
+                        continue
+                    fileops.remove(p)
+                self._must = False
+                return self._gone(d) or gone
             if not d:
                 return False
             path = os.path.join(d, FILE)
-            self.lib.settings.fresh()  # (turned off in another Gallery on this PC)
-            if not self.lib.settings.get("model_use"):
-                self._counted = None
-                for p in glob.glob(os.path.join(glob.escape(os.path.join(self.lib.home, PARTS)), "*.json")):
-                    fileops.remove(p)
-                if os.path.isfile(path):
-                    fileops.remove(path)
-                    return True
-                return False
             version = self.lib.db.version
-            if version == self._counted and d == self._dir:
+            must = self._must
+            if version == self._counted and d == self._dir and not must:
                 return False
-            if self.lib.meta.pending():  # (still being read: a count now would say too little)
+            if self.lib.meta.pending() and not must:  # (still being read: a count now would say too little)
                 return False
-            mine = count(self.lib.db)
-            part = json.dumps({"data": self.lib.data_dir, "models": mine}, separators=(",", ":")).encode("utf-8")
-            os.makedirs(os.path.dirname(self._part()), exist_ok=True)
-            write_atomic(self._part(), part)
-            models = together([mine, *self._others()])
-            self._counted, self._dir = version, d
-            was = _load(path)
-            if not any(models.values()):  # (nothing made with a model here: nothing to say about any)
-                if was is not None:
-                    fileops.remove(path)
-                return was is not None
-            if was and was.get("v") == 1 and was.get("models") == models:
-                return False
-            write_atomic(path, json.dumps({"v": 1, "at": int(time.time()), "gallery": VERSION, "models": models}, separators=(",", ":")).encode("utf-8"))
-            return True
+            self._must = False  # (asked again from here on: written again)
+            try:
+                return self._write(d, path, version)
+            except BaseException:
+                self._must = must or self._must
+                raise
+
+    def _write(self, d: str, path: str, version: int) -> bool:
+        away = self._hidden()
+        mine = count(self.lib.db)
+        was_in = (_load(self._part()) or {}).get("dir")
+        if isinstance(was_in, str) and os.path.normcase(was_in) != os.path.normcase(d):
+            self._gone(was_in)  # (its counts would stay as they were for good)
+        part = json.dumps({"data": self.lib.data_dir, "dir": d, "models": mine}, separators=(",", ":")).encode("utf-8")
+        os.makedirs(os.path.dirname(self._part()), exist_ok=True)
+        write_atomic(self._part(), part)
+        models = together([mine, *self._others()])
+        self._counted, self._dir, self._away = version, d, away
+        was = _load(path)
+        if not any(models.values()):  # (nothing made with a model here: nothing to say about any)
+            if was is not None:
+                fileops.remove(path)
+            return was is not None
+        if was and was.get("v") == 1 and was.get("models") == models:
+            return False
+        write_atomic(path, json.dumps({"v": 1, "at": int(time.time()), "gallery": VERSION, "models": models}, separators=(",", ":")).encode("utf-8"))
+        return True
 
     def loop(self, stop: threading.Event) -> None:
         """While the Gallery is open: kept up to date, at most every ten minutes."""
+        looked, failed = None, None
         while not stop.is_set():
             self.wake.wait(LOOK)
             self.wake.clear()
             if stop.is_set():
                 return
-            if self._at is not None and time.monotonic() - self._at < AT_MOST:
-                continue
             try:
+                if failed is not None and time.monotonic() - failed < 60:
+                    continue
+                version = self.lib.db.version
+                if self._counted is not None and version != looked:  # (a picture tagged, moved or put in an album that's Private: at once)
+                    self._must, looked = self._must or self._hidden() != self._away, version
+                if not self._must and self._at is not None and time.monotonic() - self._at < AT_MOST:
+                    continue
                 if self.write():
                     self._at = time.monotonic()
+                failed = None
             except Exception:
                 log.oops("Telling Model Librarian what your pictures use")
-                self._at = time.monotonic()
+                self._at = failed = time.monotonic()

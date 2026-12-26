@@ -242,9 +242,10 @@ def undo(db, kind: str, data) -> dict:
                     c.execute("INSERT OR REPLACE INTO marks (file_id, rating, favorite, source, updated) VALUES (?,?,?,?,?)",
                               (m["file_id"], m.get("rating"), m.get("favorite") or 0, m.get("source") or "user", time.time()))
             return {"undone": back}
-        if kind == "tags":
+        if kind in ("tags", "tag_names"):
             from . import tags
             data = {**data, "items": alive(c, data["items"])}
+            data["items"] = tags.still(c, data)
             some = chars.touched_by(c, {it["tag"] for it in data["items"]})  # (with the rules a rename added: it takes them away)
             tags.undo_names(c, data)
             for it in data["items"]:
@@ -259,6 +260,9 @@ def undo(db, kind: str, data) -> dict:
             for i in {it["file_id"] for it in data["items"]}:
                 metadata.refresh_search(c, i)
                 chars.match_file(c, i, some)
+            for cid in {cid for cid, _ in data.get("rules") or []}:  # (not known by the new tag any more, in the pictures that had it before either)
+                if c.execute("SELECT 1 FROM characters WHERE id=?", (cid,)).fetchone():
+                    chars.rematch(c, cid)
             c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
             return {"undone": len(data["items"]) or 1}
         if kind == "album_move":  # the names they had (one taken since by another album: that one stays as it is)

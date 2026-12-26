@@ -185,6 +185,7 @@ class Job:
         self.lock = threading.Lock()
         self.state: dict = {"state": "idle"}
         self._stop = threading.Event()
+        self.showing = False  # was what's Private showing when it began?
 
     def status(self) -> dict:
         with self.lock:

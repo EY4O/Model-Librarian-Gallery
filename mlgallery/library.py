@@ -232,6 +232,9 @@ class Library:
             raise ValueError("That's inside an Eagle library, which Eagle manages: the Gallery leaves those alone.")
         clash = scanner.overlapping([f["path"] for f in self.folders()], path)
         if clash:
+            with self.db.as_asked():
+                if not any(f["path"] == clash for f in self.folders()):  # (a Private one, out of sight: not named)
+                    raise ValueError("It overlaps a folder you've added: its files would be indexed twice.")
             raise ValueError(f"It overlaps a folder you've added ({clash}): its files would be indexed twice.")
         with self.db.write() as c:
             fid = c.execute("INSERT INTO folders (path, added) VALUES (?, ?)", (path, time.time())).lastrowid
@@ -618,7 +621,8 @@ class Library:
             for action, items in did.items():
                 if items:
                     fileops.record(c, "tags", f"{'Tagged' if action == 'tag' else 'Untagged'} {f['name']} {', '.join(i['tag'] for i in items)}", {"action": action, "items": items})
-        return self.info(fid)["tags"]
+        info = self.info(fid)
+        return info["tags"] if info else []  # (None: a Private tag was put on it, and it's out of sight now)
 
     def tags(self, q: str = "", limit: int = 20) -> list[dict]:
         with self.db.read() as c:
@@ -730,8 +734,7 @@ class Library:
                 c.execute("UPDATE characters SET cover=? WHERE id=?", (int(cover) if cover else None, cid))
             if rules is not None:
                 old = {(r["kind"], r["value"].lower()): r for r in c.execute("SELECT * FROM character_rules WHERE character_id=?", (cid,))}
-                c.execute("DELETE FROM character_rules WHERE character_id=?", (cid,))
-                seen = set()
+                seen, kept = set(), set()  # (a rule that's still there keeps its id: an answer in To review knows by it which one it muted)
                 for r in rules[:64]:
                     kind = r.get("kind")
                     value = str(r.get("value") or "").strip()[:200]
@@ -741,8 +744,13 @@ class Library:
                     strength = r.get("strength") or ("weak" if kind == "tag" else "strong")
                     prev = old.get((kind, value.lower()))
                     muted = int(bool(r.get("muted", prev["muted"] if prev else 0)))
-                    c.execute("INSERT INTO character_rules (character_id, kind, value, strength, muted) VALUES (?,?,?,?,?)",
-                              (cid, kind, value, "weak" if strength == "weak" else "strong", muted))
+                    row = (value, "weak" if strength == "weak" else "strong", muted)
+                    if prev:
+                        c.execute("UPDATE character_rules SET value=?, strength=?, muted=? WHERE id=?", (*row, prev["id"]))
+                    kept.add(prev["id"] if prev else c.execute("INSERT INTO character_rules (character_id, kind, value, strength, muted) VALUES (?,?,?,?,?)",
+                                                               (cid, kind, *row)).lastrowid)
+                c.executemany("DELETE FROM character_rules WHERE id=?", [(r["id"],) for r in c.execute("SELECT id FROM character_rules WHERE character_id=?", (cid,)).fetchall()
+                                                                         if r["id"] not in kept])
             chars.rematch(c, cid)
         if wake:  # (after the change is in: the sync reads it as it is now)
             self.char_wake.set()
@@ -1219,7 +1227,7 @@ class Library:
             credits.prune(c)
             op = fileops.record(c, "artist_delete", f"Deleted the artist {a['name']}", {"artist": dict(a), "items": items})
         self.db.user_change()
-        return {"deleted": 1, "n": len(ids), "op": op}
+        return {"deleted": 1, "n": private.seen(self.db, ids), "op": op}
 
     def set_credit(self, file_id: int, artist=..., url=...) -> dict:
         """Your artist ('' none, None what was found) and source for one file."""
@@ -1286,8 +1294,10 @@ class Library:
     def sort_reset(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "") -> int:
         """Review a view again from the start: its pictures aren't reviewed any more."""
         frm, args = self._from(folder, kind, q, sort if sort in SORTS else "newest")
+        with self.db.read() as c:  # (which ones is read, so what's Private is left as it is while it's out of sight)
+            ids = [r[0] for r in c.execute(f"SELECT file_id FROM reviewed WHERE file_id IN (SELECT f.id FROM {frm})", args)]
         with self.db.write() as c:
-            return c.execute(f"DELETE FROM reviewed WHERE file_id IN (SELECT f.id FROM {frm})", args).rowcount
+            return sum(c.execute(f"DELETE FROM reviewed WHERE file_id IN ({','.join('?' * len(part))})", part).rowcount for part in chars._chunks(ids))
 
     def viewed(self, file_id: int) -> None:
         with self.db.write(quiet=True) as c:
@@ -1433,7 +1443,7 @@ class Library:
                     return None
                 return " / ".join([new, *name.split(" / ")[depth:]])
             for aid, q, r in c.execute("SELECT id, query, rules FROM albums WHERE query IS NOT NULL").fetchall():
-                q2, r2 = search.ALBUM_FILTER.sub(renamed_filter, q), r
+                q2, r2 = search.swap(search.ALBUM_FILTER, renamed_filter, q), r
                 if r:  # a smart folder: the new name in its rules, and its search from them
                     try:
                         got = smart_rules.rename_album(json.loads(r), renamed_name)
@@ -1549,7 +1559,8 @@ class Library:
                 c.execute("UPDATE albums SET query=?, rules=? WHERE id=?", (query, json.dumps(rules) if rules else None, aid))
                 if query is not None:
                     c.execute("DELETE FROM album_files WHERE album_id=?", (aid,))  # what it holds is what the search finds
-        out = next(a for a in self.albums() if a["id"] == aid)
+        with self.db.as_asked():
+            out = next((a for a in self.albums() if a["id"] == aid), {"id": aid, "name": name, "n": 0})  # (none: it's in a Private one, out of sight)
         return {**out, "op": moved["op"]} if moved else out  # (a rename: its History step, for Undo)
 
     def album_delete(self, aid: int) -> dict | None:

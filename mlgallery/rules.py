@@ -270,7 +270,7 @@ def rename_album(rules: dict, fn) -> dict:
             elif r.get("field") == "album" and isinstance(r.get("value"), str) and fn(r["value"]):
                 out.append({**r, "value": fn(r["value"])})
             elif r.get("field") == "search" and isinstance(r.get("value"), str):
-                out.append({**r, "value": search.ALBUM_FILTER.sub(lambda m: renamed(m, fn), r["value"])})
+                out.append({**r, "value": search.swap(search.ALBUM_FILTER, lambda m: renamed(m, fn), r["value"])})
             else:
                 out.append(r)
         return {**g, "rules": out}
@@ -288,7 +288,7 @@ def rename_tag(rules: dict, fn) -> dict:
             elif r.get("field") == "tags" and r.get("op") in ("has", "hasnot") and isinstance(v, str) and fn(v):
                 out.append({**r, "value": fn(v)})
             elif r.get("field") == "search" and isinstance(v, str):
-                out.append({**r, "value": search.TAG_FILTER.sub(lambda m: renamed(m, fn), v)})
+                out.append({**r, "value": search.swap(search.TAG_FILTER, lambda m: renamed(m, fn), v)})
             else:
                 out.append(r)
         return {**g, "rules": out}

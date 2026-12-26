@@ -206,6 +206,11 @@ def prompt_tags(text: str) -> list[str]:
     return out
 
 
+def nocase(name) -> str:
+    """A name as the index compares them (NOCASE): only a to z alike in capitals, so été and Été are two tags."""
+    return "".join(ch.lower() if ch.isascii() else ch for ch in str(name))
+
+
 def tag_id(c, name: str) -> int:
     c.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (name,))
     return c.execute("SELECT id FROM tags WHERE name=? COLLATE NOCASE", (name,)).fetchone()[0]

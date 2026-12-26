@@ -22,7 +22,7 @@ import stat
 import time
 
 from . import inuse, moves, scan, stacks
-from .db import whole
+from .db import asked_away, whole
 
 TRASH = ".mlg-trash"
 MAX_ITEMS = 20000
@@ -191,7 +191,7 @@ def _relocate(db, fid: int, folder: int, rel: str, recredit: bool = True) -> boo
 
 
 def record(c, kind: str, summary: str, data) -> int:
-    return c.execute("INSERT INTO ops (at, kind, summary, data) VALUES (?,?,?,?)", (time.time(), kind, summary, json.dumps(data))).lastrowid
+    return c.execute("INSERT INTO ops (at, kind, summary, data, hidden) VALUES (?,?,?,?,?)", (time.time(), kind, summary, json.dumps(data), int(asked_away()))).lastrowid
 
 
 # ---------------------------------------------------------------- move
@@ -472,6 +472,7 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
 def empty(db, ids=None) -> dict:
     """Send Trash files (these, or all of them) to the Windows Recycle Bin. Not undoable here: restore them from the Recycle Bin.
     Emptying all of it also sends the originals kept for undoing edits (each folder's .mlg-trash/edits) there."""
+    from . import private
     wait = inuse.Patience()
     with db.read() as c:
         if ids is None:
@@ -496,16 +497,24 @@ def empty(db, ids=None) -> dict:
     if ids is None:
         with db.read() as c:
             roots = [r[0] for r in c.execute("SELECT path FROM folders WHERE online=1")]
+            held = private.originals(c) if db.hiding else set()  # (of Private pictures, out of sight: those stay)
         for root in roots:
             edits = os.path.join(root, TRASH, "edits")
             if not os.path.isdir(edits):
                 continue
-            n = sum(len(fs) for _, _, fs in os.walk(edits))
-            try:
-                inuse.recycle(edits, inuse.Patience(denied=True))
-                backups += n
-            except OSError as ex:
-                failed.append({"id": None, "error": "an original kept for undoing edits is in use" if getattr(ex, "winerror", None) == inuse.DENIED else inuse.why(ex)})
+            kept = [os.path.join(d, x) for d, _, fs in os.walk(edits) for x in fs]
+            some = [p for p in kept if os.path.normcase(p) not in held]
+            whole_dir = len(some) == len(kept)
+            for p, n in [(edits, len(kept))] if whole_dir else [(p, 1) for p in some]:
+                try:
+                    inuse.recycle(p, inuse.Patience(denied=True))
+                    backups += n
+                except OSError as ex:
+                    failed.append({"id": None, "error": "an original kept for undoing edits is in use" if getattr(ex, "winerror", None) == inuse.DENIED else inuse.why(ex)})
+                    continue
+                if not whole_dir:
+                    _tidy_trash(root, os.path.relpath(p, root).replace(os.sep, "/"))
+            if not whole_dir or os.path.isdir(edits):
                 continue
             try:
                 os.rmdir(os.path.join(root, TRASH))  # nothing else left in it
@@ -645,7 +654,7 @@ def undo(db, op_id: int) -> dict:
             if r["op"]:
                 c.execute("DELETE FROM ops WHERE id=?", (r["op"],))  # the undo itself isn't a new step
         result = {"undone": r["trashed"], "failed": [f["id"] for f in r["failed"]]}
-    elif kind in ("marks", "flags", "tags", "albums", "credits", "characters", "album_delete", "artist_delete", "dupes_kept", "dupes_unkept", "album_move",
+    elif kind in ("marks", "flags", "tags", "tag_names", "albums", "credits", "characters", "album_delete", "artist_delete", "dupes_kept", "dupes_unkept", "album_move",
                   "review"):
         from . import bulk
         result = bulk.undo(db, kind, data)

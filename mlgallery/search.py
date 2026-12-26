@@ -348,6 +348,24 @@ TAG_FILTER = re.compile(r'(-?tag:)(?:"([^"]*)"?|([^\s()"]+(?:\([^\s()"]*\)[^\s()
 ALBUM_FILTER = re.compile(r'(-?album:)(?:"([^"]*)"?|(\S+))', re.I)
 
 
+def _outside(rx):
+    # (a quotation mark opens them only where a word begins, as in the search itself: 24" and foo"bar don't)
+    return re.compile(rx.pattern + r'|(?:(?<![^\s(:])|(?<=\s-)|(?<=^-)|(?<=\(-))"[^"]*"?', re.I)  # (words in quotes are passed over: note:"see tag:dusk here" looks for no tag)
+
+
+_OUTSIDE = {rx: _outside(rx) for rx in (TAG_FILTER, ALBUM_FILTER)}
+
+
+def filters(rx, q: str) -> list:
+    """The tag: (or album:) filters of a search, as matches of TAG_FILTER (or ALBUM_FILTER)."""
+    return [m for m in _OUTSIDE[rx].finditer(q) if m.group(1)]
+
+
+def swap(rx, fn, q: str) -> str:
+    """The search with each of those filters through fn(match)."""
+    return _OUTSIDE[rx].sub(lambda m: fn(m) if m.group(1) else m.group(0), q)
+
+
 def _albums_under(db, name: str) -> tuple[list[int], list[str]]:
     """The albums a name covers: it, and every album inside it -> (ids of albums of files put in them, smart albums' searches)."""
     def load():
