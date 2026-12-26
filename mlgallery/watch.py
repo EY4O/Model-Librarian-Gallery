@@ -156,9 +156,10 @@ class Watcher:
                 continue
             self.lib.thumbs.nudge()
             self.lib.meta.nudge()
-        for fid, rels in later:  # (another picture under a known name: once the other folders have been looked at too)
+        here = {fp for _, some in later for _, fp in some}
+        for fid, some in later:  # (another picture under a known name: once the other folders have been looked at too)
             try:
-                scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=eagle)
+                scan.index_files(self.lib.db, folders[fid], [rel for rel, _ in some], skip_eagle=eagle, here=here)
             except Exception:
                 log.oops("Taking in new files, the second look")
                 continue

@@ -20,6 +20,7 @@ import urllib.parse
 from . import yours
 
 NAME = re.compile(r"library-(\d{4})-(\d\d)-(\d\d)\.db$")
+PART = re.compile(r"library-\d{4}-\d\d-\d\d\.db\.part(-wal|-shm|-journal)?")
 MARK = "index-damaged"  # a file beside the index: the daily check found it so
 
 
@@ -69,7 +70,15 @@ def sound(path: str, live: bool = False) -> bool | None:
 
 
 def _leavings(data: str) -> None:
-    """The empty -wal and the -shm that looking at a backup left beside it (until 1.43.1)."""
+    """The empty -wal and the -shm that looking at a backup left beside it (until 1.43.1), and what a backup that was cut
+    short on another day left (as big as the index, at worst)."""
+    today = time.strftime("library-%Y-%m-%d.db")
+    try:
+        for f in os.listdir(folder(data)):
+            if PART.fullmatch(f) and not f.startswith(today):
+                os.remove(os.path.join(folder(data), f))
+    except OSError:
+        pass
     for p in listing(data):
         try:
             if os.path.exists(p + "-wal"):

@@ -188,6 +188,56 @@ def test_deleted_then_another_unrated_one_given_its_name(lib, media):
     assert ratings(lib, (2,)) == [None]
 
 
+@pytest.mark.parametrize("first", ["a", "b"])
+def test_a_rating_follows_its_picture_to_another_library_folder(lib, media, first):
+    """With the Gallery closed: a rated picture moved to another library folder, and an unrated one given its name."""
+    a, b = media / "a", media / "b"
+    for d in (a, b):
+        d.mkdir(parents=True)
+    image(a / "p2.png", seed=2)
+    image(a / "p3.png", seed=3)
+    image(b / "other.png", seed=9)
+    ids = [add(lib, d)[0] for d in ((a, b) if first == "a" else (b, a))]
+    lib.mark(files(lib)["p2.png"]["id"], rating=2)
+    os.rename(a / "p2.png", b / "q.png")
+    os.rename(a / "p3.png", a / "p2.png")
+    later = {}
+    for f in lib.folders():
+        got = scan.scan_folder(lib.db, f, settle=False)
+        later[f["id"]] = got.get("later", [])
+    here = {fp for some in later.values() for _, fp in some}
+    for f in lib.folders():
+        scan.index_files(lib.db, f, [rel for rel, _ in later[f["id"]]], here=here)
+    assert len(ids) == 2 and rating(lib, "q.png") == (2,) and rating(lib, "p2.png") is None
+
+
+@pytest.mark.parametrize("order", [("p2.png", "q.png", "p3.png"), ("q.png", "p2.png", "p3.png")])
+def test_its_own_picture_back_under_another_name_at_the_same_moment(lib, media, order):
+    fid = rated(lib, media, 3, of=(2,))
+    os.rename(media / "p2.png", media.parent / "p2.png")
+    seen(lib, fid, "p2.png")
+    os.rename(media / "p3.png", media / "p2.png")
+    os.rename(media.parent / "p2.png", media / "q.png")
+    seen(lib, fid, *order)
+    assert rating(lib, "q.png") == (2,) and rating(lib, "p2.png") is None
+    got = files(lib)
+    folder = str(media)
+    for n in ("p2.png", "q.png"):  # each record says what its file is
+        with lib.db.read() as c:
+            size, fp = c.execute("SELECT size, fp FROM files WHERE id=?", (got[n]["id"],)).fetchone()
+        assert scan.fingerprint(os.path.join(folder, n), size) == fp
+
+
+def test_what_a_cut_short_backup_left_goes(lib, media):
+    at = backups.folder(lib.data_dir)
+    os.makedirs(at, exist_ok=True)
+    left = [f"library-2026-01-02.db.part{x}" for x in ("", "-wal", "-shm")]
+    for f in (*left, "mine.db.part"):
+        open(os.path.join(at, f), "wb").write(b"x")
+    lib.backup()
+    assert [f for f in os.listdir(at) if ".part" in f] == ["mine.db.part"]
+
+
 def test_better_versions_put_in_the_place_of_several(lib, media):
     fid = rated(lib, media, 3)
     for i in (1, 2, 3):

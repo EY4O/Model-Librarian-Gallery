@@ -324,9 +324,10 @@ class Library:
             self.meta.nudge()
             if not self._queue:  # (every folder looked through: the index measured again if it has grown a lot)
                 try:
+                    here = {fp for some in later.values() for _, fp in some}
                     for f in self.folders() if later else ():
                         if f["id"] in later:
-                            scanner.index_files(self.db, f, later[f["id"]], skip_eagle=bool(self.settings.get("skip_eagle")))
+                            scanner.index_files(self.db, f, [rel for rel, _ in later[f["id"]]], skip_eagle=bool(self.settings.get("skip_eagle")), here=here)
                     if later:
                         later.clear()
                         self.thumbs.nudge()
