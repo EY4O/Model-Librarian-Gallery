@@ -73,6 +73,53 @@ export function dialog(title, body, { submit, submitLabel = "OK", danger = false
 
 const what = (n) => (n === 1 ? "this file" : `these ${n.toLocaleString()} files`);
 
+// ---------------------------------------------------------------- run through a workflow
+// each picture through a ComfyUI workflow you've used that starts from a picture (runs.py): what goes, and how many, is said first
+const RUN = { video: "To video", upscale: "Upscale", inpaint: "Inpaint", controlnet: "With ControlNet", image: "Image to image" };
+
+export async function runDialog(selection) {
+  const list = h("div.run-list", { role: "radiogroup", "aria-label": "Workflow" }, h("p.note", {}, "Looking through your pictures for workflows…"));
+  const node = h("select", { "aria-label": "Your picture goes into" }), nodeRow = h("label.field-row", { hidden: true }, h("span", {}, "Goes into"), node);
+  const seeds = h("select", { "aria-label": "Seeds" }, h("option", { value: "new" }, "A new random one for each"), h("option", { value: "same" }, "The workflow's own, the same for all"));
+  const seedRow = h("label.field-row", { hidden: true }, h("span", {}, "Seed"), seeds);
+  const said = h("p.dialog-text", { role: "status" });
+  let pick = null, n = 0;
+  const { dlg, go } = dialog("Run through a workflow", h("div", {}, list, nodeRow, seedRow, said), { wide: true, submitLabel: "Queue", submit: async () => {
+    const r = await api("/runs", { method: "POST", body: { selection, workflow: pick.file_id, node: node.value, seeds: seeds.value } });
+    toast(`${plural(r.queued, "picture")} queued in ComfyUI. What it makes arrives here if its output folder is in the library.`);
+  } });
+  go.disabled = true;
+  const choose = (w) => {
+    pick = w;
+    node.replaceChildren(...w.loaders.map((l) => h("option", { value: l.id }, `${l.title} (${l.image.split("/").pop()})`)));
+    nodeRow.hidden = w.loaders.length < 2;
+    seedRow.hidden = !w.seeds;
+    go.disabled = !n;
+  };
+  try {
+    const [got, count] = await Promise.all([api("/runs"), api("/runs", { method: "POST", body: { selection, check: true } })]);
+    if (!dlg.isConnected) return;
+    if (!got.workflows.length) {
+      list.replaceChildren(h("p.dialog-text", {}, `None of your ${got.all ? "" : "newest "}pictures was made by a ComfyUI workflow that starts from a picture (with a Load Image node). Run one in ComfyUI once, on any picture, and it's offered here.`));
+      return;
+    }
+    n = count.n <= got.most ? count.n : 0;
+    const left = count.left ? ` ${plural(count.left, "video")} or file that isn't here ${count.left === 1 ? "is" : "are"} left out.` : "";
+    said.textContent = !count.n ? "None of the files you picked is a picture that's here right now."
+      : count.n > got.most ? `You picked ${count.n.toLocaleString()} pictures: up to ${got.most} go at a time.`
+      : `${plural(count.n, "picture")}: ${count.n === 1 ? "one run is" : `${count.n} runs are`} queued in ComfyUI at ${got.comfy}, with a copy of each picture in its input folder (model-librarian-gallery).${left} ${got.most} at a time at the most.`;
+    go.textContent = n ? `Queue ${n}` : "Queue";
+    list.replaceChildren(...got.workflows.map((w, i) => {
+      const box = h("input", { type: "radio", name: "run-wf", checked: i === 0, onchange: () => choose(w) });
+      return h("label.run-wf", {}, box, h("img", { src: media("thumb", w.file_id), alt: "", loading: "lazy" }),
+        h("span", {}, h("b", {}, RUN[w.kind]), h("span.run-of", {}, [w.model, plural(w.nodes, "node"), `made ${w.n === 1 ? "one file" : `${w.n.toLocaleString()} files`}, last on ${fmtDate(w.last)}`].filter(Boolean).join(" · ")),
+          w.text ? h("span.run-text", { title: w.text }, w.text) : null));
+    }));
+    choose(got.workflows[0]);
+    list.querySelector("input").focus();
+  } catch (e) { list.replaceChildren(h("p.form-err", { role: "alert" }, e.message)); }
+}
+
 // ---------------------------------------------------------------- export
 // copies in a folder you pick: as they are, or smaller and/or in another format, with what made them kept or taken out
 // (export.py); in the background, a toast saying how far it's got

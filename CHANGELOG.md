@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.43.0** — **Run through a workflow**: pick up to 50 pictures and queue them all in ComfyUI through a workflow you've used that starts from a picture (an upscale, an image to video).
 - **1.42.0** — Copy and paste: Ctrl+C copies the selected files for Explorer, a chat or ComfyUI, **Copy as an image** copies one without how it was made, and Ctrl+V pastes files or a copied picture into the folder that's open.
 - **1.41.0** — A Tags page: every tag with how many pictures have it, to rename, merge or delete in all of them at once, with Undo. Tags written two ways (soft_light, Soft Light) are pointed out.
 - **1.40.0** — Model Librarian learns how much your pictures use each model: how many, the newest, and the strengths you rate best. Counts only, on your PC, and a switch in Settings turns it off.

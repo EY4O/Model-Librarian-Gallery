@@ -1417,6 +1417,7 @@ function selChanged() {
   const moreBtn = h("button.icon-btn", { type: "button", "aria-haspopup": "menu", "aria-label": "More", title: "More", onclick: (e) => menu(e.currentTarget, [
     { label: "Move…", icon: "move", onclick: () => org.moveDialog(sel, n, state.folders, { at: state.folder, after: clearSel }) },
     { label: "Export…", icon: "save", onclick: () => org.exportDialog(sel, n) },
+    has("ai") ? { label: "Run through a workflow…", icon: "play", onclick: () => org.runDialog(sel) } : null,
     { label: "Send to Eagle…", icon: "send", onclick: () => org.sendToEagle(sel, n) },
     lib.recipes != null ? { label: n > 1 ? "Save as recipes" : "Save as recipe", icon: "save", onclick: () => saveAsRecipes(sel, n, pageCtx) } : null,
     has("illustrations") ? { label: "Set the artist…", icon: "person", onclick: () => org.artistDialog(sel, n) } : null,
@@ -1500,6 +1501,7 @@ function tileMenu(e, item) {
     { label: "Add to an album…", icon: "album", onclick: () => org.albumDialog(sel, n) },
     { label: "Move…", icon: "move", onclick: () => org.moveDialog(sel, n, state.folders, { at: state.folder, after: clearSel }) },
     { label: "Export…", icon: "save", onclick: () => org.exportDialog(sel, n) },
+    has("ai") && !(one && item.kind === "video") ? { label: "Run through a workflow…", icon: "play", onclick: () => org.runDialog(sel) } : null,
     null,
     { label: "Delete", icon: "trash", hint: "Del", danger: true, onclick: async () => { if (await org.trashFiles(sel)) clearSel(); } },
   ];

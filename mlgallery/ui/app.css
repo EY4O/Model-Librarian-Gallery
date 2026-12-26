@@ -459,6 +459,18 @@ a.btn { text-decoration: none; }
 .tl-stack > span:first-child { border-radius: 4px 4px 0 0; }
 .fam { display: inline-block; margin-right: 8px; padding: 0 5px; border: 1px solid; border-radius: 4px; font-size: 10px; font-weight: 700; letter-spacing: .3px; vertical-align: 1px; }
 
+/* ---------------------------------------------------------------- run through a workflow */
+.run-list { display: flex; flex-direction: column; gap: 4px; max-height: min(46vh, 420px); overflow-y: auto; margin-bottom: 12px; }
+.run-list ~ .field-row { margin-bottom: 8px; }
+.run-list ~ .dialog-text { max-width: none; margin: 12px 0 0; }
+.run-wf { display: grid; grid-template-columns: auto 56px minmax(0, 1fr); align-items: center; gap: 12px; padding: 7px 10px; border: 1px solid transparent; border-radius: 10px; cursor: pointer; }
+.run-wf:hover { background: #2d2b28; }
+.run-wf:has(input:checked) { border-color: var(--accent); background: #2d2b28; }
+.run-wf img { width: 56px; height: 56px; border-radius: 7px; object-fit: cover; background: var(--control); }
+.run-wf > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.run-of { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.run-text { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------------------------------------------------------------- tags */
 .tg-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 26px; padding: 8px 0; background: var(--bg); color: var(--dim); font-size: 12.5px; }
 .tg-bar .btn { margin: 0; }

@@ -226,6 +226,8 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/watching", watching)
     r.add_post("/api/drag", drag_out)
     r.add_post("/api/copy", copy_out)
+    r.add_get("/api/runs", runs_list)
+    r.add_post("/api/runs", runs_queue)
     r.add_get("/api/thumb/{id}", thumb)
     r.add_get("/api/file/{id}", original)
     r.add_get("/sw.js", service_worker)
@@ -1782,6 +1784,47 @@ async def queue_variations(request):
     except comfy.ComfyError as ex:
         return _err(str(ex), 502 if "ComfyUI" in str(ex) and "seed" not in str(ex) else 422)
     return web.json_response({"queued": len(ids), "ids": ids})
+
+
+async def runs_list(request):
+    """The workflows you've used that start from a picture (runs.py), where ComfyUI is, and how many go at a time."""
+    from . import runs
+    lib = _lib(request)
+    got = await asyncio.to_thread(runs.workflows, lib.db)
+    return web.json_response({**got, "most": runs.MOST, "comfy": lib.settings.get("comfy_url") or ""})
+
+
+async def runs_queue(request):
+    """{selection, workflow: the file it's from, node, seeds: "new"|"same", check}: each picture through that workflow. With
+    check, nothing is sent: {n: pictures that would be, left: videos and files not here}."""
+    from . import comfy, metadata, runs
+    lib, b = _lib(request), await _body(request)
+    ids = await _ids(request, b)
+
+    def where():
+        with lib.db.read() as c:
+            ok = {r[0] for r in c.execute("SELECT f.id FROM files f JOIN folders d ON d.id=f.folder_id WHERE d.online=1 AND f.missing=0 AND f.kind='image'")} & set(ids)
+        if b.get("check"):
+            return len(ok)
+        return [p for p in (lib.file_path(i) for i in ids if i in ok) if p and os.path.isfile(p)]
+    paths = await asyncio.to_thread(where)
+    if b.get("check"):
+        return web.json_response({"n": paths, "left": len(ids) - paths})
+    if not paths:
+        return _err("None of those is a picture that's reachable right now.", 422)
+    if len(paths) > runs.MOST:
+        return _err(f"That's {len(paths):,} pictures: up to {runs.MOST} go at a time.", 422)
+    try:
+        got = await asyncio.to_thread(metadata.workflow, lib.db, int(b.get("workflow")))
+    except (TypeError, ValueError):
+        return _err("workflow: a file's id", 400)
+    if not isinstance(got, dict) or not runs.loaders(got.get("prompt")):
+        return _err("That workflow doesn't start from a picture.", 422)
+    try:
+        done = await runs.run(lib.settings.get("comfy_url"), got, str(b.get("node")), paths, "same" if b.get("seeds") == "same" else "new")
+    except comfy.ComfyError as ex:
+        return _err(str(ex), 502)
+    return web.json_response({"queued": len(done), "ids": done})
 
 
 async def video_strip(request):
