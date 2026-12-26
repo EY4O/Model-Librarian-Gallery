@@ -31,7 +31,7 @@ def count(db) -> dict:
     those in the Trash or gone; those on a drive that isn't connected do count)."""
     out: dict = {"checkpoint": {}, "lora": {}}
     uses = "FROM uses u JOIN files f ON f.id=u.file_id WHERE f.missing=0 AND u.kind IN ('checkpoint', 'unet', 'lora')"
-    with db.read() as c:
+    with db.hide(), db.read() as c:  # (never what's Private, shown or not)
         for r in c.execute(f"SELECT u.kind, COALESCE(u.file, u.name) AS file, COUNT(DISTINCT u.file_id) AS n, MAX(f.shot) AS last {uses} GROUP BY u.kind, 2"):
             key = stem(r["file"]).lower()
             if key:

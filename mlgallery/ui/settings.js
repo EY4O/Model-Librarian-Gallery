@@ -2,6 +2,7 @@
 
 import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, lib, modal, plural, progressBar, toast } from "./util.js";
 import { dialog, done } from "./organize.js";
+import { privateCard } from "./private.js";
 import { qrSvg } from "./qr.js";
 
 const field = (label, control, note) => h("div.set-row", {}, h("label.set-label", {}, label), h("div.set-control", {}, control, note ? h("p.note", {}, note) : null));
@@ -98,6 +99,7 @@ export async function renderSettings(root, ctx) {
           h("button.btn.small", { type: "button", onclick: () => ctx.removeFolder(f) }, "Remove"))))) : h("p.st-none", {}, "No folders yet."),
       field("Eagle libraries", h("label.check", { for: "set-eagle" }, eagle, " Leave them out (recommended)"), "Eagle manages the files in its *.library folders; the Gallery doesn't index or touch them.")),
     has("illustrations") || has("ai") ? downloads(s, inbox, () => renderSettings(root, ctx)) : null,
+    privateCard(() => renderSettings(root, ctx)),
     phones(remote, () => renderSettings(root, ctx)),
     background(s, save),
     h("section.st-card.set", { "aria-label": "Thumbnails and videos" },

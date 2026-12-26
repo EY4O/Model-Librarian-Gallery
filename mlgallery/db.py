@@ -5,6 +5,8 @@ The connections are kept a few seconds and used again: opening one took longer t
 """
 from __future__ import annotations
 
+import contextvars
+import functools
 import os
 import sqlite3
 import threading
@@ -347,8 +349,31 @@ MIGRATIONS = [
     UPDATE files SET dated=0 WHERE taken IS NULL AND ext IN ('.jpg', '.jpeg', '.heic', '.heif', '.mov', '.mp4');
     UPDATE files SET meta=0 WHERE id IN (SELECT file_id FROM generations WHERE source='a1111' AND steps IS NULL AND sampler IS NULL);
     """,
+    # 22: what's Private (private.py): folders by their path, albums and tags by name
+    """
+    CREATE TABLE private (
+        kind TEXT NOT NULL,                       -- folder, album, tag
+        name TEXT NOT NULL COLLATE NOCASE,
+        at REAL NOT NULL,
+        PRIMARY KEY (kind, name)
+    );
+    """,
 ]
+_hide = contextvars.ContextVar("mlg-hide", default=False)  # is what's Private left out of what's read here (Database.hide)?
 CACHE = 256  # cached query results kept (each tied to the index as it was)
+
+
+def whole(fn):
+    """Work that goes by the whole index, whoever asked for it: which files is settled by then, and a free name, a file that's
+    there already or a record it once had counts though it's Private (else it would be written over, or made anew)."""
+    @functools.wraps(fn)
+    def run(*a, **k):
+        was = _hide.set(False)
+        try:
+            return fn(*a, **k)
+        finally:
+            _hide.reset(was)
+    return run
 
 
 class NewerLibrary(RuntimeError):
@@ -393,6 +418,8 @@ class Database:
         self.path = path
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self._kept: list[Connection] = []
+        self._veiled: list[Connection] = []   # (those that leave what's Private out: private.look)
+        self.private = False                  # is anything Private? (private.refresh)
         self._kept_lock = threading.Lock()
         self._round = 0                 # goes up when the kept ones are of no more use (_drop)
         self._used = time.monotonic()
@@ -408,6 +435,7 @@ class Database:
         try:
             c.execute("PRAGMA journal_mode=WAL")
             self._migrate(c)
+            self.private = c.execute("SELECT 1 FROM private LIMIT 1").fetchone() is not None
         finally:
             c.close()
 
@@ -425,17 +453,32 @@ class Database:
         c.create_function("fold", 1, fold, deterministic=True)      # (É and é alike)
         return c
 
+    @contextmanager
+    def hide(self, on: bool = True):
+        """What's read inside this (and in the threads asyncio.to_thread starts from it) leaves out what's Private, or (False)
+        doesn't. The Gallery's own work goes by the whole index; a page's requests are put in here (server._run)."""
+        was = _hide.set(bool(on))
+        try:
+            yield
+        finally:
+            _hide.reset(was)
+
+    @property
+    def hiding(self) -> bool:
+        return self.private and _hide.get()
+
     def cached_lazy(self, key, fn):
         """For the big counts (Statistics, characters, duplicates): the last result at once, even if the index has
         changed since, while a fresh one is worked out in the background for next time. Only the very first
         call waits. -> (result, fresh)"""
+        key = (self.hiding, key)
         v, mine = self.version, self.changes
         with self._cache_lock:
             hit = self._lazy.get(key)
             stale = hit is not None and hit[0] != v
             if stale and key not in self._refreshing:
                 self._refreshing.add(key)
-                threading.Thread(target=self._refresh, args=(key, fn), daemon=True).start()
+                threading.Thread(target=contextvars.copy_context().run, args=(self._refresh, key, fn), daemon=True).start()
         if hit is None:
             out = fn()
             with self._cache_lock:
@@ -452,6 +495,7 @@ class Database:
 
     def warm(self, key, fn) -> bool:
         """cached_lazy's result worked out ahead, here and now, unless it's there and up to date. -> whether it was."""
+        key = (self.hiding, key)
         with self._cache_lock:
             hit = self._lazy.get(key)
             if (hit is not None and hit[0] == self.version) or key in self._refreshing:
@@ -473,6 +517,7 @@ class Database:
 
     def cached(self, key, fn):
         """fn()'s result, reused until the next write (each write makes every cached result stale)."""
+        key = (self.hiding, key)
         v = self.version
         with self._cache_lock:
             hit = self._cache.get(key)
@@ -523,23 +568,25 @@ class Database:
         return True
 
     # ---------------------------------------------------------------- the connections
-    def _take(self) -> Connection:
+    def _take(self, veiled: bool = False) -> Connection:
+        kept = self._veiled if veiled else self._kept
         with self._kept_lock:
             self._used = time.monotonic()
-            if self._kept:
-                return self._kept.pop()
+            if kept:
+                return kept.pop()
             n = self._round
         c = self.connect()
         c.round = n
         return c
 
-    def _give(self, c: Connection, ok: bool = True, wrote: bool = False) -> None:
+    def _give(self, c: Connection, ok: bool = True, wrote: bool = False, veiled: bool = False) -> None:
         """Done with it. ok: False after an error of the index's (its drive gone, say): the next one opens it anew."""
+        kept = self._veiled if veiled else self._kept
         try:
             for cur in list(c.cursors):
                 cur.close()
             if c.in_transaction:
-                c.execute("ROLLBACK")
+                c.execute("COMMIT" if veiled and ok else "ROLLBACK")  # (veiled: only its own list of what's Private was written)
         except sqlite3.Error:
             ok = False
         if not ok:
@@ -547,9 +594,9 @@ class Database:
         with self._kept_lock:
             self._used = time.monotonic()
             self._wrote = self._wrote or wrote
-            keep = ok and not self._closed and c.round == self._round and len(self._kept) < KEPT
+            keep = ok and not self._closed and c.round == self._round and len(kept) < KEPT
             if keep:
-                self._kept.append(c)
+                kept.append(c)
                 if not self._tidying:
                     self._tidying = True
                     threading.Thread(target=self._tidy, name="index-tidy", daemon=True).start()
@@ -560,7 +607,9 @@ class Database:
         """The kept connections closed, and those in use once they're done with."""
         with self._kept_lock:
             self._round += 1
-            was, self._kept = self._kept, []
+            was = [*self._kept, *self._veiled]
+            self._kept.clear()
+            self._veiled.clear()
         for c in was:
             _shut(c)
 
@@ -572,7 +621,7 @@ class Database:
             time.sleep(TIDY)
             with self._kept_lock:
                 idle = time.monotonic() - self._used > UNUSED
-                if idle or not self._kept:
+                if idle or not (self._kept or self._veiled):
                     self._tidying = False
                     break
                 wrote, self._wrote = self._wrote, False
@@ -618,14 +667,19 @@ class Database:
 
     @contextmanager
     def read(self):
-        c, ok = self._take(), True
+        """A connection to read on. Where what's Private is out of sight (hiding), its tables are seen without it."""
+        veiled = self.hiding
+        c, ok = self._take(veiled), True
         try:
+            if veiled:
+                from . import private
+                private.look(c)
             yield c
         except sqlite3.DatabaseError:
             ok = False
             raise
         finally:
-            self._give(c, ok)
+            self._give(c, ok, veiled=veiled)
 
 
 def _shut(c: sqlite3.Connection) -> None:

@@ -17,7 +17,8 @@ from __future__ import annotations
 import json
 import os
 
-from . import fileops, inuse, moves, scan, watch
+from . import fileops, inuse, moves, private, scan, watch
+from .db import whole
 from .fileops import OpError
 
 BAD = set('<>:"/\\|?*')
@@ -118,6 +119,7 @@ def _done(db, c, folders) -> None:
 
 
 # ---------------------------------------------------------------- new folder
+@whole
 def make(db, fid: int, parent: str, name: str) -> dict:
     """A new, empty folder in library folder fid (inside parent, "" for its top). -> {op, rel}"""
     name = check_name(name)
@@ -141,6 +143,7 @@ def make(db, fid: int, parent: str, name: str) -> dict:
 
 
 # ---------------------------------------------------------------- rename and move
+@whole
 def rename(db, fid: int, rel: str, name: str) -> dict:
     """A folder inside library folder fid, renamed. -> {op, rel}"""
     name = check_name(name)
@@ -152,6 +155,7 @@ def rename(db, fid: int, rel: str, name: str) -> dict:
     return _relocate(db, d, rel, d, _join(_parent(rel), name), "rename")
 
 
+@whole
 def move(db, fid: int, rel: str, to_fid: int, to_parent: str) -> dict:
     """A folder inside library folder fid, with everything in it, into another folder (to_parent of library folder
     to_fid, "" for its top). -> {op, rel}"""
@@ -194,7 +198,7 @@ def _relocate(db, d: dict, rel: str, t: dict, to: str, how: str, *, record: bool
     except OSError as ex:
         raise OpError(f"Windows wouldn't {'rename' if how == 'rename' else 'move'} it (is a file in it open in another program?): {ex.strerror or ex}")
     try:
-        _shift(db, d["id"], rel, t["id"], to, exact)
+        _shift(db, d["id"], rel, t["id"], to, exact, (src, dst))
     except Exception:
         wait(moves.rename, dst, src)  # the index wouldn't follow: the folder goes back, so the two agree
         raise
@@ -209,8 +213,9 @@ def _relocate(db, d: dict, rel: str, t: dict, to: str, how: str, *, record: bool
     return {"op": op, "rel": to}
 
 
-def _shift(db, fid: int, rel: str, to_fid: int, to: str, exact: bool = False) -> None:
-    """The index follows a folder: every file (and empty folder) under fid/rel to to_fid/to. exact: see _twins."""
+def _shift(db, fid: int, rel: str, to_fid: int, to: str, exact: bool = False, paths: tuple[str, str] | None = None) -> None:
+    """The index follows a folder: every file (and empty folder) under fid/rel to to_fid/to, and what's Private there
+    (paths: it was, and is). exact: see _twins."""
     under, at = _under(rel, exact)
     n = len(rel) + 1  # (substr from here: "/" and what's after it)
     with db.write() as c:
@@ -223,6 +228,8 @@ def _shift(db, fid: int, rel: str, to_fid: int, to: str, exact: bool = False) ->
         moved = [r[0] for r in c.execute(f"SELECT rel FROM dirs WHERE folder_id=? AND (rel=?{'' if exact else ' COLLATE NOCASE'} OR {under})", (fid, rel, at))]
         c.executemany("DELETE FROM dirs WHERE folder_id=? AND rel=?", [(fid, r) for r in moved])
         c.executemany("INSERT OR IGNORE INTO dirs (folder_id, rel) VALUES (?, ?)", [(to_fid, to + r[len(rel):]) for r in moved])
+        if paths:
+            private.moved(c, *paths)
         _done(db, c, {fid, to_fid})
 
 
@@ -245,6 +252,7 @@ def _inside(full: str):
     yield full, files
 
 
+@whole
 def delete(db, fid: int, rel: str) -> dict:
     """A folder inside library folder fid: its files to the Trash, then the folders left empty removed.
     -> {op, trashed, failed, kept (files left: ones the Gallery doesn't show, or that couldn't go), gone (the folder is)}"""
@@ -289,6 +297,7 @@ def delete(db, fid: int, rel: str) -> dict:
 
 
 # ---------------------------------------------------------------- copy in (dropped from Explorer)
+@whole
 def copy_dir(db, fid: int, parent: str, name: str, fresh: bool) -> dict:
     """A folder for a dropped folder's files: fresh, a new one ("name (2)" if name is taken), else name as it is (made
     if it isn't there). -> {rel, made}"""
@@ -317,6 +326,7 @@ def copy_dir(db, fid: int, parent: str, name: str, fresh: bool) -> dict:
     return {"rel": rel, "made": made}
 
 
+@whole
 def copy_target(db, fid: int, sub: str, name: str) -> dict:
     """Where a dropped file is written while it comes: {folder, sub, name, dir, tmp}."""
     name = check_name(os.path.basename(str(name or "").replace("\\", "/")), "file")
@@ -339,6 +349,7 @@ def copy_target(db, fid: int, sub: str, name: str) -> dict:
     return {"folder": d, "sub": sub, "name": name, "dir": folder, "tmp": tmp}
 
 
+@whole
 def copy_finish(db, target: dict, mtime, skip_eagle: bool = True) -> dict:
     """A dropped file that has all come: under its name (or a free one) there, its date modified kept, and in the index.
     -> {id, rel, name}"""
@@ -372,6 +383,7 @@ def copy_finish(db, target: dict, mtime, skip_eagle: bool = True) -> dict:
     return {"id": r[0] if r else None, "rel": rel, "name": name}
 
 
+@whole
 def copy_done(db, fid: int, ids: list, dirs: list, into: str) -> dict:
     """The files of one drop, copied in: a History step, whose Undo sends them to the Trash. -> {op}"""
     ids = [int(i) for i in ids or [] if i is not None]
@@ -384,6 +396,7 @@ def copy_done(db, fid: int, ids: list, dirs: list, into: str) -> dict:
 
 
 # ---------------------------------------------------------------- undo
+@whole
 def undo(db, kind: str, data, op_id: int = 0) -> dict:
     """Undo one of the steps above (fileops.undo hands them here). -> {undone, failed}"""
     with db.read() as c:

@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.44.0** — **Private**: keep a folder, an album or a tag out of sight until you ask for it, in the grid, search, Statistics, History and on your phone. Ctrl+Shift+P shows it and hides it again. It's out of sight, not encrypted: the files stay where they are.
 - **1.43.2** — Fixes: a rating follows its picture to another library folder when another file took its name at the same time, a picture's record always says what its file holds, and what a cut-short backup left behind is cleared away.
 - **1.43.1** — Fixes: when the index is damaged or missing the Gallery opens and asks about a backup (it didn't start), and putting one back works; ratings stay with their pictures when one is deleted and the rest renumbered while the Gallery is open, and when several are replaced by better versions.
 - **1.43.0** — **Run through a workflow**: pick up to 50 pictures and queue them all in ComfyUI through a workflow you've used that starts from a picture (an upscale, an image to video).

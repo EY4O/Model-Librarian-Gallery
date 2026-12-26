@@ -15,7 +15,8 @@ import re
 import threading
 import time
 
-from . import credits, fileops, inuse, log, scan
+from . import credits, fileops, inuse, log, private, scan
+from .db import whole
 
 LISTED = 2000          # downloads listed at most, newest first
 EXT_FOLDER = "Model Librarian Gallery"  # Downloads\<this>: where the Chrome extension saves, each picture with its note
@@ -316,6 +317,8 @@ class Inbox:
         except ValueError:
             last = None
         ok = last and c.execute("SELECT 1 FROM folders WHERE id=?", (last.get("folder"),)).fetchone()
+        if ok and self.lib.db.hiding and private.hides_dir(c, last["folder"], last.get("sub") or ""):
+            return None
         return last if ok else None
 
     def _suggest(self, c, aid: int | None, artist: str | None, last: dict | None) -> dict | None:
@@ -389,7 +392,7 @@ class Inbox:
                 failed += [{"key": e["key"], "name": e["name"], "error": why} for e in es]
         # a download that's the same as a file the index has lost track of (deleted, or on a drive that isn't there) takes
         # over that file's record, ratings and all: undoing it must give the record back as it was now, not delete it
-        with db.read() as c:
+        with db.hide(False), db.read() as c:  # (a Private one's record too)
             newest = c.execute("SELECT COALESCE(MAX(id), 0) FROM files").fetchone()[0]
             before, wait = {}, inuse.Patience()
             for g, (d, sub, dest) in dests.items():
@@ -595,6 +598,7 @@ def _apply_note(c, fid: int, note: dict) -> tuple[list[str], bool]:
     return added, noted
 
 
+@whole
 def undo(db, data) -> dict:
     """A filing undone: each download back where it was (under a free name, if that's taken now), out of the index."""
     with db.read() as c:

@@ -22,6 +22,7 @@ import stat
 import time
 
 from . import inuse, moves, scan, stacks
+from .db import whole
 
 TRASH = ".mlg-trash"
 MAX_ITEMS = 20000
@@ -218,6 +219,7 @@ def _touched(items) -> set[int]:
     return out
 
 
+@whole
 def plan_move(db, ids: list[int], dest_folder: int, sub: str = "") -> dict:
     """What a move would do, before anything happens."""
     sub = _clean_sub(sub)
@@ -280,6 +282,7 @@ def _clean_sub(sub: str) -> str:
     return "/".join(out)
 
 
+@whole
 def move(db, ids, dest_folder: int, sub: str = "") -> dict:
     plan = plan_move(db, ids, dest_folder, sub)
     if not plan["count"]:
@@ -326,6 +329,7 @@ def move(db, ids, dest_folder: int, sub: str = "") -> dict:
 
 
 # ---------------------------------------------------------------- the Trash
+@whole
 def trash(db, ids) -> dict:
     """Into the Gallery's Trash (the folder's .mlg-trash, same drive: instant). A Live Photo goes whole: its video
     first, and if that can't go (in use), the photo stays too."""
@@ -408,6 +412,7 @@ def _mark_restored(db, items: list[dict]) -> None:
                 refresh_search(c, it["id"])
 
 
+@whole
 def restore(db, ids, *, as_op: bool = True) -> dict:
     """Back where they were (or beside it, " (2)", if something has taken the name meanwhile)."""
     done, failed = [], []
@@ -554,6 +559,7 @@ def _recount(c) -> None:
 
 
 # ---------------------------------------------------------------- undo
+@whole
 def put_back(db, items: list[dict], op_id: int) -> dict:
     """Undo for files that went to the Trash (and, with a folder's, its own step). Raises when none can come back."""
     ids = [it["id"] for it in items]
@@ -589,6 +595,7 @@ def put_back(db, items: list[dict], op_id: int) -> dict:
     return result
 
 
+@whole
 def undo(db, op_id: int) -> dict:
     with db.read() as c:
         op = c.execute("SELECT * FROM ops WHERE id=?", (int(op_id),)).fetchone()
@@ -685,9 +692,12 @@ def _about(data, most: int = 4) -> list[int]:
 
 
 def history(db, limit: int = 100) -> list[dict]:
+    """The last steps (without those about something Private, while that's out of sight)."""
+    from . import private
     with db.read() as c:
         out = []
-        for r in c.execute("SELECT id, at, kind, summary, undone, data FROM ops ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall():
+        for r in private.history(c, int(limit)) if db.hiding else \
+                c.execute("SELECT id, at, kind, summary, undone, data FROM ops ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall():
             undoable = r["kind"] != "empty" and not r["undone"]
             if undoable and r["kind"] == "edit":  # a replaced original sent to the Recycle Bin (by emptying the Trash) can't come back from here
                 data = json.loads(r["data"])

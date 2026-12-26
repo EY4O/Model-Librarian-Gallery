@@ -17,7 +17,8 @@ import threading
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, moves, pics, scan
+from . import fileops, moves, pics, private, scan
+from .db import whole
 from .fileops import OpError
 from .thumbs import _hidden, find_ffmpeg, key
 
@@ -94,6 +95,7 @@ def grab(ffmpeg: str, path: str, at: float) -> Image.Image:
     return im
 
 
+@whole
 def save_frame(lib, fid: int, at: float) -> dict:
     from . import metadata
     db = lib.db
@@ -142,5 +144,6 @@ def save_frame(lib, fid: int, at: float) -> dict:
     scan.index_files(db, {"id": r["folder_id"], "path": r["root"]}, [rel])
     with db.write() as c:
         new = c.execute("SELECT id FROM files WHERE folder_id=? AND rel=?", (r["folder_id"], rel)).fetchone()
+        private.like(c, r["id"], new and new[0])
         op = fileops.record(c, "edit", f"Saved a frame of {r['name']}", {"copy": new[0] if new else None})
     return {"op": op, "id": new[0] if new else None, "name": name}

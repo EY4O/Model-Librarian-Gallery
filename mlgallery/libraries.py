@@ -20,7 +20,7 @@ import sqlite3
 import time
 import uuid
 
-from . import APP_NAME, scan
+from . import APP_NAME, private, scan
 from .config import default_data_dir, write_atomic
 
 DATA = ".mlgallery"
@@ -152,6 +152,7 @@ def rebase(db, root: str) -> int:
                     taken.discard(_norm(f["path"]))
                     taken.add(_norm(new))
                     c.execute("UPDATE folders SET path=? WHERE id=?", (new, f["id"]))
+                    private.moved(c, f["path"], new)
                     moved += 1
     if info(root).get("root") != root:
         update_info(root, root=root)

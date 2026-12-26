@@ -12,6 +12,7 @@ import { swipeReview } from "./swipe.js";
 import { openCompare } from "./compare.js";
 import { renderDownloads } from "./downloads.js";
 import * as org from "./organize.js";
+import { applyPrivate, isPrivate, lockIcon, privateItem, privateNow, privateTurn, setUpPrivate, showPrivate } from "./private.js";
 import { renderSettings } from "./settings.js";
 import { renderRecipe, renderRecipes, saveAsRecipes } from "./recipes.js";
 import { editRules } from "./smart.js";
@@ -235,7 +236,7 @@ function renderSide() {
       oncontextmenu: (e) => { e.preventDefault(); lookMenu(e.currentTarget, "folder", f); }, ...folderDrop(f, "") },
       anyDirs ? twist(key, tree.kids.size > 0) : null,
       lookIcon(f, "folder"),
-      h("span.label", {}, baseName(f.path)),
+      h("span.label", {}, baseName(f.path)), lockIcon("folder", f.path),
       f.online ? h("span.n", {}, f.file_count.toLocaleString())
         : h("span.off", { title: "Not reachable right now (a drive that isn't plugged in?): its files are kept" }, "offline"),
       h("span.acts", {},
@@ -326,7 +327,7 @@ function dirRows(f, node, depth) {
       ondragstart: (e) => { draggingDir = { fid: f.id, rel: d.rel }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", d.rel); },
       ondragend: () => { draggingDir = null; },
       ...folderDrop(f, d.rel) },
-      twist(key, d.kids.size > 0), icon("folder"), h("span.label", {}, d.name), h("span.n", {}, d.n.toLocaleString())),
+      twist(key, d.kids.size > 0), icon("folder"), h("span.label", {}, d.name), lockIcon("folder", `${f.path}/${d.rel}`), h("span.n", {}, d.n.toLocaleString())),
       ...(d.kids.size && opened.has(key) ? dirRows(f, d, depth + 1) : [])];
   });
 }
@@ -348,9 +349,10 @@ function dirMenu(anchor, f, d) {
     { label: "Rename…", icon: "pen", onclick: () => renameDir(f, d) },
     { label: "Move to…", icon: "move", onclick: () => moveDirDialog(f, d) },
     { label: "Show in Explorer", icon: "explorer", onclick: reveal },
+    privateItem("folder", { folder: f.id, rel: d.rel }, `${f.path}/${d.rel}`, d.name),
     null,
     { label: "Delete…", icon: "trash", danger: true, onclick: () => deleteDir(f, d) },
-  ]);
+  ].filter((x) => x !== false));
 }
 
 // the sidebar (and the view) follows a folder that moved or was renamed: what was open stays open, under its new name
@@ -590,7 +592,7 @@ function albumRows(node, depth, nested, pre = "a") {  // (pre: the tree's own ke
       } },
       nested ? twist(key, n.kids.size > 0) : null,
       a ? lookIcon(a, a.query != null ? "filter" : "album") : icon("album"),
-      h("span.label", { title: a?.query != null ? `Smart folder: ${a.query}` : n.path }, n.name), h("span.n", {}, count.toLocaleString()),
+      h("span.label", { title: a?.query != null ? `Smart folder: ${a.query}` : n.path }, n.name), a?.query != null ? null : lockIcon("album", n.path), h("span.n", {}, count.toLocaleString()),
       h("span.acts", {},
         a?.query != null ? h("span.act", { "aria-hidden": "true", title: "Edit rules", onclick: (e) => { e.stopPropagation(); editSmart(a); } }, icon("filter")) : null,
         h("span.act", { "aria-hidden": "true", title: "Rename", onclick: async (e) => { e.stopPropagation(); a ? renameAlbum(a) : renameParent(n.path); } }, icon("tag")),
@@ -677,12 +679,15 @@ function moveToDialog(path) {
   });
 }
 
+const albumPrivate = (path) => [privateItem("album", { name: path }, path, leafName(path))].filter(Boolean);
+
 // right-click on a name that's only the parent of albums (an Eagle folder that held only folders, say)
 function parentMenu(anchor, path) {
   menu(anchor, [
     { label: "Rename…", icon: "pen", onclick: () => renameParent(path) },
     { label: "New album inside…", icon: "plus", onclick: () => newAlbumIn(path) },
     { label: "Move to…", icon: "move", onclick: () => moveToDialog(path) },
+    ...albumPrivate(path),
     null,
     { label: `Delete the ${plural(insideCount(path), "album")} inside`, icon: "remove", danger: true, onclick: () => deleteBranch(path) },
   ]);
@@ -723,11 +728,12 @@ function lookMenu(anchor, kind, it) {
     null,
     ...(kind === "folder"
       ? [...(it.online ? [{ label: "New folder…", icon: "plus", onclick: () => newDir(it, "") }] : []),
-        { label: "Look again", icon: "rescan", onclick: () => rescan(it) }, { label: "Show in Explorer", icon: "explorer", onclick: () => api(`/folders/${it.id}/reveal`, { method: "POST" }).catch((e) => toast(e.message, true)) }]
+        { label: "Look again", icon: "rescan", onclick: () => rescan(it) }, { label: "Show in Explorer", icon: "explorer", onclick: () => api(`/folders/${it.id}/reveal`, { method: "POST" }).catch((e) => toast(e.message, true)) },
+        ...[privateItem("folder", { folder: it.id, rel: "" }, it.path, name)].filter(Boolean)]
       : [{ label: "Rename…", icon: "pen", onclick: () => renameAlbum(it) },
         it.query != null ? { label: "Edit rules…", icon: "filter", onclick: () => editSmart(it) } : null,
         it.query == null ? { label: "New album inside…", icon: "plus", onclick: () => newAlbumIn(albumName(it.name)) } : null,
-        { label: "Move to…", icon: "move", onclick: () => moveToDialog(albumName(it.name)) }].filter(Boolean)),
+        { label: "Move to…", icon: "move", onclick: () => moveToDialog(albumName(it.name)) }, ...(it.query == null ? albumPrivate(albumName(it.name)) : [])].filter(Boolean)),
     null,
     kind === "folder" ? { label: `Remove ${name} from the library`, icon: "remove", danger: true, onclick: () => removeFolder(it) }
       : { label: it.query != null ? "Delete the smart folder" : insideCount(it.name) ? "Delete just this album" : "Delete the album", icon: "remove", danger: true, onclick: () => deleteAlbum(it) },
@@ -799,9 +805,10 @@ async function renameAlbum(a) {
 
 // an album goes (its files stay where they are): one History step, so the toast's Undo (or Ctrl+Z) brings it back
 async function deleteAlbum(a) {
+  const open = a.query == null && !!isPrivate("album", albumName(a.name));
   try {
     const r = await api(`/albums/${a.id}`, { method: "DELETE" });
-    org.done(r, `Deleted the album ${a.name}: its files stay where they are.`);
+    org.done(r, `Deleted the album ${a.name}: its files stay where they are${open ? ", and it doesn't keep them Private any more" : ""}.`);
   } catch (e) { toast(e.message, true); }
   loadAlbums();
 }
@@ -1542,6 +1549,7 @@ org.onChange(async (undone = false) => {
   else if (state.view === "downloads") renderDownloads(pageRoot, pageCtx);  // (filed, or a filing undone)
   else if (state.view === "tags") renderTags(pageRoot, pageCtx);
   else if (state.view === "artists") renderArtists(pageRoot, pageCtx);  // (one deleted, or brought back)
+  else if (state.view === "settings" && $("viewer").hidden && privateNow().shown !== hadPrivate) renderSettings(pageRoot, pageCtx);  // (what's Private shown: its list)
   else if (undone) {
     if (state.view === "duplicates") org.renderDuplicates(pageRoot);
     else if (state.view === "review") renderReview(pageRoot, pageCtx);
@@ -1550,9 +1558,19 @@ org.onChange(async (undone = false) => {
     else if (state.view === "artist") renderArtist(pageRoot, state.arg, pageCtx);
     else if (state.view === "stats") renderStats(pageRoot, pageCtx);
   }
+  hadPrivate = privateNow().shown;
   pollSoon();
   if (!$("viewer").hidden) refreshViewer();
 });
+let hadPrivate = false;
+// something made Private, out of sight at once: off what's on show, and out of the way back
+setUpPrivate({ away: () => {
+  if (state.view === "settings" || state.view === "tags") { trail.length = 0; showBack(); return; }
+  clearSearch();
+  pageCtx.gone("all");
+  trail.length = 0;
+  showBack();
+} });
 
 function draw() {
   const L = layout();
@@ -2963,8 +2981,10 @@ function cardsIn(cards) {
 
 async function poll() {
   clearTimeout(pollTimer);
+  const asked = privateTurn();
   try {
     const st = await api("/status");
+    applyPrivate(st.private, asked);
     lastStatus = st;
     const reading = !!(st.scanning || st.queued);
     if (reading !== wasReading) {  // (Indexing..., or that nothing was found: a view with nothing in it says which)
@@ -3025,6 +3045,7 @@ async function poll() {
 const pollSoon = () => { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 300); };
 
 // ---------------------------------------------------------------- wiring
+$("private-bar").onclick = () => showPrivate(false);
 $("add").onclick = (e) => menu(e.currentTarget, [
   { label: "Add a folder…", icon: "folder", onclick: addFolder },
   { label: "Import from a camera card…", icon: "restore", onclick: () => org.importDialog(state.folders) },
@@ -3211,7 +3232,7 @@ $("v-details").onclick = () => setDetails($("viewer").classList.contains("no-det
 function showHelp() {
   if (document.querySelector("dialog.help")) return;
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
-    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+C", "copy the files, to paste anywhere"], ["Ctrl+V", "paste pictures into the open folder"], ["Ctrl+Z", "undo the last change"], ["Alt+←", "back to where you were"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
+    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+C", "copy the files, to paste anywhere"], ["Ctrl+V", "paste pictures into the open folder"], ["Ctrl+Z", "undo the last change"], ["Alt+←", "back to where you were"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"], ["Ctrl+Shift+P", "show or hide what's Private"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
     ["Folders, albums, characters", [["Arrows, Home, End", "move between them"], ["A letter, or a few", "to a name that starts so"], ["Enter", "open"], ["F2", "rename a folder or an album"], ["Delete", "delete it (an album's files stay)"], ["Shift+F10", "its menu"]]],
     ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], [", .", "a video: a frame back, on"], ["Shift+S", "a video: save this frame"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
@@ -3252,6 +3273,13 @@ const trouble = (ex, at = "") => {
 addEventListener("error", (e) => trouble(e.error || e.message, `${e.filename}:${e.lineno}`));
 addEventListener("unhandledrejection", (e) => trouble(e.reason));
 
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {  // what's Private: shown, or away again (over anything that's open)
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat && (privateNow().shown || !document.querySelector("dialog[open], .swipe, .cmp"))) showPrivate(!privateNow().shown);
+  }
+}, true);
 document.addEventListener("keydown", (e) => {
   const inField = e.target.closest?.("input, select, textarea");
   if (e.key === "?" && !inField && !document.querySelector("dialog[open], .menu, .preview, .swipe, .cmp")) { e.preventDefault(); showHelp(); return; }

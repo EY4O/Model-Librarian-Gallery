@@ -425,6 +425,7 @@ def main(argv=None) -> int:
             def closing():
                 _save_window_place(hwnd_of(), pick["home"])
                 if icon and in_tray() and not window["quitting"]:  # into the tray: the Gallery keeps running
+                    lib.private_shown = False  # (out of sight again when it's opened)
                     threading.Thread(target=window["w"].hide, daemon=True).start()
                     if not window["told"]:
                         window["told"] = True

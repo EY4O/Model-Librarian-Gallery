@@ -18,6 +18,7 @@ import threading
 import time
 
 from . import dates, fileops, log, moves, scan
+from .db import whole
 from .thumbs import find_ffmpeg
 
 LAYOUTS = {"day": "%Y/%Y-%m-%d", "month": "%Y/%Y-%m", "none": ""}
@@ -126,6 +127,7 @@ def media(src: str, unread: list | None = None, other: dict | None = None, skipp
     return out
 
 
+@whole
 def plan(db, settings, src: str, layout: str, limit: int | None = None) -> dict:
     """What an import would do: {items: [{path, size, mtime, sub, fp}], count, size, already, example, unread: [{name, error}], other: {".cr3": n}, skipped: {"hidden": n, "empty": n}}."""
     if layout not in LAYOUTS:

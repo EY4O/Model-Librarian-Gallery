@@ -40,6 +40,7 @@ Everything Model Librarian Gallery does, in detail. New here? Start with the [RE
 
 - 🗂️ **Organise with Undo** — ratings, favourites, tags, albums, moving, renaming by a pattern (`{artist}_{date}_{n}`) and deleting many files at once; every change is in **History** and Ctrl+Z undoes it. Deleting goes to the Gallery's own Trash first.
 - 📁 **Folders from the sidebar** — right-click a folder for **New folder…**, and a subfolder for **Rename…**, **Move to…**, **Show in Explorer** and **Delete…** (its pictures go to the Trash); drag one folder onto another to move it. Every change is undoable.
+- 🔒 **Private** — right-click a folder, an album or a tag (on the Tags page) and choose **Make Private…**: its pictures leave every screen, search, Statistics, History and your phone, with whatever goes into it later. **Ctrl+Shift+P**, or **Settings → Private**, shows them on this PC, each marked with a lock, until you hide them again. It's out of sight, not locked: see [Private](#private).
 - 👤 **Characters and People** — a name plus its LoRA, trigger words or tags finds every image it's in; anything uncertain waits in **To review** for a yes or no (Z takes the last one back, and History has every run of answers). In a photo library they're People, tagged by hand.
 - 🖌️ **Artists and sources** — in a library for illustrations, who made each picture and where it's from: read from the file, the name a site gives its downloads (Pixiv, Danbooru, DeviantArt, X and more), where Windows says it was downloaded from, or an `Artists\<name>` folder; or typed by you, for one picture or many. An **Artists** list with a page for each (their other names on other sites make them one artist), and `artist:`, `site:`, `has:source` in the search.
 - ✂️ **Light editing** — flip, rotate and crop in the viewer (PNG, JPEG, WebP, HEIC, TIFF); the prompt, workflow and EXIF the file carries are kept, Save as copy keeps the original, or replace it (undoable).
@@ -156,6 +157,18 @@ Statistics count the files made in a range (7 days to all time): what they were 
 - **Save to the phone's photos** (1.18.0+, over Tailscale with HTTPS): the save button at the top of a picture, or **Save** for a selection (up to 20 at once), hands the file to the phone's share sheet: **Save Image** or **Save Video** on an iPhone or iPad, the gallery (or Photos) on Android. It's the file itself (a PNG keeps its prompt and workflow); HEIC and TIFF go as a full-size JPEG, with when and where they were taken. The phone only takes files from a page over HTTPS, so on home Wi-Fi there's no Save.
 - On a phone the library is big tiles with a bar at the bottom: **Library**, **Browse** (folders, smart folders, albums, artists, characters and the Trash), **Swipe** and **Search**. A tap opens a picture (swipe to the next, pinch or double-tap to zoom, pull down to close); a long press selects, to rate, favourite, tag, put in an album or a character, save, or delete. A picture's details show its tags, albums, characters, artist and note, to change there.
 - Settings, folders, moving and renaming files, bringing in Eagle and filing downloads stay on the PC.
+
+## Private
+
+A folder, an album or a tag you make Private is out of sight until you ask for it: a present you're planning, work for a client, anything you'd rather not have come up while someone looks on.
+
+- **What it covers:** its pictures, in the grid, search and its suggestions, Similar, Duplicates, Statistics, History, the Trash and the counts beside every folder and album; folders inside a Private folder and albums inside a Private album; and a tag, album, character or artist that only Private pictures have. Batches and covers show what's left. The counts Model Librarian gets leave them out too.
+- **It's out of sight, not locked.** The files stay where they are, not encrypted: Explorer and every other program show them as before, and anyone at this PC who opens the Gallery can press Show. For something that has to be secret, use an encrypted drive.
+- **Showing it:** Ctrl+Shift+P, or **Settings → Private**. The sidebar says **Private is showing** for as long as it is. It's hidden again when you say so, when you close the window (into the tray too) and each time the Gallery starts. Phones and tablets never show it.
+- **It stays Private** when you rename or move the folder, album or tag in the Gallery, and when you rename the folder in Explorer and its pictures are found again there. A tag merged with a Private one is Private. A picture you take out of the folder or album, or take the tag off, is in sight again; an edited copy of a Private picture is Private as well, as long as it's in the same folder, album or tag.
+- New pictures are Private only if they arrive in a Private folder. ComfyUI saves where it always did.
+- **While it's hidden** nothing you do to other pictures touches it. Deleting a folder that has something Private in it asks you to show it first, and emptying the Trash leaves what's Private there.
+- **Not covered:** recipes and characters, which are lists shared with Model Librarian; copies you exported; sidecar files beside the pictures; and the Gallery's own data folder (its index, thumbnails and backups). A smart folder or album can't be Private itself: make what it looks for Private.
 
 ## Safety
 

@@ -17,7 +17,7 @@ import time
 from aiohttp import web
 
 from . import APP_NAME, VERSION
-from . import inuse, log, remote, search, tailnet
+from . import inuse, log, private, remote, search, tailnet
 from .library import Library
 from .update import Updater
 
@@ -44,6 +44,7 @@ DEVICES = web.AppKey("devices", remote.Devices)
 EXPORT = web.AppKey("export", object)  # the export running (export.Job), one at a time
 IMPORT = web.AppKey("import", object)  # the import from a card running (cardimport.Job), one at a time
 REMOTE = web.AppKey("remote", dict)        # Phone and tablet: {runner: the server's, for its sites to join; sites: those listening; mode, ts, https...}
+AWAY = web.RequestKey("away", bool) if hasattr(web, "RequestKey") else "away"  # what's Private is out of sight for this request
 WHO = web.RequestKey("tailnet", dict) if hasattr(web, "RequestKey") else "tailnet"  # a device over Tailscale: its account and name
 CLIP = web.AppKey("clipboard", object)    # clip.put: what the Windows clipboard gets; None where the Gallery isn't on your desktop
 DRAG = web.AppKey("drag_files", object)   # the window's own file drag (out to Explorer, the desktop, ComfyUI); None in a browser
@@ -86,6 +87,9 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/remote/rename", remote_rename)
     r.add_static("/ui/", UI_DIR, show_index=False)
     r.add_get("/api/status", status)
+    r.add_get("/api/private", private_get)
+    r.add_post("/api/private", private_show)
+    r.add_post("/api/private/change", private_change)
     r.add_post("/api/library/kind", library_kind)
     r.add_get("/api/folders", folders)
     r.add_post("/api/folders", add_folder)
@@ -376,9 +380,76 @@ def _asked(request) -> str:
     return f"{request.method} {route.canonical if route else 'somewhere'}"
 
 
+def _away(request) -> bool:
+    """Is what's Private out of sight here? On a phone or tablet always; on this PC until you ask for it."""
+    lib = _lib(request)
+    return lib.db.private and not (_is_local(request) and lib.private_shown)
+
+
+# a request that names one thing by its id: what the id in its address, or in what it sends, is of
+_PRIVATE_IN_PATH = (("id", ("/api/file/", "/api/thumb/"), "files"), ("fid", ("/api/folders/",), "folders"), ("aid", ("/api/albums/",), "albums"),
+                    ("aid", ("/api/artists/",), "artists"), ("cid", ("/api/characters/",), "characters"), ("oid", ("/api/ops/",), "ops"))
+_PRIVATE_IN_BODY = {"/api/sort": ("file", "files"), "/api/sort/undo": ("file", "files"), "/api/characters/{cid}/review": ("files", "files"),
+                    "/api/runs": ("workflow", "files"), "/api/albums/delete": ("ids", "albums"), "/api/duplicates/keep": ("ids", "files")}
+_PRIVATE_BY_NAME = {"/api/tags/change", "/api/albums/move", "/api/folders/{fid}/dirs/rename", "/api/folders/{fid}/dirs/move", "/api/folders/{fid}/dirs/delete"}
+_FIRST = "There's something Private in it. Show what's Private first (Settings, Private), then try again."
+
+
+async def _not_that(request) -> web.Response | None:
+    """The answer to a request for something out of sight: not found, as for what isn't there. (Lists need nothing here:
+    what they're read from has nothing Private in it. See private.py.)"""
+    route = request.match_info.route.resource
+    path = route.canonical if route else ""
+    if not path.startswith("/api/"):
+        return None
+    ids = [(kind, request.match_info[p]) for p, starts, kind in _PRIVATE_IN_PATH if p in request.match_info and path.startswith(starts)]
+    b = await _body(request) if request.method == "POST" and (path in _PRIVATE_IN_BODY or path in _PRIVATE_BY_NAME) else {}
+    if path in _PRIVATE_IN_BODY:
+        key, kind = _PRIVATE_IN_BODY[path]
+        v = b.get(key)
+        ids += [(kind, i) for i in (v if isinstance(v, list) else [v])]
+    ids = [(kind, int(i)) for kind, i in ids if isinstance(i, int) or isinstance(i, str) and i.isdecimal() and len(i) < 19]
+    if not ids and not b:
+        return None
+    db = _lib(request).db
+
+    def ask() -> web.Response | None:
+        with db.read() as c:
+            if not db.hiding:  # (taken out of Private this very moment)
+                return None
+            for kind, i in ids:
+                if kind == "ops":
+                    op = c.execute("SELECT kind, summary, data FROM ops WHERE id=?", (i,)).fetchone()
+                    gone = op and private.hides_op(c, op["kind"], op["summary"], json.loads(op["data"]))
+                else:
+                    gone = private.hides_file(c, i) if kind == "files" else private.hides(c, kind, i)
+                if gone:
+                    return _err("not found", 404)
+            if path == "/api/tags/change" and isinstance(b.get("names"), list) and private.hides_names(c, "tag", b["names"]):
+                return _err("That tag isn't there any more.", 409)
+            if path == "/api/albums/move" and private.hides_names(c, "album", [b.get("path")]):
+                return _err("not found", 404)
+            if path.startswith("/api/folders/{fid}"):
+                fid = next((i for kind, i in ids if kind == "folders"), 0)
+                if path in _PRIVATE_BY_NAME and private.hides_dir(c, fid, str(b.get("rel") or "")):
+                    return _err("That folder isn't there any more.", 422)
+                if (path.endswith("/dirs/delete") and private.holds(c, fid, str(b.get("rel") or ""))
+                        or path == "/api/folders/{fid}" and request.method == "DELETE" and private.holds(c, fid)):
+                    return _err(_FIRST, 409)
+        return None
+    return await asyncio.to_thread(ask)
+
+
 async def _run(request: web.Request, handler):
+    """Every request that's let in goes through here: with what's Private left out of all it reads, unless it's shown."""
+    away = request[AWAY] = _away(request)
+    with _lib(request).db.hide(away):
+        return await _answer(request, handler)
+
+
+async def _answer(request: web.Request, handler):
     try:
-        resp = await handler(request)
+        resp = (await _not_that(request) if request[AWAY] else None) or await handler(request)
     except (ValueError, TypeError, OverflowError, sqlite3.IntegrityError) as ex:
         if not request.path.startswith("/api/"):
             raise
@@ -407,6 +478,7 @@ async def index(request: web.Request):
         return await phone_page(request)  # (a paired device: the phone layout)
     if not _same(request.query.get("t", ""), request.app[TOKEN]):
         return web.Response(text=f"<!doctype html><title>{APP_NAME}</title><p>Open the Gallery from its own window.", content_type="text/html", status=403)
+    request.app[LIB].private_shown = False  # (opened anew: out of sight again)
     with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
         html = f.read()
     html = html.replace("{{TOKEN}}", request.app[TOKEN]).replace("{{VERSION}}", VERSION).replace("{{APP}}", APP_NAME)
@@ -787,8 +859,35 @@ async def status(request):
     from . import cardimport
     st["cards"] = [c["drive"] for c in await asyncio.to_thread(cardimport.cards)]  # (a camera card put in: offered for importing)
     st["clipboard"] = bool(request.app[CLIP])
+    if _is_local(request):
+        st["private"] = {"on": _lib(request).db.private, "shown": _lib(request).private_shown}
     st["native_drag"] = bool(request.app[DRAG])  # (the window can drag files out: in a browser, it can't)
     return web.json_response(st)
+
+
+async def private_get(request):
+    """What's Private (private.py): {on, shown, items}, the items only while it's shown."""
+    lib = _lib(request)
+    shown = lib.private_shown
+    return web.json_response({"on": lib.db.private, "shown": shown, "items": await asyncio.to_thread(private.listing, lib) if shown else []})
+
+
+async def private_show(request):
+    """{show}: what's Private is shown in this window, or out of sight again. (Never on a phone or tablet.)"""
+    lib = _lib(request)
+    lib.private_shown = (await _body(request)).get("show") is True
+    return web.json_response({"on": lib.db.private, "shown": lib.private_shown})
+
+
+async def private_change(request):
+    """{kind: folder | album | tag, on, name, or for a folder folder: its library folder and rel, check}: Private, or not any
+    more. check: only how many files that is. -> {kind, name, n}"""
+    b = await _body(request)
+    try:
+        return web.json_response(await asyncio.to_thread(private.change, _lib(request), b.get("kind"), b.get("on") is not False, b.get("name"), b.get("folder"),
+                                                         b.get("rel"), b.get("check") is True))
+    except (ValueError, TypeError) as ex:
+        return _err(str(ex), 422)
 
 
 async def watching(request):
@@ -1496,7 +1595,7 @@ async def bulk_op(request, b):
     lib = _lib(request)
     if b.get("action") == "character" and isinstance(b.get("value"), str) and b["value"].strip():  # a new name: made first
         def known():
-            with lib.db.read() as c:
+            with lib.db.hide(False), lib.db.read() as c:
                 return chars.find(c, b["value"])
         if not await asyncio.to_thread(known):
             try:

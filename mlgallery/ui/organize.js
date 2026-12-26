@@ -6,6 +6,7 @@ import { preview } from "./characters.js";
 
 let refreshAll = () => {}, undone = () => {};
 export function onChange(fn) { refreshAll = fn; }
+export const refresh = (undone = false) => refreshAll(undone);
 export function onUndone(fn) { undone = fn; }  // (fn(ids): the files the step undone was about, when they're few)
 
 // a toast with Undo, after anything that changed files
@@ -13,10 +14,10 @@ export function done(res, text) {
   said(res, text);
   refreshAll();
 }
-// the same, where what's on screen is right already
+// the same, where what's on screen is right already (res: {op}, a step in History; or {undo}, what takes it back)
 export function said(res, text) {
   const t = showToast(h("div.toast", { role: "status" }, h("span", {}, text),
-    res && res.op ? h("button.btn.small", { type: "button", onclick: () => { t.remove(); undo(res.op); } }, "Undo") : null), 8000);
+    res && (res.op || res.undo) ? h("button.btn.small", { type: "button", onclick: () => { t.remove(); if (res.undo) res.undo(); else undo(res.op); } }, "Undo") : null), 8000);
 }
 
 const stuck = new Set();  // steps Ctrl+Z has tried that can't be undone (all the way): it goes on to the one before

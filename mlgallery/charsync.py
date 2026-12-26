@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from . import charstore, pics
+from . import charstore, pics, private
 from .charfiles import _Lock, _write, read_list
 
 LOCAL = ("cover_sent", "rules_for")  # the Gallery's own bookkeeping in `shared`, never in the list
@@ -206,8 +206,13 @@ def sync(lib, ml_dir: str | None, now: float | None = None) -> dict:
     with _lock:
         # portraits picked here, made into pictures before the list is locked (a thumbnail can take a moment)
         rows, _, _ = _rows(lib)
+        if lib.db.private:  # (a Private picture isn't handed to Model Librarian as a portrait; once it isn't Private, it is)
+            with lib.db.hide(), lib.db.read() as c:
+                veiled = {r["cover"] for r in rows if r["cover"] and private.hides_file(c, r["cover"])}
+        else:
+            veiled = set()
         pics = {(r["id"], r["cover"]): _picture(lib, r["cover"]) for r in rows
-                if r["cover"] and (r.get("shared") or {}).get("id") and (r.get("shared") or {}).get("cover_sent") != r["cover"]}
+                if r["cover"] and r["cover"] not in veiled and (r.get("shared") or {}).get("id") and (r.get("shared") or {}).get("cover_sent") != r["cover"]}
         with _Lock(path):
             data = read_list(path)
             rows, gone, people = _rows(lib)
@@ -218,7 +223,7 @@ def sync(lib, ml_dir: str | None, now: float | None = None) -> dict:
                     continue
                 row = next((r for r in rows if r["id"] == a[1]), None)
                 sh = a[4]
-                if not row or not row["cover"] or sh.get("cover_sent") == row["cover"]:
+                if not row or not row["cover"] or row["cover"] in veiled or sh.get("cover_sent") == row["cover"]:
                     continue
                 sh["cover_sent"] = row["cover"]  # (tried, whether or not a picture could be made: not again every round)
                 pic, sc = pics.get((row["id"], row["cover"])), byid.get(sh.get("id"))

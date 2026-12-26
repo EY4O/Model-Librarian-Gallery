@@ -15,11 +15,11 @@ import json
 from . import backups, bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, inuse, log, looks, recipes
 from . import rules as smart_rules
 from . import characters as chars
-from . import metadata
+from . import metadata, private
 from . import scan as scanner
 from . import search, yours
 from .config import Settings
-from .db import Database
+from .db import Database, whole
 from .thumbs import Thumbnails
 from .mllink import ModelLibrary
 from .modeluse import ModelUse
@@ -149,6 +149,7 @@ class Library:
         self.thumbs = Thumbnails(self.db, os.path.join(data_dir, "thumbs"), self.settings)
         self.meta = metadata.MetaReader(self.db)
         self.dater = dates.Dater(self.db, self.settings)
+        self.private_shown = False  # what's Private is shown on this PC, for now (server.py)
         self._views = 0  # files looked at since the start (see _from)
         self.credits = credits.CreditReader(self.db, wanted=lambda: "illustrations" in (self.kinds or []))
         self.inbox = downloads.Inbox(self)
@@ -214,6 +215,7 @@ class Library:
         with self.db.read() as c:
             return [dict(r) for r in c.execute("SELECT id, path, added, last_scan, online, file_count, icon, color FROM folders ORDER BY path COLLATE NOCASE")]
 
+    @whole
     def add_folder(self, path: str) -> dict:
         path = str(path or "").strip().strip('"').strip()
         if not path:
@@ -1344,7 +1346,11 @@ class Library:
             with self.db.read() as c:
                 return [r[0] for r in c.execute(f"SELECT f.id FROM {frm} ORDER BY {SORTS[sort]} LIMIT ?", [*args, *order_args, fileops.MAX_ITEMS])]
         if isinstance(sel, list):
-            return [int(i) for i in sel[:fileops.MAX_ITEMS]]
+            ids = [int(i) for i in sel[:fileops.MAX_ITEMS]]
+            if self.db.hiding and ids:
+                with self.db.read() as c:
+                    ids = [i for i in ids if not private.hides_file(c, i)]
+            return ids
         raise fileops.OpError("A selection is a list of ids or a view.")
 
     def albums(self) -> list[dict]:
@@ -1388,6 +1394,7 @@ class Library:
                 if name and not c.execute("SELECT 1 FROM albums WHERE name=? COLLATE NOCASE AND id<>?", (name, aid)).fetchone():
                     c.execute("UPDATE albums SET name=? WHERE id=?", (name, aid))
 
+    @whole
     def album_move(self, path: str, to: str) -> dict:
         """An album and the albums inside it (or, for a name that's only their parent, those) to another name:
         "Trips / Coast" to "Coast" brings it to the top; to "Summer / Coast", into Summer."""
@@ -1439,7 +1446,8 @@ class Library:
             same_place = old.rsplit(" / ", 1)[0] == new.rsplit(" / ", 1)[0] if " / " in old and " / " in new else " / " not in old and " / " not in new
             what = f"Renamed the album {old} to {new.split(' / ')[-1]}" if same_place else f"Moved the album {old} to {new}"
             op = fileops.record(c, "album_move", what + (f" (with the {len(renamed) - 1} inside it)" if len(renamed) > 1 else ""),
-                                {"names": [[i, n, m] for (i, n), (_, m) in zip(moving, renamed)], "queries": changed_queries})
+                                {"names": [[i, n, m] for (i, n), (_, m) in zip(moving, renamed)], "queries": changed_queries,
+                                 "private": private.renamed(c, "album", [(n, renamed_name(n)) for k, n in private.rules(c) if k == "album" and renamed_name(n)])})
         return {"moved": len(renamed), "name": new, "op": op}
 
     def album_mirrors(self) -> list[dict]:
@@ -1504,6 +1512,7 @@ class Library:
         except Exception:  # a search that can't be made (old, or odd): empty, not an error for the whole list
             return 0, None
 
+    @whole
     def album_save(self, aid: int | None, name: str, cover=..., query=..., rules=...) -> dict:
         """Make (aid None) or change an album; query: a smart album's search (None: an album of files you put in it);
         rules: a smart folder's rules (Edit Rules), kept, with the search they come to as its query."""
@@ -1624,12 +1633,13 @@ class Library:
                 if self.thumbs.pending() or self.meta.pending():
                     continue
                 stacks.rebuild(self.db)  # (batches: after new files, moves and deletes)
-                self.characters()
-                self.duplicates()
-                t = time.monotonic()
-                if t < again:
-                    continue  # (files keep coming, and counting takes a while: not over and over)
-                stats.warm(self, self.models)
+                with self.db.hide():  # (as they're asked for: without what's Private)
+                    self.characters()
+                    self.duplicates()
+                    t = time.monotonic()
+                    if t < again:
+                        continue  # (files keep coming, and counting takes a while: not over and over)
+                    stats.warm(self, self.models)
                 again = time.monotonic() + 30 * (time.monotonic() - t)
                 done = now  # (as it was before: what came meanwhile is counted next time)
             except Exception:
@@ -1727,8 +1737,12 @@ class Library:
                 for r in c.execute(f"SELECT d.path, COUNT(*) FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=2 AND f.id NOT IN ({TRASHED_MOTION}) GROUP BY d.id").fetchall():
                     forever += 0 if inuse.has_bin(r[0]) else r[1]
         ml = self.models.data_dir() if self.settings.get("recipes") else None
+        scanning, last_scan = self.scanning, self.last_scan
+        if self.db.hiding:
+            shown = {f["id"] for f in self.folders()}
+            scanning, last_scan = ({k: v for k, v in x.items() if k not in ("folder", "path")} if x and x.get("folder") not in shown else x for x in (scanning, last_scan))
         return {"recipes": recipes.count(ml) if ml else None,  # (None: Recipes off, or no Model Librarian to keep them)
-                "files": total, "offline": offline, "scanning": self.scanning, "last_scan": self.last_scan,
+                "files": total, "offline": offline, "scanning": scanning, "last_scan": last_scan,
                 "queued": len(self._queue), "thumbs_pending": self.thumbs.pending(), "thumbs_failed": self.thumbs.failed,
                 "meta_pending": self.meta.pending(), "trash": trash, "trash_forever": forever, "kinds": kinds, "inbox": inbox, "inbox_on": files,
                 "dates_pending": self.dater.pending(), "dates_moved": self.dater.moved, "credits_pending": self.credits.pending()}

@@ -12,7 +12,7 @@ import re
 import unicodedata
 
 from . import characters as chars
-from . import fileops, metadata, search
+from . import fileops, metadata, private, search
 from . import rules as smart_rules
 
 
@@ -112,6 +112,8 @@ def change(db, names, to: str | None = None) -> dict:
             c.execute("DELETE FROM file_tags WHERE tag_id=? AND source NOT IN ('workflow', 'site')", (i,))
         files = {it["file_id"] for it in data["items"]}
         old = {n.lower() for n in gone.values()}
+        if to:  # (a Private tag's new name is Private too, whatever it was merged into)
+            data["private"] = private.renamed(c, "tag", [(n, to) for n in [*gone.values(), *(data.get("named") or [])[:1]]])
         smart: list[str] = []
         if to:
             if old:
@@ -131,7 +133,7 @@ def change(db, names, to: str | None = None) -> dict:
         count = c.execute("SELECT COUNT(DISTINCT ft.file_id) FROM file_tags ft JOIN files f ON f.id=ft.file_id WHERE f.missing=0 AND ft.removed=0 AND ft.tag_id=?", (tid,)).fetchone()[0] if to \
             else len(files)
     db.user_change()
-    return {"count": count, "name": to, "op": op, "smart": smart}
+    return {"count": count, "name": to, "op": op, "smart": smart, **({"private": True} if data.get("private") else {})}
 
 
 def _also(c, old: set[str], new: str) -> list:
@@ -157,3 +159,4 @@ def undo_names(c, data: dict) -> None:
     for aid, q, q2, r, _ in data.get("queries") or []:  # (changed again since: as it is)
         c.execute("UPDATE albums SET query=?, rules=? WHERE id=? AND query=?", (q, r, aid, q2))
     c.executemany("DELETE FROM character_rules WHERE character_id=? AND id=?", data.get("rules") or [])
+    private.put_back(c, data.get("private"))

@@ -3,6 +3,7 @@
 
 import { api, ask, askText, cantLoad, emptyArt, h, icon, menu, modal, plural, store } from "./util.js";
 import { done } from "./organize.js";
+import { isPrivate, lockIcon, privateItem } from "./private.js";
 
 const PAGE = 300;  // rows drawn at once; the rest with Show more
 const picked = new Set();  // (kept while a change draws the page again; names)
@@ -29,7 +30,7 @@ async function rename(t, all) {
   if (!to || to === t.name) return;
   const there = all.find((x) => x.name !== t.name && x.name.toLowerCase() === to.toLowerCase());
   if (there && !await ask(`Merge ${t.name} into ${there.name}?`, `There's a tag ${there.name} already, on ${plural(there.n, "picture")}. The ${plural(t.n, "picture")} with ${t.name} get it too. Undo takes them apart again.`, { ok: "Merge" })) return;
-  await quietly(() => change([t.name], there ? there.name : to, () => (there ? `Merged ${t.name} into ${there.name}.` : `Renamed ${t.name} to ${to}.`)));
+  await quietly(() => change([t.name], there ? there.name : to, (r) => (there ? `Merged ${t.name} into ${there.name}.${r.private ? ` ${there.name} is Private now.` : ""}` : `Renamed ${t.name} to ${to}.`)));
 }
 
 async function merge(tags, all, into = null) {
@@ -45,14 +46,14 @@ async function merge(tags, all, into = null) {
       const to = input.value.trim();
       if (!to || (tags.length === 1 && to.toLowerCase() === names[0].toLowerCase())) throw new Error("Into which other tag?");
       const there = all.find((t) => t.name === to) || all.find((t) => t.name.toLowerCase() === to.toLowerCase());
-      return change([...new Set([...names, ...(there ? [there.name] : [])])], there ? there.name : to, (r) => `Merged into ${r.name}: ${plural(r.count, "picture")}.`);
+      return change([...new Set([...names, ...(there ? [there.name] : [])])], there ? there.name : to, (r) => `Merged into ${r.name}: ${plural(r.count, "picture")}.${r.private ? ` ${r.name} is Private now.` : ""}`);
     } });
 }
 
 async function remove(tags) {
   const names = tags.map((t) => t.name), n = tags.reduce((a, t) => a + t.n, 0);
   if (!await ask(tags.length === 1 ? `Delete the tag ${names[0]}?` : `Delete ${plural(tags.length, "tag")}?`,
-    `${tags.length === 1 ? `It's taken off ${plural(n, "picture")}` : `${say(names)}: taken off every picture that has one (${plural(n, "tagging")} in all)`}. The pictures stay. Undo puts ${tags.length === 1 ? "it" : "them"} back.`, { ok: "Delete", danger: true })) return;
+    `${tags.length === 1 ? `It's taken off ${plural(n, "picture")}` : `${say(names)}: taken off every picture that has one (${plural(n, "tagging")} in all)`}. The pictures stay${tags.some((t) => isPrivate("tag", t.name)) ? ", but aren't Private any more by it" : ""}. Undo puts ${tags.length === 1 ? "it" : "them"} back.`, { ok: "Delete", danger: true })) return;
   await quietly(() => change(names, null, (r) => `Deleted ${tags.length === 1 ? `the tag ${names[0]}` : plural(tags.length, "tag")}.${r.smart.length ? ` Still looked for by ${say(r.smart)}.` : ""}`));
 }
 
@@ -87,6 +88,7 @@ export async function renderTags(root, ctx) {
     { label: "Show its pictures", icon: "grid", onclick: () => ctx.open([{ key: "tag", value: t.name }]) },
     { label: "Rename…", icon: "pen", onclick: () => rename(t, all) },
     all.length > 1 ? { label: "Merge into…", icon: "tag", onclick: () => merge([t], all) } : false,
+    privateItem("tag", { name: t.name }, t.name, t.name),
     null,
     { label: "Delete…", icon: "trash", danger: true, onclick: () => remove([t]) },
   ].filter((x) => x !== false), { at: point });
@@ -100,7 +102,7 @@ export async function renderTags(root, ctx) {
       } });
       const li = h("li" + (picked.has(t.name) ? ".on" : ""), { "data-tag": t.name, oncontextmenu: (e) => { e.preventDefault(); tagMenu(e, t, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null); } },
         tick, h("button.link", { type: "button", title: `Show the pictures with ${t.name}`, onclick: () => ctx.open([{ key: "tag", value: t.name }]) }, t.name),
-        h("span.tg-from", {}, from(t)), h("span.tg-n", {}, t.n ? plural(t.n, "picture") : "in the Trash"),
+        h("span.tg-from", {}, lockIcon("tag", t.name), from(t)), h("span.tg-n", {}, t.n ? plural(t.n, "picture") : "in the Trash"),
         h("button.btn.icon.small", { type: "button", "aria-label": `More for ${t.name}`, "aria-haspopup": "menu", title: "More", onclick: (e) => tagMenu(e, t, null) }, icon("more")));
       return li;
     }));

@@ -29,6 +29,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from . import VERSION, log
+from .db import whole
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 XMP = "http://ns.adobe.com/xap/1.0/"
@@ -437,6 +438,7 @@ class Writer:
             return None
 
 
+@whole
 def bring_in(lib) -> dict:
     """The rating, tags and note from each file's sidecar, for files with none of their own yet. -> counts."""
     import time

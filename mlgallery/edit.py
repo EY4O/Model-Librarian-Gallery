@@ -15,7 +15,8 @@ import time
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from . import fileops, inuse, moves, pics, scan
+from . import fileops, inuse, moves, pics, private, scan
+from .db import whole
 from .fileops import OpError
 
 EDITABLE = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tif", ".tiff"}
@@ -118,6 +119,7 @@ def _refresh(db, fid: int, path: str) -> str:
     return fp
 
 
+@whole
 def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) -> dict:
     rotate = int(rotate or 0) % 360
     if rotate % 90:
@@ -164,6 +166,7 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
         scan.index_files(db, folder, [rel])
         with db.write() as c:
             new = c.execute("SELECT id FROM files WHERE folder_id=? AND rel=?", (r["folder_id"], rel)).fetchone()
+            private.like(c, r["id"], new and new[0])
             op = fileops.record(c, "edit", f"Saved an edited copy of {r['name']}", {"copy": new[0] if new else None})
         return {"op": op, "id": new[0] if new else None, "name": name}
     stamp = time.strftime('%Y%m%d-%H%M%S')
@@ -201,6 +204,7 @@ def _over(src: str, new: str) -> None:
     os.replace(new, src)  # (src first: it's the one that may be in use)
 
 
+@whole
 def undo(db, data: dict) -> dict:
     if data.get("copy") is not None:  # the copy goes to the Trash
         res = fileops.trash(db, [data["copy"]])

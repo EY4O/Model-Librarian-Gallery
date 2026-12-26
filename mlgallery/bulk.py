@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 
 from . import characters as chars
-from . import credits, fileops, metadata, search
+from . import credits, fileops, metadata, private, search
+from .db import whole
 
 MAX = fileops.MAX_ITEMS
 
@@ -25,6 +26,7 @@ def album_id(c, name: str, create: bool = True, strict: bool = False) -> int | N
     return c.execute("INSERT INTO albums (name, created) VALUES (?,?)", (name, time.time())).lastrowid if create else None
 
 
+@whole
 def apply(db, ids, action: str, value=None) -> dict:
     names = action in ("tag", "untag") and isinstance(value, list) and all(isinstance(v, str) for v in value)  # (several at once)
     if isinstance(value, (list, dict)) and not names:
@@ -214,6 +216,7 @@ def review_restore(c, cid: int, items: list) -> None:
     chars.rematch(c, cid)  # (the rules say again what the rest are: all of them at once, not file by file)
 
 
+@whole
 def undo(db, kind: str, data) -> dict:
     with db.write() as c:
         if kind == "flags":
@@ -283,6 +286,9 @@ def undo(db, kind: str, data) -> dict:
                         c.execute("UPDATE albums SET query=?, rules=? WHERE id=? AND query=?", (q, r[0], aid, q2))
                     else:
                         c.execute("UPDATE albums SET query=? WHERE id=? AND query=?", (q, aid, q2))
+                private.put_back(c, data.get("private"))
+            for k, was, *_ in (data.get("private") or []) if back else []:  # (some of them back: Private under either name)
+                private.add(c, k, was)
             return {"undone": back, "failed": failed}
         if kind == "review":
             review_restore(c, data["character"], data["items"])

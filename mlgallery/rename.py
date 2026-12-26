@@ -13,6 +13,7 @@ import re
 import time
 
 from . import fileops, inuse, moves, scan
+from .db import whole
 
 TOKEN = re.compile(r"\{(artist|date|n|name|model|seed|lora)(?::(\d))?\}")
 BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -63,6 +64,7 @@ def check(pattern: str, many: bool = True) -> str:
     return pattern
 
 
+@whole
 def plan(db, ids, pattern: str, start: int = 1) -> dict:
     """What renaming these files would do: [{id, folder, from_rel, to_rel}] (a Live Photo's video with its photo)."""
     ids = list(ids)
@@ -129,6 +131,7 @@ def _move(db, it: dict, wait: inuse.Patience, back: bool = False) -> bool:
     return True
 
 
+@whole
 def apply(db, ids, pattern: str, start: int = 1) -> dict:
     p = plan(db, ids, pattern, start)
     if not p["count"]:
@@ -159,6 +162,7 @@ def apply(db, ids, pattern: str, start: int = 1) -> dict:
     return {"op": op, "renamed": sum(1 for it in done if "with" not in it), "failed": failed}
 
 
+@whole
 def undo(db, data) -> dict:
     back, failed, wait = 0, [], inuse.Patience()
     for it in reversed(data):

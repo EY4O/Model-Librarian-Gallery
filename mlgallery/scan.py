@@ -15,6 +15,7 @@ import os
 import time
 
 from . import pics, stacks
+from .db import whole
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".tif", ".tiff", ".bmp", ".avif"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi", ".3gp", ".3g2"}
@@ -212,6 +213,7 @@ def _recased(root: str, rel: str, candidates: list | None, cache: dict) -> dict 
     return None
 
 
+@whole
 def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, stop=None, settle: bool = True) -> dict:
     """Bring the index up to date with one folder. -> counts. `progress(dict)` is called now and then;
     `stop()` returning True ends the walk early (then nothing is marked missing).
@@ -504,6 +506,15 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
     return moved
 
 
+def _private_folder(c, i: int, fid: int, rel: str) -> None:
+    """A file found under another name: if that's its Private folder renamed in Explorer, the folder stays Private."""
+    from . import private
+    was = c.execute("SELECT d.path, f.rel FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?", (i,)).fetchone()
+    now = c.execute("SELECT path FROM folders WHERE id=?", (fid,)).fetchone()
+    if was and now:
+        private.followed(c, os.path.join(was[0], *was[1].split("/")), os.path.join(now[0], *rel.split("/")))
+
+
 def _flush(db, now, touched: list, pending: list) -> None:
     if not touched and not pending:
         return
@@ -534,6 +545,8 @@ def _flush(db, now, touched: list, pending: list) -> None:
                 fid, rel, oid = args
                 if c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel=? AND id<>?", (fid, rel, oid)).fetchone():
                     continue
+                if db.private:
+                    _private_folder(c, oid, fid, rel)
                 c.execute("UPDATE files SET rel=?, name=? WHERE id=?", (rel, rel.rsplit("/", 1)[-1], oid))
                 refresh_search(c, oid)
             elif op == "change":
@@ -543,6 +556,8 @@ def _flush(db, now, touched: list, pending: list) -> None:
             elif op == "move":
                 if c.execute("SELECT 1 FROM files WHERE folder_id=? AND rel=? AND id<>?", (args[0], args[1], args[-1])).fetchone():
                     continue  # indexed there meanwhile (by the folder watcher): that record stands
+                if db.private:
+                    _private_folder(c, args[-1], args[0], args[1])
                 c.execute("UPDATE files SET folder_id=?, rel=?, name=?, ext=?, size=?, mtime=?, last_seen=?, missing=0, meta=0, dated=0, credited=0 WHERE id=?", args)
                 refresh_search(c, args[-1])
             elif op == "number":  # (whichever record has that name by now)
@@ -551,6 +566,7 @@ def _flush(db, now, touched: list, pending: list) -> None:
     pending.clear()
 
 
+@whole
 def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, settle: bool = True, here=()) -> dict:
     """Bring just these files (paths inside the folder, with /) up to date: what the folder watcher does
     when something changes, instead of walking the whole folder. A path that's gone is marked missing. settle: see scan_folder;
