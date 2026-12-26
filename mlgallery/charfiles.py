@@ -15,7 +15,7 @@ import secrets
 import threading
 import time
 
-from . import charstore
+from . import charstore, log
 from .downloads import EXT_FOLDER, downloads_folder
 
 SUFFIX = ".mlchar.json"
@@ -221,6 +221,10 @@ def loop(lib, stop: threading.Event, every: float = EVERY) -> None:
     while not stop.is_set():
         lib.char_wake.clear()  # (a change from now on wakes the next round)
         errors = []
+        try:
+            lib.models.look()
+        except Exception:
+            log.oops("Asking ComfyUI where Model Librarian is")
         for folder in folders(lib):
             try:
                 pickup(lib.models.data_dir(), folder)

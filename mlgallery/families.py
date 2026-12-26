@@ -120,7 +120,7 @@ class Resolver:
                 fam = from_folder(parts[0], self.known)
                 if fam:
                     return fam
-            base = os.path.join(self.root, "checkpoints" if m["kind"] == "checkpoint" else "diffusion_models", *parts)
+            base = m["path"]
             base = base[: -len(os.path.splitext(base)[1])]
             for side, keys in ((".cm-info.json", ("BaseModel",)), (".metadata.json", ("base_model",)), (".civitai.info", ("baseModel",))):
                 try:

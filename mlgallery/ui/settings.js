@@ -110,7 +110,7 @@ export async function renderSettings(root, ctx) {
       field("Model Librarian's data", text("ml_data", "Empty: found by itself", "Model Librarian data folder"),
         s.ml_data_found ? `Using ${s.ml_data_found}: its library shows the models you never use, and Save as recipe puts recipes there.`
           : s.ml_search === false ? "Not looked for: this Gallery has a data folder of its own (--data), so it only uses one set here."
-          : "Not found. It's the .sm_model_fetcher folder inside your models folder."),
+          : "Not found. It's the .sm_model_fetcher folder inside your models folder. While ComfyUI runs on this PC, a recent Model Librarian in it tells the Gallery where it is."),
       field("ComfyUI's address", h("div", {}, text("comfy_url", "http://127.0.0.1:8188", "ComfyUI address")), null), comfyNote,
       field("Recipes", h("label.check", { for: "set-recipes" }, h("input", { type: "checkbox", id: "set-recipes", checked: !!s.settings.recipes,
         onchange: (e) => save({ recipes: e.target.checked }, "Recipes setting") }), " Show Model Librarian's recipes in the sidebar"),

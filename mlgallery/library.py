@@ -550,7 +550,8 @@ class Library:
             st = c.execute("SELECT top, n FROM stacks WHERE file_id=?", (fid,)).fetchone()
             out["stack"] = {"top": st[0], "n": st[1]} if st else None  # the batch it was made in (stacks.py)
         for u in uses:  # in your models folder or not (None: can't tell)
-            u["have"] = self.models.have(u["kind"], u["name"], u["file"])
+            u["where"] = self.models.where(u["kind"], u["name"], u["file"])
+            u["have"] = {"here": True, "archive": True, "missing": False}.get(u["where"])
         out.update(generation=gen, uses=uses, tags=tags, marks_source=src["source"] if src else None)
         return out
 
@@ -1061,7 +1062,7 @@ class Library:
             from .mllink import stem
             target = next((m for m in have["models"] if m["kind"] == "lora" and m["name"].lower() == stem(lora).lower()), None)
             if target:
-                base = os.path.join(have["root"], "loras", *target["file"].split("/"))
+                base = target["path"]
                 base = base[: -len(os.path.splitext(base)[1])]
                 for side, keys in ((".metadata.json", ("civitai", "trainedWords")), (".civitai.info", ("trainedWords",)), (".cm-info.json", ("TrainedWords",))):
                     try:

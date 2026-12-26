@@ -163,7 +163,7 @@ function libraryCard(d, go) {
     total ? h("ol.unused", {}, lib.unused.map((m) => h("li", {},
       h("span.kind." + m.kind, {}, KIND[m.kind] || m.kind),
       h("span.u-name", { title: m.file }, m.name),
-      h("span.u-meta", {}, [m.size ? fmtSize(m.size) : "", m.last_used ? `last used in ComfyUI ${new Date(m.last_used * 1000).toLocaleDateString()}` : ""].filter(Boolean).join(" · "))))) : null,
+      h("span.u-meta", {}, [m.size ? fmtSize(m.size) : "", m.archived ? "archived" : "", m.last_used ? `last used in ComfyUI ${new Date(m.last_used * 1000).toLocaleDateString()}` : ""].filter(Boolean).join(" · "))))) : null,
     total > lib.unused.length ? h("p.st-none", {}, `and ${(total - lib.unused.length).toLocaleString()} more (largest first)`) : null);
 }
 

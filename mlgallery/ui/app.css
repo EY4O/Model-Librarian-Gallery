@@ -354,6 +354,7 @@ a.btn { text-decoration: none; }
 .model .have { flex: none; display: inline-flex; align-items: center; color: #7fd18b; }
 .model .have svg { width: 14px; height: 14px; }
 .model .have.no { border: 1px solid #6b3b36; background: #3a2421; color: #ffb4a8; border-radius: 5px; padding: 1px 6px; font: 600 10.5px/1.4 inherit; cursor: pointer; }
+.model .have.away { color: var(--dim); font-size: 11px; white-space: nowrap; }
 .model .have.no:hover { background: #4a2c28; }
 .model.missing .link { opacity: .8; }
 .get-models { margin-top: 10px; }

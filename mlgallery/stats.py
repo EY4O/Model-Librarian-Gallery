@@ -148,7 +148,7 @@ def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = 
         unused.sort(key=lambda m: (m["kind"] != "checkpoint", m["kind"] != "unet", -(m["size"] or 0)))
         out["library"]["unused_count"] = {k: sum(1 for m in unused if m["kind"] == k) for k in ("checkpoint", "unet", "lora")}
         out["library"]["unused_size"] = sum(m["size"] or 0 for m in unused)
-        out["library"]["unused"] = unused[:60]
+        out["library"]["unused"] = [{k: v for k, v in m.items() if k != "path"} for m in unused[:60]]
     return out
 
 

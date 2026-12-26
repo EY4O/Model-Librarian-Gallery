@@ -213,5 +213,5 @@ The first start sets up the app's own Python in `.venv`; later starts open strai
 ## Optional companions
 
 - **ffmpeg** — for video posters and lengths. The portable folder (downloaded or built) brings its own; otherwise the one on PATH is used, or set its path in **Settings**.
-- **Model Librarian** — found by itself in your models folder (`.sm_model_fetcher`). It links your files to the models you have (and shows the ones you never use), and receives **Save as recipe**.
+- **Model Librarian** — found by itself in your models folder (`.sm_model_fetcher`), or asked for from a ComfyUI running on this PC. It links your files to the models you have, in every folder ComfyUI knows and in Model Librarian's archive (a model there says **Archived**, not **Missing**), shows the ones you never use, and receives **Save as recipe**.
 - **ComfyUI with Model Librarian 1.23 or newer** — for **Open in ComfyUI** (1.29.0 or newer to open a recipe in its Recipes tab); set ComfyUI's address in **Settings** if it isn't `http://127.0.0.1:8188`. **Queue variations** needs only ComfyUI itself.

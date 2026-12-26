@@ -2050,7 +2050,9 @@ function renderDetails(info) {
       gen.push(section("Models", h("div.models", {}, info.uses.map((u) => h("div.model" + (u.have === false ? ".missing" : ""), {},
         h("span.kind." + u.kind, {}, KIND[u.kind] || u.kind.toUpperCase()),
         filterLink(u.kind === "lora" ? "lora" : u.kind === "vae" ? "vae" : "model", u.name),
-        u.have === true ? h("span.have", { title: "In your models folder", "aria-label": "In your models folder" }, icon("check"))
+        u.where === "archive" ? h("span.have.away", { title: "In Model Librarian's archive, not in your models folders" }, "Archived")
+          : u.where === "away" ? h("span.have.away", { title: "Not in your models folders. It may be in Model Librarian's archive, which isn't connected now." }, "Archive not connected")
+          : u.have === true ? h("span.have", { title: "In your models folder", "aria-label": "In your models folder" }, icon("check"))
           : u.have === false ? h("button.have.no", { type: "button", title: `Not in your models folder: look for "${u.name}" on CivitAI`,
             onclick: () => api("/open-url", { method: "POST", body: { url: `https://civitai.com/search/models?query=${encodeURIComponent(u.name)}` } }).catch((e) => toast(e.message, true)) }, "Missing") : null,
         u.kind === "lora" && u.strength != null ? h("span.strength", { title: u.clip != null && u.clip !== u.strength ? `model ${fmtNum(u.strength)} · clip ${fmtNum(u.clip)}` : `strength ${fmtNum(u.strength)}` },

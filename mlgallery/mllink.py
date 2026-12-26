@@ -1,9 +1,11 @@
 """Model Librarian's library, read (never written): the model files you have, to show the ones your images never use.
 
 Model Librarian keeps its shared data in `<models folder>/.sm_model_fetcher`. The Gallery finds that folder
-(or uses the one set in Settings), takes the models folder it sits in, and lists the checkpoints, diffusion
-models and LoRAs there by file name, with when Model Librarian last saw each one used in ComfyUI. Nothing
-is required: without it, statistics just leave out "never used".
+(or uses the one set in Settings) and lists the checkpoints, diffusion models and LoRAs by file name, with when
+Model Librarian last saw each one used in ComfyUI. Which folders they're in, Model Librarian says itself
+(folders.json there: every folder ComfyUI has, and the archive); from one that doesn't yet, the models folder
+its data sits in. When the data isn't in one of the usual places, a ComfyUI running on this PC is asked for it.
+Nothing is required: without it, statistics just leave out "never used".
 """
 from __future__ import annotations
 
@@ -12,12 +14,19 @@ import os
 import string
 import threading
 import time
+import urllib.parse
+import urllib.request
+
+from . import log
 
 DIRNAME = ".sm_model_fetcher"
 KINDS = {"checkpoints": "checkpoint", "diffusion_models": "unet", "unet": "unet", "loras": "lora",
          "StableDiffusion": "checkpoint", "DiffusionModels": "unet", "Lora": "lora", "LyCORIS": "lora"}  # (Stability Matrix's own names)
 USED_AS = {"StableDiffusion": "checkpoints", "DiffusionModels": "diffusion_models", "Lora": "loras", "LyCORIS": "loras"}  # (as usage.json has them)
 MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft")
+TYPES = {"checkpoints": "checkpoint", "diffusion_models": "unet", "loras": "lora"}  # (as folders.json has them)
+PORTS = (8188, 8000, 8189)  # where a ComfyUI on this PC usually listens (Comfy Desktop: 8000)
+ASK_AGAIN = 120  # seconds between asking a ComfyUI on this PC where Model Librarian's data is, while it isn't known
 CACHE_FOR = 600  # seconds a listing is reused (walking the models folder takes a moment on a hard drive)
 
 
@@ -44,7 +53,7 @@ def _candidates() -> list[str]:
 
 
 def _is_ml(p: str) -> bool:
-    return any(os.path.isfile(os.path.join(p, f)) for f in ("registry.json", "hash_cache.json", "usage.json"))
+    return any(os.path.isfile(os.path.join(p, f)) for f in ("registry.json", "hash_cache.json", "usage.json", "folders.json"))
 
 
 # False in a Gallery on a data folder of its own (--data or MLG_DATA: the tests, a throwaway): Model Librarian's folder
@@ -52,15 +61,50 @@ def _is_ml(p: str) -> bool:
 SEARCH = True
 
 
-def find(configured: str = "") -> str | None:
+def find(configured: str = "", told: str = "") -> str | None:
     """Model Librarian's shared data folder, or None. A folder set in Settings (or MLG_ML_DATA) is the only one
-    looked at; otherwise the usual places are (unless SEARCH is off)."""
+    looked at; otherwise the usual places are, then the one a ComfyUI told (ask), unless SEARCH is off."""
     configured = os.environ.get("MLG_ML_DATA") or configured
     if configured:
         return os.path.normpath(configured) if _is_ml(configured) else None
     if not SEARCH:
         return None
-    return next((os.path.normpath(p) for p in _candidates() if _is_ml(p)), None)
+    return next((os.path.normpath(p) for p in (*_candidates(), *([told] if told else [])) if _is_ml(p)), None)
+
+
+def _where(d) -> dict | None:
+    """What Model Librarian says about its folders (folders.json, /gallery/where), checked: {data_dir, folders, archive},
+    or None when it isn't that."""
+    if not isinstance(d, dict) or d.get("v") != 1:
+        return None
+
+    def paths(x) -> dict:
+        x = x if isinstance(x, dict) else {}
+        return {t: [p for p in (x.get(t) if isinstance(x.get(t), list) else []) if isinstance(p, str) and os.path.isabs(p)] for t in TYPES}
+    data = d.get("data_dir")
+    return {"data_dir": data if isinstance(data, str) and os.path.isabs(data) else "", "folders": paths(d.get("folders")), "archive": paths(d.get("archive"))}
+
+
+def ask(comfy_url: str = "") -> str | None:
+    """The data folder of the Model Librarian in a ComfyUI running on this PC, or None: the address in Settings when it's
+    this PC's, then the usual ports. Nothing but this PC is asked (its answer is about this PC's folders)."""
+    bases = []
+    try:
+        if urllib.parse.urlsplit(comfy_url or "").hostname in ("127.0.0.1", "localhost", "::1"):
+            bases.append(comfy_url.rstrip("/"))
+    except ValueError:
+        pass
+    bases += [f"http://127.0.0.1:{p}" for p in PORTS]
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for base in dict.fromkeys(bases):
+        try:
+            with direct.open(base + "/sm-fetcher/gallery/where", timeout=2) as r:
+                got = _where(json.loads(r.read(1 << 20)))
+        except (OSError, ValueError):
+            continue  # (nothing there, another program, or a Model Librarian that doesn't answer this yet)
+        if got and got["data_dir"] and _is_ml(got["data_dir"]):
+            return os.path.normpath(got["data_dir"])
+    return None
 
 
 def _read(path: str, default):
@@ -86,13 +130,31 @@ class ModelLibrary:
         self._lock = threading.Lock()
         self._cache: tuple[float, str | None, dict] | None = None
         self._have: tuple[dict, dict] | None = None  # (a listing, the names in it by kind)
+        self._asked: float | None = None
 
     def data_dir(self) -> str | None:
-        return find(self.settings.get("ml_data"))
+        return find(self.settings.get("ml_data"), self.settings.get("ml_told"))
+
+    def look(self) -> None:
+        """While Model Librarian's data isn't found: ask a ComfyUI on this PC, now and then, and remember what it says."""
+        if not SEARCH or self.settings.get("ml_data") or os.environ.get("MLG_ML_DATA"):
+            return
+        if (self._asked is not None and time.monotonic() - self._asked < ASK_AGAIN) or self.data_dir():
+            return
+        self._asked = time.monotonic()
+        found = ask(self.settings.get("comfy_url"))
+        if found:
+            self.settings.update({"ml_told": found})
 
     def have(self, kind: str, name: str | None, file: str | None = None) -> bool | None:
-        """Whether a checkpoint (or diffusion model) or LoRA a file was made with is in your models folder, by its file
-        name (without folders or extension, capitals aside). None when that can't be told: no Model Librarian here,
+        """Whether you have a checkpoint (or diffusion model) or LoRA a file was made with (the archive counts). None
+        when that can't be told."""
+        return {"here": True, "archive": True, "missing": False}.get(self.where(kind, name, file))
+
+    def where(self, kind: str, name: str | None, file: str | None = None) -> str | None:
+        """Where the checkpoint (or diffusion model) or LoRA a file was made with is, by its file name (without folders
+        or extension, capitals aside): "here", "archive" (only in Model Librarian's archive), "away" (not found, and
+        an archive it may be in isn't connected) or "missing". None when that can't be told: no Model Librarian here,
         or a kind it doesn't list (a VAE)."""
         group = "checkpoint" if kind in ("checkpoint", "unet") else "lora" if kind == "lora" else None
         if not group:
@@ -102,27 +164,49 @@ class ModelLibrary:
             return None
         idx = self._have[1] if self._have and self._have[0] is have else None
         if idx is None:  # (made once for each listing)
-            idx = {"checkpoint": set(), "lora": set()}
+            idx = {"checkpoint": {}, "lora": {}}
             for m in have["models"]:
-                idx["checkpoint" if m["kind"] in ("checkpoint", "unet") else "lora"].add(m["name"].casefold())
+                names, n = idx["checkpoint" if m["kind"] in ("checkpoint", "unet") else "lora"], m["name"].casefold()
+                names[n] = "archive" if m["archived"] and names.get(n) != "here" else "here"
             self._have = (have, idx)
-        return any(stem(x).casefold() in idx[group] for x in (file, name) if x)
+        found = {idx[group].get(stem(x).casefold()) for x in (file, name) if x}
+        return "here" if "here" in found else "archive" if "archive" in found else "away" if group in have["away"] else "missing"
+
+    @staticmethod
+    def _places(d: str) -> tuple[list[tuple[str, str, str, bool]], set[str]]:
+        """The folders to list: [(folder, kind, usage.json's word for it, archived)], and the groups an archive that
+        isn't connected may have models of."""
+        w = _where(_read(os.path.join(d, "folders.json"), None))
+        if w and any(os.path.isdir(p) for ps in w["folders"].values() for p in ps):
+            out = [(p, TYPES[t], t, False) for t in TYPES for p in w["folders"][t]]
+            out += [(p, TYPES[t], t, True) for t in TYPES for p in w["archive"][t]]
+            away = {"lora" if kind == "lora" else "checkpoint" for p, kind, _, archived in out if archived and not os.path.isdir(p)}
+            return out, away
+        root = os.path.dirname(d)
+        return [(os.path.join(root, folder), kind, USED_AS.get(folder, folder), False) for folder, kind in KINDS.items()], set()
 
     def models(self) -> dict:
-        """{data_dir, root, models: [{kind, name, file, size, last_used}]} (cached for a while)."""
+        """{data_dir, root, away, models: [{kind, name, file, path, size, last_used, archived}]} (cached for a while, or
+        until Model Librarian's folders change)."""
         d = self.data_dir()
+        key = d
+        if d:
+            try:
+                key = (d, os.stat(os.path.join(d, "folders.json")).st_mtime_ns)
+            except OSError:
+                pass
         with self._lock:
-            if self._cache and self._cache[1] == d and time.time() - self._cache[0] < CACHE_FOR:
+            if self._cache and self._cache[1] == key and time.time() - self._cache[0] < CACHE_FOR:
                 return self._cache[2]
-        out = {"data_dir": d, "root": None, "models": []}
+        out = {"data_dir": d, "root": None, "away": set(), "models": []}
         if d:
             root = os.path.dirname(d)
             out["root"] = root
             usage = _read(os.path.join(d, "usage.json"), {})
             last = usage.get("last_used") or {}
             seen = set()
-            for folder, kind in KINDS.items():
-                base = os.path.join(root, folder)
+            places, out["away"] = self._places(d)
+            for base, kind, used_as, archived in places:
                 if not os.path.isdir(base):
                     continue
                 for dp, dirs, files in os.walk(base):
@@ -140,9 +224,9 @@ class ModelLibrary:
                             size = os.path.getsize(full)
                         except OSError:
                             size = None
-                        lu = last.get(f"{USED_AS.get(folder, folder)}:{name.lower()}") or last.get(f"*:{name.lower()}")
+                        lu = last.get(f"{used_as}:{name.lower()}") or last.get(f"*:{name.lower()}")
                         out["models"].append({"kind": kind, "name": name, "file": os.path.relpath(full, base).replace("\\", "/"),
-                                              "size": size, "last_used": lu})
+                                              "path": full, "size": size, "last_used": lu, "archived": archived})
         with self._lock:
-            self._cache = (time.time(), d, out)
+            self._cache = (time.time(), key, out)
         return out
