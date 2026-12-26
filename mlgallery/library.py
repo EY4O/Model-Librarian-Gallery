@@ -22,6 +22,7 @@ from .config import Settings
 from .db import Database
 from .thumbs import Thumbnails
 from .mllink import ModelLibrary
+from .modeluse import ModelUse
 from .watch import Watcher
 
 SORTS = {
@@ -155,6 +156,7 @@ class Library:
         from . import xmp
         self.xmp = xmp.Writer(self.db, self.settings, self._sidecar_of)
         self.models = ModelLibrary(self.settings)
+        self.use = ModelUse(self)
         self.char_wake = threading.Event()  # a character changed here: the sync with Model Librarian's list runs now
         self.char_sync_error: str | None = None  # why the last sync with it didn't happen (its character page says)
         self._scan_lock = threading.Lock()
@@ -189,12 +191,14 @@ class Library:
         threading.Thread(target=self.inbox.notify_loop, args=(self._stop,), name="inbox-notify", daemon=True).start()
         threading.Thread(target=charfiles.loop, args=(self, self._stop), name="characters-in", daemon=True).start()  # (from the Chrome extension; the sync with Model Librarian)
         threading.Thread(target=recipes.loop, args=(self, self._stop), name="recipes-in", daemon=True).start()  # (from the Chrome extension, with Recipes on)
+        threading.Thread(target=self.use.loop, args=(self._stop,), name="model-use", daemon=True).start()  # (for Model Librarian)
         if rescan:
             self.scan_all()
 
     def stop(self) -> None:
         self._stop.set()
         self.char_wake.set()  # (the characters loop ends)
+        self.use.wake.set()
         self.thumbs.stop()
         self.meta.stop()
         self.dater.stop()

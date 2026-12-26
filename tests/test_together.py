@@ -114,3 +114,77 @@ def test_a_comfyui_here_says_where_it_is(lib, ml, tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---------------------------------------------------------------- what your pictures say about each model
+def made(lib, media, rows):
+    """Pictures made with a LoRA (and a checkpoint) at a strength, with a rating."""
+    from mlgallery import metadata
+    for n, _ in enumerate(rows):
+        image(media / f"p{n}.png", seed=n)
+    add(lib, media)
+    with lib.db.write() as c:
+        for n, (lora, strength, rating) in enumerate(rows):
+            i = c.execute("SELECT id FROM files WHERE name=?", (f"p{n}.png",)).fetchone()[0]
+            metadata.store(c, i, {"source": "comfyui", "uses": [{"kind": "lora", "name": lora, "file": f"Styles\\{lora}.safetensors", "strength": strength},
+                                                              {"kind": "unet" if n % 2 else "checkpoint", "name": "Flux_Dev"}]})
+            c.execute("UPDATE files SET shot=? WHERE id=?", (17e8 + n, i))
+            if rating:
+                c.execute("INSERT INTO marks (file_id, rating) VALUES (?,?)", (i, rating))
+
+
+def read(d):
+    p = d / "gallery_use.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def test_what_your_pictures_use(lib, ml, media):
+    d, _ = ml
+    assert not lib.use.write() and read(d) is None  # (no pictures: nothing to say)
+    made(lib, media, [("Mia_v1", 0.7, 4), ("Mia_v1", 0.7, 5), ("Mia_v1", 1.0, None), ("Mia_v1", 0.7000001, None), ("mist", 0.5, 3)])
+    assert lib.use.write()
+    got = read(d)
+    assert set(got) == {"v", "at", "gallery", "models"} and got["v"] == 1
+    assert got["models"] == {"lora": {"mia_v1": {"n": 4, "last": 1700000003, "s": [[0.7, 3, 4.5], [1.0, 1, None]]},
+                                      "mist": {"n": 1, "last": 1700000004, "s": [[0.5, 1, 3.0]]}},
+                             "checkpoint": {"flux_dev": {"n": 5, "last": 1700000004, "s": []}}}
+    text = (d / "gallery_use.json").read_text(encoding="utf-8")
+    assert "p0" not in text and "Styles" not in text and str(media.name) not in text
+    assert not lib.use.write()  # (nothing changed)
+    lib.mark(files(lib)["p4.png"]["id"], favorite=True)
+    at = os.stat(d / "gallery_use.json").st_mtime_ns
+    assert not lib.use.write() and os.stat(d / "gallery_use.json").st_mtime_ns == at  # (counted again: the same)
+    with lib.db.write() as c:
+        c.execute("UPDATE files SET missing=2 WHERE name='p4.png'")  # (in the Trash)
+    assert lib.use.write() and "mist" not in read(d)["models"]["lora"]
+    lib.settings.update({"model_use": False})
+    assert lib.use.write() and read(d) is None and not lib.use.write()
+    lib.settings.update({"model_use": True})
+    assert lib.use.write() and read(d)["models"]["lora"]["mia_v1"]["n"] == 4
+
+
+def test_two_libraries_are_counted_together(lib, ml, media, tmp_path):
+    from mlgallery.library import Library
+    d, _ = ml
+    made(lib, media, [("mia", 0.7, 2), ("mia", 0.7, 2)])
+    assert lib.use.write()
+    other = Library(str(tmp_path / "data2"), home=lib.home)
+    second = tmp_path / "media2"
+    second.mkdir()
+    made(other, second, [("mia", 0.7, 5), ("mia", 0.9, None), ("sol", 1.0, None)])
+    assert other.use.write()
+    assert read(d)["models"]["lora"]["mia"] == {"n": 4, "last": 1700000001, "s": [[0.7, 3, 3.0], [0.9, 1, None]]}
+    lib.mark(files(lib)["p0.png"]["id"], rating=5)
+    assert lib.use.write() and read(d)["models"]["lora"]["mia"]["s"][0] == [0.7, 3, 4.0] and "sol" in read(d)["models"]["lora"]
+    other.stop()
+    os.rename(tmp_path / "data2", tmp_path / "data3")  # (that library's index is gone)
+    lib.mark(files(lib)["p0.png"]["id"], rating=2)
+    assert lib.use.write() and read(d)["models"]["lora"]["mia"]["n"] == 2
+
+
+def test_not_while_pictures_are_still_being_read(lib, ml, media):
+    d, _ = ml
+    made(lib, media, [("mia", 0.7, 2)])
+    with lib.db.write() as c:
+        c.execute("UPDATE files SET meta=0")
+    assert not lib.use.write() and read(d) is None

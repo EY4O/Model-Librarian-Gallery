@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.40.0** — Model Librarian learns how much your pictures use each model: how many, the newest, and the strengths you rate best. Counts only, on your PC, and a switch in Settings turns it off.
 - **1.39.0** — Your models wherever ComfyUI has them: every folder it knows and Model Librarian's archive, so an archived model says so instead of Missing. While ComfyUI runs, the Gallery finds Model Librarian's data by itself.
 - **1.38.3** — Faster: moving, tagging and undoing many files, pages while a scan runs, the first look at each iPhone photo (its colours are right now too), and the next picture in the viewer.
 - **1.38.2** — Fixes, most of them to keep your files and marks safe: pictures that only look the same at both ends aren't taken for one, clearing duplicates keeps the copy you organised, ratings stay with their pictures when files are renumbered or swapped outside the Gallery, and a damaged or missing index offers its backup. Search says which part it didn't understand, more of what you do has an Undo, and big libraries of PNGs index far quicker the first time.

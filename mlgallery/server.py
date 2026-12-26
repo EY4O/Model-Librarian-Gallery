@@ -2347,6 +2347,8 @@ async def settings_set(request):
     await asyncio.to_thread(lib.settings.update, b)
     if "xmp_sidecars" in b:
         lib.xmp.wake()
+    if "model_use" in b:
+        lib.use.now()
     if "tray" in b and request.app[TRAY]:
         request.app[TRAY].show(bool(lib.settings.get("tray")))
     return web.json_response({**await asyncio.to_thread(_settings_view, request), **_tray_out(request.app)})

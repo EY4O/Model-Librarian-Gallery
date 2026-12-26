@@ -20,6 +20,7 @@ DEFAULTS = {
     "ml_data": "",              # Model Librarian's shared data folder ("" = find it)
     "ml_told": "",              # where a ComfyUI on this PC said it is, when it wasn't in one of the usual places
     "comfy_url": "http://127.0.0.1:8188",  # where ComfyUI runs, for Open in ComfyUI
+    "model_use": True,          # tell Model Librarian how many pictures were made with each model (modeluse.py)
     "recipes": False,           # Recipes: Model Librarian's recipes in the sidebar, to bring in, look through and open in ComfyUI
     "eagle_url": "http://localhost:41595",  # Eagle's local API, for Send to Eagle
     "eagle_token": "",          # Eagle's API token, if your Eagle asks for one (you type it in Settings)
