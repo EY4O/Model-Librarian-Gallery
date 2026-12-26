@@ -24,6 +24,23 @@ TIFF_KEEP = (0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298)  # descript
 ROTATE = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}  # clockwise, as shown
 
 
+def _deep(im) -> bool:
+    """Does the file hold more than 8 bits a colour, which Pillow opens (and would save) as 8? (A grey one of 16 keeps them.)"""
+    if im.mode not in ("RGB", "RGBA", "RGBX", "LA", "CMYK"):
+        return False
+    if im.format == "PNG":
+        try:
+            with open(im.filename, "rb") as f:
+                head = f.read(26)
+            return head[12:16] == b"IHDR" and head[24] == 16
+        except (OSError, IndexError, TypeError, AttributeError):
+            return False
+    if im.format == "TIFF":
+        bits = im.tag_v2.get(258) or 8
+        return max(bits if isinstance(bits, tuple) else (bits,)) > 8
+    return False
+
+
 def _edited(src: str, rotate: int, flip: bool, crop, of=None) -> tuple[Image.Image, dict, str]:
     """The picture as the viewer showed it (EXIF orientation applied), flipped, then turned clockwise, then cropped.
     `of`: the size the crop was measured on (the viewer's picture, turned): scaled to the real one, so a crop
@@ -32,6 +49,7 @@ def _edited(src: str, rotate: int, flip: bool, crop, of=None) -> tuple[Image.Ima
         if pics.animated(im):
             raise OpError("Animated pictures can't be edited here.")
         info, fmt = dict(im.info), "JPEG" if im.format == "MPO" else im.format
+        info["deep"] = _deep(im)
         exif = im.getexif()
         out = ImageOps.exif_transpose(im)
         if flip:
@@ -144,6 +162,8 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
         im, info, fmt = _edited(src, rotate, bool(flip), crop, of)
     except pics.TooBig as ex:
         raise OpError(str(ex))
+    if info["deep"] and not copy:
+        raise OpError(f"{r['name']} has 16 bits a colour, and an edit here is saved with 8: save it as a copy instead, and this one stays as it is.")
     folder = {"id": r["folder_id"], "path": r["root"]}
     if copy:
         parent = "/".join(r["rel"].split("/")[:-1])
@@ -171,14 +191,17 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
         return {"op": op, "id": new[0] if new else None, "name": name}
     stamp = time.strftime('%Y%m%d-%H%M%S')
     for n in range(1, 1000):  # (a second edit within the same second: its own folder, not the first one's original overwritten)
-        backup_rel = f"{fileops.TRASH}/edits/{stamp}{'' if n == 1 else f'-{n}'}/{r['rel']}"
+        backup_rel = fileops.trash_rel(r["root"], f"{fileops.TRASH}/edits/{stamp}{'' if n == 1 else f'-{n}'}", r["rel"], r["id"])
         backup = fileops._full(r["root"], backup_rel)
         if not os.path.exists(backup):
             break
     os.makedirs(os.path.dirname(backup), exist_ok=True)
+    new = src + ".mlg-edit"
+    if len(new) > fileops.LONGEST:
+        new = os.path.join(os.path.dirname(src), f"{r['id']}.mlg-edit")
     try:  # (the disk full, say: neither half of it stays behind)
         shutil.copy2(src, backup)
-        _save_to(im, info, fmt, src + ".mlg-edit")
+        _save_to(im, info, fmt, new)
     except Exception as ex:
         with contextlib.suppress(OSError):
             fileops.remove(backup)
@@ -187,9 +210,9 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
             raise OpError(f"{r['name']} couldn't be saved: {ex.strerror or ex}. It's as it was.")
         raise
     try:
-        inuse.Patience(denied=True)(_over, src, src + ".mlg-edit")
+        inuse.Patience(denied=True)(_over, src, new)
     except OSError as ex:  # (nothing changed: neither the edit nor the copy kept for undoing it stays behind)
-        fileops.remove(src + ".mlg-edit")
+        fileops.remove(new)
         fileops.remove(backup)
         fileops._tidy_trash(r["root"], backup_rel)
         raise OpError(f"Windows wouldn't replace {r['name']} (is it open in another program?): {ex.strerror or ex}")

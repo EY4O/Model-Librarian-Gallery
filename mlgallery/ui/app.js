@@ -646,7 +646,8 @@ function followMove(from, to) {
   }
   openTo(to);
   store.set("open", [...opened].slice(-500));
-  treeNext = `a:${albumName(to).toLowerCase()}`;
+  const smart = state.albums.some((a) => a.query != null && sameName(a.name, from));
+  treeNext = `${smart ? "s" : "a"}:${albumName(to).toLowerCase()}`;
 }
 
 async function moveAlbum(path, to) {
@@ -815,12 +816,15 @@ async function renameAlbum(a) {
   } catch (e) { toast(e.message, true); }
 }
 
+// (the smart folders whose rules look for one just deleted: they find something else from now on)
+const stillBy = (r) => (r.smart?.length ? `. Still looked for by ${r.smart.slice(0, 4).join(", ")}${r.smart.length > 4 ? ` and ${r.smart.length - 4} more` : ""}` : "");
+
 // an album goes (its files stay where they are): one History step, so the toast's Undo (or Ctrl+Z) brings it back
 async function deleteAlbum(a) {
   const open = a.query == null && !!isPrivate("album", albumName(a.name));
   try {
     const r = await api(`/albums/${a.id}`, { method: "DELETE" });
-    org.done(r, `Deleted the album ${a.name}: its files stay where they are${open ? ", and it doesn't keep them Private any more" : ""}.`);
+    org.done(r, `Deleted the ${a.query != null ? "smart folder" : "album"} ${a.name}: its files stay where they are${stillBy(r)}${open ? ", and it doesn't keep them Private any more" : ""}.`);
   } catch (e) { toast(e.message, true); }
   loadAlbums();
 }
@@ -832,7 +836,7 @@ async function deleteBranch(path) {
   try {
     const own = state.albums.some((a) => sameName(a.name, path));
     const r = await api("/albums/delete", { method: "POST", body: { ids, what: own ? `Deleted ${path} and the ${plural(ids.length - 1, "album")} inside it` : `Deleted the ${plural(ids.length, "album")} in ${path}` } });
-    org.done(r, `Deleted ${plural(r.deleted, "album")} (${leafName(path)} and what's inside): their files stay where they are.`);
+    org.done(r, `Deleted ${plural(r.deleted, "album")} (${leafName(path)} and what's inside): their files stay where they are${stillBy(r)}.`);
   } catch (e) { toast(e.message, true); }
   loadAlbums();
 }
@@ -3390,4 +3394,4 @@ setDetails(store.get("details", true));
 renderChips();
 loadCharacters();
 loadAlbums();
-loadFolders().then(() => { reload(true); poll(); });
+loadFolders().then(() => { reload(true); poll(); org.jobsGoing(state.folders); });

@@ -402,6 +402,9 @@ a.btn { text-decoration: none; }
 .kpi .k { color: var(--dim); font-size: 12px; }
 .kpi .v { font-family: var(--display); font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .kpi .n { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kpi.words { flex-basis: 260px; }
+.kpi.words .v { font-size: 17px; line-height: 1.35; letter-spacing: 0; padding: 4px 0 3px; }
+.kpi.words .n { white-space: normal; }
 .st-card { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 14px 16px 16px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .st-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .st-card-head h2 { margin: 0; font-size: var(--fs-section); font-weight: 600; }
@@ -980,7 +983,11 @@ select option { background: #2e2c29; color: var(--text); }
   .selbar { height: auto; min-height: 46px; flex-wrap: wrap; row-gap: 6px; padding-top: 6px; padding-bottom: 6px; overflow: visible; }
   .selbar > * { flex: none; }
   .v-panel select, .v-panel .pick { max-width: 100%; }
-  .d-row, .set-row { flex-wrap: wrap; }
+  .d-row { flex-wrap: wrap; }
+}
+@media (max-width: 860px) {
+  .set-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .set-label { padding-top: 0; }
 }
 
 /* ---------------------------------------------------------------- zoom bar, View panel, captions, Waterfall */

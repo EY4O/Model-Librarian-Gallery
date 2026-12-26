@@ -194,6 +194,11 @@ class Job:
     def stop(self) -> None:
         self._stop.set()
 
+    def busy(self) -> str | None:
+        with self.lock:
+            s = self.state
+            return f"An export is running ({s['done']:,} of {s['total']:,} files)." if s.get("state") == "running" else None
+
     def start(self, files: list[dict], dest_dir: str, fmt: str, long_edge: int | None, keep: bool, quality: int) -> dict:
         if fmt not in FORMATS:
             raise ExportError("Export as the original, JPEG, PNG or WebP.")

@@ -67,6 +67,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     app[EXPORT] = _export.Job()
     from . import cardimport as _cardimport
     app[IMPORT] = _cardimport.Job()
+    app[IMPORT].was_cut_short(lib.data_dir)
     app[REMOTE] = {"runner": None, "sites": [], "mode": None, "ts": None, "https": False, "https_error": None, "renew": None,
                    "watch": None, "hosts": set(), "lock": asyncio.Lock(), "boot": None, "why": None, "away": False}  # (filled in as it runs)
     app.on_cleanup.append(_remote_cleanup)
@@ -390,9 +391,19 @@ def _away(request) -> bool:
 _PRIVATE_IN_PATH = (("id", ("/api/file/", "/api/thumb/"), "files"), ("fid", ("/api/folders/",), "folders"), ("aid", ("/api/albums/",), "albums"),
                     ("aid", ("/api/artists/",), "artists"), ("cid", ("/api/characters/",), "characters"), ("oid", ("/api/ops/",), "ops"))
 _PRIVATE_IN_BODY = {"/api/sort": ("file", "files"), "/api/sort/undo": ("file", "files"), "/api/characters/{cid}/review": ("files", "files"),
+                    "/api/file/{id}/characters": ("character", "characters"),
                     "/api/runs": ("workflow", "files"), "/api/albums/delete": ("ids", "albums"), "/api/duplicates/keep": ("ids", "files")}
 _PRIVATE_BY_NAME = {"/api/tags/change", "/api/albums/move", "/api/folders/{fid}/dirs/rename", "/api/folders/{fid}/dirs/move", "/api/folders/{fid}/dirs/delete"}
 _FIRST = "There's something Private in it. Show what's Private first (Settings, Private), then try again."
+
+
+def _int(i) -> int | None:
+    """An id as the handlers read it: int() takes 007 and " 7" for 7 too."""
+    try:
+        i = int(i) if isinstance(i, (int, str)) else None
+    except ValueError:
+        return None
+    return i if i is not None and abs(i) < 2 ** 63 else None
 
 
 async def _not_that(request) -> web.Response | None:
@@ -408,7 +419,7 @@ async def _not_that(request) -> web.Response | None:
         key, kind = _PRIVATE_IN_BODY[path]
         v = b.get(key)
         ids += [(kind, i) for i in (v if isinstance(v, list) else [v])]
-    ids = [(kind, int(i)) for kind, i in ids if isinstance(i, int) or isinstance(i, str) and i.isdecimal() and len(i) < 19]
+    ids = [(kind, i) for kind, i in ((kind, _int(i)) for kind, i in ids) if i is not None]
     if not ids and not b:
         return None
     db = _lib(request).db
@@ -1878,7 +1889,8 @@ async def queue_variations(request):
     try:
         count = int(b.get("count") or 4)
         prompts = comfy.variations(prompt, count, "next" if b.get("seeds") == "next" else "random")
-        ids = await comfy.queue(lib.settings.get("comfy_url"), prompts, got.get("workflow"))
+        seen = got.get("workflow")
+        ids = await comfy.queue(lib.settings.get("comfy_url"), prompts, [comfy.with_seeds(seen, prompt, p) for p in prompts] if isinstance(seen, dict) else None)
     except (TypeError, ValueError):
         return _err("How many is a number.", 422)
     except comfy.ComfyError as ex:
@@ -2598,11 +2610,20 @@ async def update_install(request):
     return web.json_response(await asyncio.to_thread(_settings_view, request))
 
 
+def at_work(app) -> str | None:
+    """What ending the Gallery now would cut short, in words (None: nothing)."""
+    if _EAGLE.get("state") == "applying":
+        return "An Eagle library is being brought in."
+    return app[IMPORT].busy() or app[EXPORT].busy()
+
+
 async def update_restart(request):
     """Close the window and have the launcher start the Gallery again, swapping in the waiting update first."""
     up = request.app[UPDATER]
     if not (up.root and up.staged() and _can_relaunch(request.app)):
         return _err("There's no update waiting, or this Gallery can't restart itself: close it and start it again.", 409)
+    if at_work(request.app):
+        return _err(f"{at_work(request.app)} Restart when it's done, or stop it first.", 409)
     request.app[RELAUNCH](_lib(request).reopen)  # the launcher waits for this one to close, then swaps the update in
     asyncio.get_running_loop().call_later(0.3, request.app[QUIT])  # after this answer has gone
     return web.json_response({"ok": True})
@@ -2632,6 +2653,8 @@ def _switch(request, target: list[str], data: str):
         return _err("That library is open already.", 409)
     if libraries.in_use(data):
         return _err("That library is open in another Gallery window already.", 409)
+    if at_work(request.app):
+        return _err(f"{at_work(request.app)} Open the other library when it's done, or stop it first.", 409)
     request.app[RELAUNCH](target)
     asyncio.get_running_loop().call_later(0.3, request.app[QUIT])  # after this answer has gone
     return None

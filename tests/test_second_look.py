@@ -211,7 +211,7 @@ def test_renamed_while_a_scan_goes_on(lib, tmp_path, monkeypatch):
     a, b, fa, fb, ids = setup(lib, tmp_path)
     seen = list(scan.walk(str(a)))
 
-    def past(root, skip, empty):
+    def past(root, skip, empty, unnamed):
         os.rename(a / "f0.png", a / "new name.png")
         fileops._relocate(lib.db, ids["f0.png"], fa, "new name.png")
         yield from (s for s in seen if s[1] != "f0.png")

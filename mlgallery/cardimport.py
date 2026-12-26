@@ -13,11 +13,13 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
 
 from . import dates, fileops, log, moves, scan
+from .config import write_atomic
 from .db import whole
 from .thumbs import find_ffmpeg
 
@@ -174,8 +176,9 @@ def plan(db, settings, src: str, layout: str, limit: int | None = None) -> dict:
             "example": (items[0]["sub"] + "/" if items and items[0]["sub"] else "") + os.path.basename(items[0]["path"]) if items else None}
 
 
-def _copy_checked(src: str, dest_dir: str, name: str, size: int, fp: str) -> str | None:
-    """Copy src into dest_dir as name (or "name (2)"...), checked. -> the name it got, or None: the same file's there."""
+def _copy_checked(src: str, dest_dir: str, name: str, size: int, fp: str, on_part=lambda path: None) -> str | None:
+    """Copy src into dest_dir as name (or "name (2)"...), checked. -> the name it got, or None: the same file's there.
+    on_part(path): the unfinished file it's about to write."""
     os.makedirs(dest_dir, exist_ok=True)
     stem, ext = os.path.splitext(name)
     for n in range(1, 1000):
@@ -189,6 +192,7 @@ def _copy_checked(src: str, dest_dir: str, name: str, size: int, fp: str) -> str
                 pass
             continue
         tmp = dest + ".mlg-part"
+        on_part(tmp)
         if not fileops.copy_checked(src, tmp):
             raise OSError(f"the copy of {name} didn't match the original")
         try:
@@ -207,6 +211,47 @@ class Job:
         self.lock = threading.Lock()
         self.state: dict = {"state": "idle"}
         self._stop = threading.Event()
+        self._note = None  # where it's written down how far this one is, till it ends (import.json in the data folder)
+
+    def busy(self) -> str | None:
+        """What to say to whoever is about to end the Gallery, while one runs."""
+        with self.lock:
+            s = self.state
+            if s.get("state") not in ("planning", "running"):
+                return None
+            return f"An import is running ({s['done']:,} of {s['total']:,} files)." if s.get("total") else "An import is running."
+
+    def was_cut_short(self, data_dir: str) -> None:
+        """An import that the Gallery ended in the middle of (closed, or the PC went off): its half-written file goes, and the
+        window says how far it came, until it's been said (stop())."""
+        self._note = os.path.join(data_dir, "import.json")
+        try:
+            with open(self._note, encoding="utf-8") as f:
+                was = json.load(f)
+            part = was.get("part")
+            if isinstance(part, str) and part.endswith(".mlg-part") and os.path.isfile(part):
+                fileops.remove(part)
+            with self.lock:
+                self.state = {"state": "cut", "failed": [], **{k: was[k] for k in ("src", "dest", "done", "total")}}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
+            log.oops("Reading how far an import came", ex)
+            self._write_down(None)
+
+    def _write_down(self, part: str | None) -> None:
+        if not self._note:
+            return
+        try:
+            if part is None:
+                if os.path.exists(self._note):
+                    os.remove(self._note)
+            else:
+                with self.lock:
+                    now = {k: self.state.get(k) for k in ("src", "dest", "done", "total")}
+                write_atomic(self._note, json.dumps({**now, "part": part}).encode())
+        except OSError as ex:
+            log.oops("Writing down how far an import is", ex)
 
     def status(self) -> dict:
         with self.lock:
@@ -214,6 +259,12 @@ class Job:
 
     def stop(self) -> None:
         self._stop.set()
+        with self.lock:
+            told = self.state.get("state") == "cut"
+            if told:
+                self.state = {"state": "idle"}
+        if told:
+            self._write_down(None)
 
     def start(self, lib, src: str, folder_id: int, layout: str) -> dict:
         folder = next((f for f in lib.folders() if f["id"] == int(folder_id)), None)
@@ -227,11 +278,21 @@ class Job:
             if self.state.get("state") in ("planning", "running"):
                 raise ImportError_("An import is running: wait for it, or stop it.")
             self._stop.clear()
+            self._note = os.path.join(lib.data_dir, "import.json")
             self.state = {"state": "planning", "done": 0, "total": 0, "copied": 0, "already": 0, "failed": [], "dest": folder["path"], "src": src}
         threading.Thread(target=self._run, args=(lib, src, folder, layout), name="import", daemon=True).start()
         return self.status()
 
     def _run(self, lib, src, folder, layout) -> None:
+        try:
+            self._import(lib, src, folder, layout)
+        except Exception as ex:  # (the index couldn't be written, say: said, and not left as if it were still running)
+            log.oops("Importing", ex)
+            with self.lock:
+                self.state.update(state="failed", error=str(ex) or type(ex).__name__)
+            self._write_down(None)
+
+    def _import(self, lib, src, folder, layout) -> None:
         try:
             p = plan(lib.db, lib.settings, src, layout)
         except (ImportError_, OSError) as ex:
@@ -252,7 +313,7 @@ class Job:
             name = os.path.basename(it["path"])
             err = got = None
             try:
-                got = _copy_checked(it["path"], os.path.join(folder["path"], *it["sub"].split("/")) if it["sub"] else folder["path"], name, it["size"], it["fp"])
+                got = _copy_checked(it["path"], os.path.join(folder["path"], *it["sub"].split("/")) if it["sub"] else folder["path"], name, it["size"], it["fp"], self._write_down)
             except OSError as ex:
                 err = str(ex.strerror or ex) if isinstance(ex, OSError) and ex.strerror else str(ex)
             with self.lock:
@@ -267,6 +328,7 @@ class Job:
                 rels.append(f"{it['sub']}/{got}" if it["sub"] else got)
                 if len(rels) >= 50:
                     index()  # (they show up as they come in)
+        self._write_down(None)
         try:
             index()
         except Exception as ex:  # (indexed later by the watcher or a rescan anyway)

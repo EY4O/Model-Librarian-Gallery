@@ -1,6 +1,6 @@
 // Model Librarian Gallery: Settings - the library, folders, phones and tablets, thumbnails, videos, Model Librarian, ComfyUI, the data folder, updates.
 
-import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, lib, modal, plural, progressBar, toast } from "./util.js";
+import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, keepFocus, lib, modal, plural, progressBar, toast } from "./util.js";
 import { dialog, done } from "./organize.js";
 import { privateCard } from "./private.js";
 import { qrSvg } from "./qr.js";
@@ -95,6 +95,7 @@ export async function renderSettings(root, ctx) {
     [[256, "256 px (quick, small)"], [384, "384 px"], [512, "512 px (sharp on big screens and large tiles)"]].map(([v, l]) => h("option", { value: v, selected: s.settings.thumb_size === v }, l)));
   const eagle = h("input", { type: "checkbox", checked: s.settings.skip_eagle, onchange: (e) => save({ skip_eagle: e.target.checked }, "Eagle setting"), id: "set-eagle" });
   const comfyNote = h("p.note", {}, "Open in ComfyUI sends a file's workflow there; Model Librarian (1.23 or newer) opens it in a new tab.");
+  const back = keepFocus(root);
   root.replaceChildren(
     h("header.st-head", {}, h("h1", {}, "Settings"), h("span.st-none", {}, `Model Librarian Gallery ${s.version}`)),
     libraries(lb, () => renderSettings(root, ctx), ctx),
@@ -103,6 +104,7 @@ export async function renderSettings(root, ctx) {
       folders.length ? h("ol.set-folders", {}, folders.map((f) => h("li", {},
         h("span.sf-name", {}, baseName(f.path)), h("code", {}, f.path),
         h("span.st-none", {}, f.online ? `${plural(f.file_count, "file")}${f.last_scan ? ` · looked through ${fmtDate(f.last_scan)}` : ""}` : "not reachable right now"),
+        f.unnamed ? h("span.st-none", {}, `${plural(f.unnamed, "file or folder", "files or folders")} in it can't be listed: there's a broken character in ${f.unnamed === 1 ? "its name" : "their names"} (half an emoji, say). Rename ${f.unnamed === 1 ? "it" : "them"} in Explorer.`) : null,
         h("div.row", {}, h("button.btn.small", { type: "button", onclick: () => ctx.rescan(f) }, "Look again"),
           h("button.btn.small", { type: "button", onclick: () => ctx.removeFolder(f) }, "Remove"))))) : h("p.st-none", {}, "No folders yet."),
       field("Eagle libraries", h("label.check", { for: "set-eagle" }, eagle, " Leave them out (recommended)"), "Eagle manages the files in its *.library folders; the Gallery doesn't index or touch them.")),
@@ -136,12 +138,14 @@ export async function renderSettings(root, ctx) {
       field("API token", secret("eagle_token", "Eagle API token"), "Only if your Eagle asks for one (Eagle: Preferences, Developer). Kept in the Gallery's settings on this PC.")),
     h("section.st-card.set", { "aria-label": "XMP sidecars" },
       h("div.st-card-head", {}, h("h2", {}, "XMP sidecars"), h("button.btn.small", { type: "button", onclick: async (e) => {
-        e.currentTarget.disabled = true;
+        const b = e.currentTarget;  // (the event's own is empty once it's waited)
+        b.disabled = true;
         try {
           const r = await api("/xmp/bring-in", { method: "POST" });
           toast(r.read ? `Read ${plural(r.read, "sidecar")}: ${plural(r.rated, "rating")}, ${plural(r.tagged, "file")} tagged, ${plural(r.noted, "note")} brought in.` : "No sidecars beside the files.");
         } catch (ex) { toast(ex.message, true); }
-        e.currentTarget.disabled = false;
+        b.disabled = false;
+        if (!document.activeElement || document.activeElement === document.body) b.focus({ preventScroll: true });
       } }, "Bring in from sidecars")),
       h("p.note.set-lede", {}, "Lightroom, Bridge, digiKam and darktable keep ratings and keywords in a small .xmp file beside each picture. Bring in from sidecars takes the rating, tags and note from those for the files that have none here yet (it only reads them)."),
       field("Write sidecars", h("label.check", { for: "set-xmp" }, h("input", { type: "checkbox", id: "set-xmp", checked: !!s.settings.xmp_sidecars,
@@ -170,6 +174,7 @@ export async function renderSettings(root, ctx) {
   );
   const body = h("div.set-body", {}, ...[...root.children].filter((c) => c.matches("section")));
   root.append(h("div.set-layout", {}, index(body, root), body));
+  back();
 }
 
 // what a bug report needs (log.py), shown first: you see everything that would be copied

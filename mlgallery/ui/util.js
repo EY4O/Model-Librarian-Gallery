@@ -202,6 +202,20 @@ export function holdFocus(el, { keep = [], also = [] } = {}) {
   };
 }
 
+// a page about to be drawn again: what had the focus there -> give it back (the same control, or, when that's gone, the
+// one now in its place)
+export function keepFocus(root) {
+  const all = () => [...root.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")].filter((x) => !x.disabled);
+  const name = (x) => x.id || `${x.tagName} ${x.type || ""} ${x.getAttribute("aria-label") || x.textContent.trim().slice(0, 80)}`;
+  const el = root.contains(document.activeElement) && document.activeElement !== root ? document.activeElement : null;
+  const near = el ? all().indexOf(el) : -1, key = el && name(el), nth = el ? all().filter((x) => name(x) === key).indexOf(el) : -1;
+  return () => {
+    if (!el || root.contains(document.activeElement)) return;
+    const now = all(), same = now.filter((x) => name(x) === key);
+    (same[nth] || same.at(-1) || now[Math.min(near, now.length - 1)])?.focus({ preventScroll: true });
+  };
+}
+
 // letters typed on a list go to the next name that starts with them, as in File Explorer (the same letter again: the one after)
 export function typeTo() {
   let typed = "", at = 0;

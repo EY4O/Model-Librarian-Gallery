@@ -55,7 +55,8 @@ def overview(lib, days: int | None = 30, models=None, *, fresh: bool = False, pa
 
 def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = ()) -> dict:
     from .library import FILE_IS
-    since = _midnight(days - 1) if days else 0  # (the last N days: today and the N - 1 before it, each whole)
+    since = _midnight(days - 1) if days else -1e15  # (all: scans of prints from before 1970 too)
+    # (the last N days: today and the N - 1 before it, each whole)
     which = f" AND ({' OR '.join(f'({FILE_IS[k]})' for k in parts)})" if parts else ""  # (only some kinds of file)
     scope = f"f.missing=0 AND d.online=1 AND f.shot >= ?{which}"
     base = f"FROM files f JOIN folders d ON d.id=f.folder_id WHERE {scope}"
@@ -65,10 +66,14 @@ def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = 
         t = c.execute(f"SELECT COUNT(*) n, SUM(f.kind='image') images, SUM(f.kind='video') videos, COALESCE(SUM(f.size), 0) size,"
                       f" SUM(f.meta=1) with_data, SUM({FILE_IS['photo']}) photos, SUM({FILE_IS['illustration']}) illustrations {base}", a).fetchone()
         out["totals"] = {k: t[k] or 0 for k in ("n", "images", "videos", "size", "with_data", "photos", "illustrations")}
-        # the timeline: per day for a short range, per week (from Monday) for a longer one
-        week = not days or days > 62
-        bucket = f"date(f.shot, 'unixepoch', 'localtime', 'weekday 0', '-6 days')" if week else DAY
-        out["timeline"] = {"by": "week" if week else "day", "points": [dict(r) for r in c.execute(
+        # the timeline: per day for a short range, per week (from Monday) for a longer one; all of a library of many years, per
+        # month (or year), so that every column has room
+        first, last = c.execute(f"SELECT MIN(f.shot), MAX(f.shot) {base}", a).fetchone() if not days else (0, 0)
+        years = ((last or 0) - (first or 0)) / (365.25 * 86400)
+        by = ("year" if years > 40 else "month" if years > 6 else "week") if not days or days > 62 else "day"
+        bucket = {"day": DAY, "week": "date(f.shot, 'unixepoch', 'localtime', 'weekday 0', '-6 days')",
+                  "month": "date(f.shot, 'unixepoch', 'localtime', 'start of month')", "year": "date(f.shot, 'unixepoch', 'localtime', 'start of year')"}[by]
+        out["timeline"] = {"by": by, "points": [dict(r) for r in c.execute(
             f"SELECT {bucket} AS at, SUM(f.kind='image') images, SUM(f.kind='video') videos {base} GROUP BY at ORDER BY at", a)]}
         # what it was made with: each file under its checkpoint's family (the model stored with what made it)
         made_with = c.execute(
@@ -110,10 +115,11 @@ def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = 
             x["n"] += r["n"]
             x["size"] += r["size"]
         out["drives"] = sorted(drives.values(), key=lambda x: -x["size"])
-        used = {r[0].lower() for r in c.execute("SELECT DISTINCT name FROM uses")}
         # colours: how much of the pictures each colour family covers (each picture counts once in all)
         col_rows = c.execute(f"SELECT {bucket} AS at, k.family, SUM(k.ratio) s FROM colors k JOIN files f ON f.id=k.file_id JOIN folders d ON d.id=f.folder_id"
                              f" WHERE {scope} GROUP BY at, k.family ORDER BY at", a).fetchall()
+    with lib.db.hide(False), lib.db.read() as c:  # (Private ones too, shown or not: "never used" is what you'd delete a model by)
+        used = {r[0].lower() for r in c.execute("SELECT DISTINCT name FROM uses")}
     resolve = families.Resolver(models)
     fam_of = {}
     totals: dict[str, int] = {}

@@ -50,8 +50,11 @@ def from_name(name: str, mtime: float | None = None) -> float | None:
     if h is not None:
         return _local(y, mo, d, h, mi, s or 0)
     day = _local(y, mo, d, 12)
-    if day and mtime and time.localtime(mtime)[:3] == (y, mo, d):
-        return None  # its modified time says when that day, better than a made-up hour: shown by that
+    try:
+        if day and mtime and time.localtime(mtime)[:3] == (y, mo, d):
+            return None  # its modified time says when that day, better than a made-up hour: shown by that
+    except (OSError, OverflowError, ValueError):  # (Windows can't say what day a time before 1970 is)
+        pass
     return day
 
 

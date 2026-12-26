@@ -44,12 +44,12 @@ def _message(text: str) -> None:
 
 
 def _ask(text: str) -> bool:
-    """A yes or no before there's a window."""
+    """A yes or no, before there's a window or as it closes."""
     print(text, file=sys.stderr)
     if _box():
         try:
             import ctypes
-            return ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x4 | 0x30) == 6  # (Yes and No, the warning sign)
+            return ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x4 | 0x30 | 0x50000) == 6  # (Yes and No, the warning sign; in front)
         except Exception:
             return False
     try:
@@ -284,7 +284,21 @@ def main(argv=None) -> int:
         except Exception:
             return None
 
-    def quit_app():
+    def may_end() -> bool:
+        """An import or export running: the Gallery is only ended if you say so."""
+        from .server import at_work
+        try:
+            busy = at_work(info["runner"].app)
+        except Exception:  # (not up yet)
+            busy = None
+        if not busy or not _box():  # (no box to ask with: ended, as you said)
+            return True
+        return _ask(f"{busy} Close the Gallery all the same?\n\nWhat's been copied so far stays, and nothing is taken from where it came from."
+                    + (" Import again later and only the rest is copied." if "import is" in busy else ""))
+
+    def quit_app(sure: bool = False):
+        if not sure and not may_end():
+            return
         window["quitting"] = True
         if window["w"]:
             _save_window_place(hwnd_of(), pick["home"])  # destroy() isn't a close: the closing event doesn't come
@@ -309,7 +323,7 @@ def main(argv=None) -> int:
     info = {}
     hooks = {}  # the server alone has no window to close, so it can't switch libraries or restart
     if not args.server:
-        hooks.update(quit=quit_app, relaunch=relaunch)
+        hooks.update(quit=lambda: quit_app(True), relaunch=relaunch)
         from . import clip
         if clip.available():
             hooks.update(clipboard=clip.put)
@@ -435,7 +449,7 @@ def main(argv=None) -> int:
                         except Exception:
                             pass
                     return False
-                return None
+                return None if window["quitting"] or may_end() else False
             window["w"].events.shown += shown
             window["w"].events.closing += closing
             webview.start(private_mode=False, storage_path=os.path.join(pick["home"], "webview"))

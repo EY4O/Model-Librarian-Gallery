@@ -1,7 +1,7 @@
 // Model Librarian Gallery: the Tags page - every tag with how many pictures have it, to rename, merge or delete in all of
 // them at once. Each change is one step in History, with Undo.
 
-import { api, ask, askText, cantLoad, emptyArt, h, icon, media, menu, modal, plural, store } from "./util.js";
+import { api, ask, askText, cantLoad, emptyArt, h, icon, keepFocus, media, menu, modal, plural, store } from "./util.js";
 import { done } from "./organize.js";
 import { isPrivate, lockIcon, privateItem } from "./private.js";
 
@@ -139,6 +139,7 @@ export async function renderTags(root, ctx) {
   sort.addEventListener("change", () => { store.set("tagSort", sort.value); draw(); });
   drawViews();
   draw();
+  const back = keepFocus(root);
   root.replaceChildren(...[
     h("header.st-head", {}, h("h1", {}, "Tags"), all.length ? h("div.row", {}, all.length > 12 ? box : null, h("label.select", {}, sort), views) : null),
     data.alike.length ? h("section.st-card", { "aria-label": "Written two ways" },
@@ -150,4 +151,5 @@ export async function renderTags(root, ctx) {
       h("p", {}, "Tag a picture in its details, or several at once with Tag in the bar under a selection. Tags that come with a picture, from its workflow or the site it's from, are listed here too."))]),
   ].filter(Boolean));
   if (at) [...list.children].find((li) => li.dataset.tag === at)?.querySelector(".link")?.focus();
+  back();
 }

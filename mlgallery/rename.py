@@ -41,7 +41,10 @@ def render(pattern: str, f: dict, n: int, width: int) -> str:
         if key == "n":
             return str(n).zfill(int(pad) if pad else width)
         if key == "date":
-            return time.strftime("%Y-%m-%d", time.localtime(f["shot"])) if f.get("shot") else ""
+            try:
+                return time.strftime("%Y-%m-%d", time.localtime(f["shot"])) if f.get("shot") else ""
+            except (OSError, OverflowError, ValueError):  # (before 1970, which Windows can't tell the day of)
+                return ""
         if key == "name":
             return os.path.splitext(f["name"])[0]
         v = f.get(key)

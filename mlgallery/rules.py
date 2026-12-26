@@ -16,7 +16,7 @@ import datetime
 import json
 import re
 
-from . import search
+from . import colors, search
 
 TEXT_OPS = [["contains", "contains"], ["excludes", "excludes"], ["begins", "begins with"], ["ends", "ends with"], ["is", "is"],
             ["regex", "matches the regex"]]
@@ -100,12 +100,18 @@ def _value(v) -> str:
 
 
 def _number(v, whole=False) -> str:
+    if whole and re.fullmatch(r"\s*[+-]?[0-9]{1,30}\s*", str(v)):  # (a seed: more digits than a float keeps)
+        if abs(int(v)) >= 2 ** 63:
+            raise ValueError(f"{v} is more than a seed can be here.")
+        return str(int(v))
     try:
         x = float(str(v).strip())
     except ValueError:
         raise ValueError(f"{v} isn't a number.") from None
     if x != x or abs(x) > 1e15:
         raise ValueError(f"{v} isn't a number.")
+    if whole and x != int(x):
+        raise ValueError(f"{v}: a whole number, please.")
     return str(int(x)) if whole or x == int(x) else repr(x)
 
 
@@ -136,13 +142,16 @@ def rule(r: dict) -> str | None:
     if kind == "number" or kind == "date":
         if op == "between":
             pair = raw if isinstance(raw, (list, tuple)) else str(raw or "").split("..")
-            if len(pair) != 2 or any(str(x).strip() == "" for x in pair):
+            given = [str(x if x is not None else "").strip() for x in pair]
+            if len(pair) == 2 and any(given) and not all(given):
+                raise ValueError(f"{f['label']} between {given[0] or '…'} and {given[1] or '…'}: fill in both.")
+            if len(pair) != 2 or not all(given):
                 return None
             conv = (lambda x: _number(x, f.get("whole"))) if kind == "number" else _date
             a, b = conv(pair[0]), conv(pair[1])
             return f"{key}:{a}..{b}" if kind == "date" else f"{key}:{a}-{b}"
     if field == "search":  # (a search as typed: its own quotes and all)
-        v = search.fits(str(raw or "").strip())
+        v = search.closed(search.fits(str(raw or "").strip()))
         return (f"({v})" if op == "matches" else f"-({v})") if v else None
     v = _value(raw)
     if not v:
@@ -176,6 +185,8 @@ def rule(r: dict) -> str | None:
         word = f"is:{low}" if low in ("image", "video") else f"ext:{_q(low)}"
         return ("-" if op == "isnot" else "") + word
     if field == "color":
+        if search.unclear(f"color:{_q(v)}"):
+            raise ValueError(f"{v} isn't a colour the Gallery knows: {', '.join(colors.FAMILIES)}, or #ff8800.")
         return f"{'-' if op == 'notlike' else ''}color:{_q(v)}"
     if field == "shape":
         if v not in search.SHAPES:

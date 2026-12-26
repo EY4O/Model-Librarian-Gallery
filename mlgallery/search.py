@@ -49,6 +49,17 @@ def fits(q) -> str:
     return q
 
 
+def closed(q: str) -> str:
+    """A search that can stand between brackets among others: a quote left open closed, an open bracket too. ValueError where a
+    ) of its own would end the group it's put in."""
+    q += '"' if q.count('"') % 2 else ""
+    marks = [x[0] for x in _lex(q)]
+    q += " )" * (marks.count("(") - marks.count(")"))
+    if _parse(_lex(f"({q})")) != ("and", [_parse(_lex(q))]):
+        raise ValueError("That search has a bracket too many: put text with a bracket in it between quotes.")
+    return q
+
+
 TOKEN = re.compile(r'(-?)(?:(\w+):)?(?:"([^"]*)"?|(\S+))')
 KEYS = {"model", "lora", "tag", "rating", "is", "has", "no", "sampler", "scheduler", "seed", "steps", "neg", "vae", "ext",
         "cfg", "size", "after", "before", "on", "character", "review", "album", "date", "strength", "color", "colour", "artist", "site", "path",
@@ -318,6 +329,13 @@ def _folded(col: str, v: str) -> tuple[str, str]:
 _UNSPACED = re.compile("[\u0e00-\u0eff\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 
 
+def _is_tag(db, name: str) -> bool:
+    """Is there a tag of exactly this name (5*), rather than ones beginning so?"""
+    col, v = _folded("name", name)
+    with db.read() as c:
+        return c.execute(f"SELECT 1 FROM tags WHERE {col} = ? COLLATE NOCASE", (v,)).fetchone() is not None
+
+
 def _when(v: str):
     """created:2026-10 (that month), >=2026-10-01 (from that day), <2026-10-01 (before it), 7d, 2026-10-01..2026-10-23
     (the two days and those between) -> [start, end) as timestamps, or None."""
@@ -401,16 +419,16 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
         elif key in ("model", "lora", "vae"):
             kinds = {"model": ("checkpoint", "unet"), "lora": ("lora",), "vae": ("vae",)}[key]
             strength = ""
-            if key == "lora" and "@" in v:  # lora:name@0.6-0.8: used at that strength
-                v, _, sv = v.rpartition("@")
+            if key == "lora" and "@" in v:  # lora:name@0.6-0.8: used at that strength (but the @ may be the name's own: style@v1)
+                name, _, sv = v.rpartition("@")
                 r = _frange(sv)
-                if not r:
-                    where.append("0")
-                    continue
-                strength = " AND strength BETWEEN ? AND ?"
+                if r and not (db is not None and any(_loose(v) == _loose(n) for n in _names(db, kinds))):
+                    v, strength = name, " AND strength BETWEEN ? AND ?"
+                else:
+                    r = None
             if db is None:
                 where.append(f"f.id IN (SELECT file_id FROM uses WHERE kind IN ({_in(kinds)}) AND name LIKE ? ESCAPE '\\'{strength})")
-                args += [*kinds, f"%{_like(v)}%", *(r if strength else [])]
+                args += [*kinds, f"%{_like(v)}%", *(r if strength else ())]
                 continue
             low = _loose(v)
             hits = [n for n in _names(db, kinds) if low in _loose(n)]
@@ -514,14 +532,16 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
                 continue
             where.append(f"{DATES[key]} >= ? AND {DATES[key]} < ?")
             args += span
-        elif key == "tag" and "*" in v:  # tag:dusk*: the tags beginning so (*dusk, *dusk*: ending, holding)
+        elif key == "tag" and "*" in v and not (db is not None and _is_tag(db, v)):  # tag:dusk*: the tags beginning so (*dusk, *dusk*: ending, holding)
             col, v = _folded("t.name", v)
             where.append(f"f.id IN (SELECT ft.file_id FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.removed=0 AND {col} LIKE ? ESCAPE '\\')")
             args.append("%".join(_like(p) for p in v.split("*")))
         elif key == "tag":
             col, v = _folded("t.name", v)
-            where.append(f"f.id IN (SELECT ft.file_id FROM file_tags ft JOIN tags t ON t.id=ft.tag_id WHERE ft.removed=0 AND {col} = ? COLLATE NOCASE)")
-            args.append(v)
+            # (a search quotes a name with ", so one with those in it is looked for without them)
+            where.append(f"f.id IN (SELECT ft.file_id FROM file_tags ft WHERE ft.removed=0 AND ft.tag_id IN (SELECT t.id FROM tags t WHERE {col} = ? COLLATE NOCASE"
+                         f" UNION SELECT t.id FROM tags t WHERE instr(t.name, '\"') AND replace({col}, '\"', '') = ? COLLATE NOCASE))")
+            args += [v, v]
         elif key == "rating":
             if v.strip() in ("0", "none"):
                 where.append("f.id NOT IN (SELECT file_id FROM marks WHERE rating > 0)")
@@ -639,8 +659,10 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
                 where.append("f.id IN (SELECT value FROM json_each(?))")
                 args.append(found)
         elif key == "ext":
-            where.append("f.ext = ?")
-            args.append("." + v.lower().lstrip("."))
+            ext = "." + v.lower().lstrip(".")
+            same = next((x for x in ((".jpg", ".jpeg"), (".tif", ".tiff")) if ext in x), (ext,))  # (one kind, written two ways)
+            where.append(f"f.ext IN ({', '.join('?' * len(same))})")
+            args += same
     for words_, col, cols in ((words, "{name prompt models tags}", ("name", "prompt", "models", "tags")), (neg_words, "negative", ("negative",))):
         for w in [w for w in words_ if _UNSPACED.search(w)]:  # looked for anywhere in the text, not as a word of it
             words_ = [x for x in words_ if x is not w]
@@ -670,7 +692,7 @@ TAKES = {"rating": "0 to 5, a range (3-5) or >= and <=",
          "filesize": "megabytes (5), >=500kb or 1gb", "strength": "0.8, a range (0.6-0.8) or >= and <=",
          "lora": "a name, or a name and its strength (name@0.6-0.8)", "size": "width x height (1024x1536)",
          "shape": ", ".join(list(SHAPES)[:-1]) + f" or {list(SHAPES)[-1]}",
-         **dict.fromkeys(("color", "colour"), "a colour's name (red, teal) or #ff8800"),
+         **dict.fromkeys(("color", "colour"), "a colour's name (red, cyan) or #ff8800"),
          **dict.fromkeys(("date", "on", "before", "after", "created", "modified", "imported"), _DAY)}
 
 
@@ -686,7 +708,9 @@ def unclear(q: str) -> list[str]:
                 out.append(f"There's no filter called {m.group(1)}. Did you mean {near[0]}:{m.group(2)}?")
             continue
         name = key.lstrip("-")
-        if name in TAKES and v.strip() and _flat([(name, v)])[0] == ["0"]:
+        # (a LoRA's @ that isn't a strength is looked for as part of its name)
+        odd = name == "lora" and "@" in v and not _frange(v.rpartition("@")[2])
+        if name in TAKES and v.strip() and (odd or _flat([(name, v)])[0] == ["0"]):
             out.append(f"{name}:{v} isn't something to look for: {name} takes {TAKES[name]}.")
     return list(dict.fromkeys(out))
 

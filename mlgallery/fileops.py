@@ -64,6 +64,21 @@ def _full(root: str, rel: str) -> str:
     return os.path.join(root, *rel.split("/"))
 
 
+LONGEST = 255 if os.name == "nt" else 4000  # a path Windows takes (259), with room for .xmp after it
+
+
+def trash_rel(root: str, top: str, rel: str, fid: int) -> str:
+    """Where a file goes in the Trash: top (.mlg-trash/20261226-150000), then its own path in the folder. Where that would be
+    longer than Windows takes, its name alone, cut short, with its number. (Its record keeps the real one to go back to.)"""
+    at = f"{top}/{rel}"
+    full = _full(root, at)
+    if len(full) <= LONGEST and len(os.path.dirname(full)) < LONGEST - 11:  # (a folder's path: 247)
+        return at
+    stem, ext = os.path.splitext(rel.split("/")[-1])
+    end = f"~{fid}{ext}"
+    return f"{top}/{stem[:max(0, LONGEST - len(_full(root, top)) - 1 - len(end))].rstrip(' .')}{end}"
+
+
 def _planned(dest_dir: str, name: str) -> str:
     """A name there as `taken` has it, whatever its capitals (a Mac's disks don't mind them either, and normcase leaves them there)."""
     return os.path.normcase(os.path.join(dest_dir, name)).lower()
@@ -351,7 +366,7 @@ def trash(db, ids) -> dict:
                 failed.append({"id": r["id"], "error": "not reachable"})
                 continue
             fs = ([video] if video is not None and os.path.isfile(_full(video["root"], video["rel"])) else []) + [r]
-            part.append((r, [{"id": f["id"], "folder": f["folder_id"], "rel": f["rel"], "trash_rel": f"{TRASH}/{stamp}/{f['rel']}"} for f in fs]))
+            part.append((r, [{"id": f["id"], "folder": f["folder_id"], "rel": f["rel"], "trash_rel": trash_rel(f["root"], f"{TRASH}/{stamp}", f["rel"], f["id"])} for f in fs]))
             was.update({f["id"]: f["missing"] for f in fs})
         # the index says so before they go: ended in the middle, the ones that went are in the Trash to put back, and a
         # scan finds the others where they were

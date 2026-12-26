@@ -182,7 +182,15 @@ def save(ml_dir: str, recipe: dict, thumb: bytes | None = None) -> dict:
     return r
 
 
+_changing = threading.Lock()  # (a recipe is read, changed and written: two changes at once, and one would be lost)
+
+
 def update(ml_dir: str, rid: str, patch: dict) -> dict | None:
+    with _changing:
+        return _update(ml_dir, rid, patch)
+
+
+def _update(ml_dir: str, rid: str, patch: dict) -> dict | None:
     r = get(ml_dir, rid)
     if r is None:
         return None

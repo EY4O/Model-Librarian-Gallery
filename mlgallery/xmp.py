@@ -23,6 +23,7 @@ import errno
 import io
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -48,6 +49,15 @@ def sidecar(path: str) -> str:
     return path + ".xmp"
 
 
+# What XML can't hold at all: a sidecar with one in it isn't XML any more, and no program reads it. (Text pasted from Word has
+# a vertical tab for its line breaks.)
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _plain(s: str) -> str:
+    return _NOT_XML.sub("", re.sub("[\x0b\x0c]", "\n", s))
+
+
 def facts(c, fid: int) -> dict:
     """What there is to say about a file (empty: nothing)."""
     m = c.execute("SELECT rating, favorite FROM marks WHERE file_id=?", (fid,)).fetchone()
@@ -64,12 +74,12 @@ def facts(c, fid: int) -> dict:
         out["favorite"] = True
     if flag and flag[0] == 1:
         out["picked"] = True
-    if tags:
-        out["tags"] = tags
-    if chars:
-        out["characters"] = chars
-    if note and note[0].strip():
-        out["note"] = note[0]
+    for key, names in (("tags", tags), ("characters", chars)):
+        names = [x for x in (_plain(n).strip() for n in names) if x]
+        if names:
+            out[key] = names
+    if note and _plain(note[0]).strip():
+        out["note"] = _plain(note[0])
     return out
 
 
@@ -127,10 +137,12 @@ def _drop(descs, tag: str) -> None:
             d.remove(child)
 
 
-def render(f: dict, existing: bytes | None = None, wrote: dict | None = None) -> bytes:
+def render(f: dict, existing: bytes | None = None, wrote: dict | None = None, beside: bool = True) -> bytes:
     """The sidecar: ours alone, or `existing` with ours added: a rating or note of ours takes the place of the one there,
     our tags join the keywords there, and of what's there only what we put in earlier (wrote: said(), as it was then) is
-    ever taken out. ValueError: `existing` isn't XMP we can read."""
+    ever taken out. A rating or note changed there since (in Lightroom, say) and not here stays as it is there (beside:
+    `existing` is the one we wrote, not one that was waiting where the file was moved to). ValueError: `existing` isn't XMP we can
+    read."""
     prefixes = dict(PREFIXES)
     if existing:
         root, theirs = _theirs(existing)
@@ -150,11 +162,18 @@ def render(f: dict, existing: bytes | None = None, wrote: dict | None = None) ->
 
         def were_ours(field: str, there: str) -> bool:
             return old.get(field) is ... or old.get(field) is not None and _same(old[field], there)
+
+        def newer_there(field: str, there) -> bool:
+            return beside and there is not None and field in old and old[field] is not ... and field in now and _same(old[field], now[field]) and not _same(old[field], there)
         theirs_now = next((r for r in map(_rating, descs) if r is not None), None)
-        if now.get("rating") or theirs_now is not None and were_ours("rating", theirs_now):
+        if newer_there("rating", theirs_now):
+            f = {k: v for k, v in f.items() if k != "rating"}
+        elif now.get("rating") or theirs_now is not None and were_ours("rating", theirs_now):
             _drop(descs, f"{{{XMP}}}Rating")
         note = next((x[0] for x in (_items(d, f"{{{DC}}}description") for d in descs) if x), None)
-        if now.get("note") or note is not None and were_ours("note", note):
+        if newer_there("note", note):
+            f = {k: v for k, v in f.items() if k != "note"}
+        elif now.get("note") or note is not None and were_ours("note", note):
             _drop(descs, f"{{{DC}}}description")
         for field, tag in (("subjects", f"{{{DC}}}subject"), ("tree", f"{{{LR}}}hierarchicalSubject")):
             there = [x for d in descs for x in _items(d, tag)]
@@ -188,9 +207,20 @@ def render(f: dict, existing: bytes | None = None, wrote: dict | None = None) ->
     return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n' + body + '\n<?xpacket end="w"?>\n').encode("utf-8")
 
 
+TOOLKIT = b'x:xmptk="Model Librarian Gallery'
+
+
+def _readable(data: bytes) -> bool:
+    try:
+        ET.fromstring(data)
+        return True
+    except ET.ParseError:
+        return False
+
+
 def is_ours(data: bytes) -> bool:
     """The Gallery's alone: written by it (its own toolkit line), and nothing in it another program has put there since."""
-    if b'x:xmptk="Model Librarian Gallery' not in data[:600]:
+    if TOOLKIT not in data[:600]:
         return False
     try:
         rdf = ET.fromstring(data).find(f"{{{RDF}}}RDF")
@@ -402,6 +432,7 @@ class Writer:
         dest = sidecar(path)
         created = bool(prev and prev[1])
         wrote = {"mlg": []} if not prev else ALL if prev[2] is None else json.loads(prev[2])
+        beside = bool(prev) and (prev[0] == dest or not os.path.exists(dest))
         try:
             if prev and prev[0] != dest and os.path.isfile(prev[0]) and not os.path.exists(dest):
                 _follow(prev[0], dest)  # (the file moved, was renamed or went to the Trash: its sidecar goes with it)
@@ -418,9 +449,11 @@ class Writer:
                 if any(wrote.values()):
                     _write_atomic(dest, render(f, existing, wrote))  # (someone else's: only what we put in taken out)
                 return (dest, False)
+            if existing is not None and created and TOOLKIT in existing[:600] and not _readable(existing):
+                existing = None  # (ours, spoilt by a character XML can't hold, before 1.45.2: written anew)
             if existing is not None and not (is_ours(existing) and only(existing, wrote)):
                 try:
-                    data = render(f, existing, wrote)
+                    data = render(f, existing, wrote, beside)
                 except (ValueError, ET.ParseError):
                     self.failed += 1
                     return None  # (one we can't read: left alone)
@@ -438,6 +471,38 @@ class Writer:
             return None
 
 
+def _about_another(path: str, wrote: str | None) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(4 * 1024 * 1024)
+        return is_ours(data) and only(data, ALL if wrote is None else json.loads(wrote))
+    except (OSError, ET.ParseError, ValueError):
+        return False
+
+
+def go_along(db, items: list[dict]) -> None:
+    """The Gallery's sidecars of files just put in the Trash ({id, folder, rel, trash_rel}) go there now, not when the writer
+    comes to them: the folder they were in is about to be removed, if it's empty."""
+    with db.read() as c:
+        if not c.execute("SELECT 1 FROM library_meta WHERE key=?", (META_KEY,)).fetchone():
+            return
+        roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
+        written = {r["file_id"]: r["path"] for r in c.execute("SELECT file_id, path FROM xmp_written")}
+    went = []
+    for it in items:
+        old, root = written.get(it["id"]), roots.get(it["folder"])
+        new = root and sidecar(os.path.join(root, *it["trash_rel"].split("/")))
+        if not new or old != sidecar(os.path.join(root, *it["rel"].split("/"))) or os.path.exists(new):
+            continue
+        try:
+            _follow(old, new)
+            went.append((new, it["id"], old))
+        except OSError:
+            continue  # (in use: the writer sees to it)
+    with db.write() as c:
+        c.executemany("UPDATE xmp_written SET path=? WHERE file_id=? AND path=?", went)
+
+
 @whole
 def bring_in(lib) -> dict:
     """The rating, tags and note from each file's sidecar, for files with none of their own yet. -> counts."""
@@ -449,11 +514,15 @@ def bring_in(lib) -> dict:
                 EXISTS (SELECT 1 FROM file_tags WHERE file_id=f.id AND removed=0 AND source='user') AS tagged,
                 EXISTS (SELECT 1 FROM file_notes WHERE file_id=f.id) AS noted
             FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing=0""").fetchall()
+        written = {os.path.normcase(r["path"]): r for r in c.execute("SELECT file_id, path, wrote FROM xmp_written")}
     found = []
     for r in rows:
         path = os.path.join(r["path"], *r["rel"].split("/"))
         if not (os.path.isfile(sidecar(path)) or os.path.isfile(os.path.splitext(path)[0] + ".xmp")):
             continue
+        w = written.get(os.path.normcase(sidecar(path)))
+        if w and w["file_id"] != r["id"] and _about_another(sidecar(path), w["wrote"]):
+            continue  # (what the Gallery wrote of another picture, that had this name before)
         got = read(path)
         if got:
             found.append((r, got))

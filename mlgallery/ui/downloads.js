@@ -32,12 +32,15 @@ export async function renderDownloads(root, ctx) {
   };
   const after = (r, text) => org.done(r, text);  // (which draws this screen again, as Undo does)
   // each: every one into the folder suggested for it (dest: for any with no suggestion)
-  const fileThem = async (keys, dest, artist, each = false) => {
+  const fileThem = async (keys, dest, artist, each = false, inDialog = false) => {
     try {
       const r = await api("/inbox/file", { method: "POST", body: { items: keys, folder: dest.folder, sub: dest.sub, ...(artist !== undefined ? { artist } : {}), ...(each ? { each } : {}) } });
       keys.forEach((k) => sel.delete(k));
       after(r, `Filed ${plural(r.filed, "download")} in ${r.folders > 1 ? `${r.folders} folders` : baseName(r.dest)}${r.failed.length ? `; ${r.failed.length} couldn't be: ${r.failed[0].error}` : ""}.`);
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+      if (inDialog) throw e;  // (said in it, and it stays open)
+      toast(e.message, true);
+    }
   };
   const dismiss = async (keys) => {
     try {
@@ -104,7 +107,7 @@ export async function renderDownloads(root, ctx) {
       differ ? h("label.check", { for: each.id }, each, h("span", {}, "Each into its own artist's folder, as suggested")) : null,
       h("p.note", {}, `${differ ? "They're suggested for different folders: ticked, each goes to the one its card shows; unticked, they all go where you pick here. " : ""}They're moved out of the downloads folder into the library, with who made them and where they're from. History can undo it.`)), {
       submitLabel: "File",
-      submit: () => fileThem(keys, { folder: Number(folder.value), sub: sub.value }, artist.value.trim() ? artist.value.trim() : undefined, eachNow()),
+      submit: () => fileThem(keys, { folder: Number(folder.value), sub: sub.value }, artist.value.trim() ? artist.value.trim() : undefined, eachNow(), true),
     });
   };
   // a character from the picture's note: made (character null), or added to one of yours

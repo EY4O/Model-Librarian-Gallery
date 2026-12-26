@@ -24,7 +24,7 @@ def test_asked_with_no_console_at_all(monkeypatch):
     monkeypatch.setattr(sys, "stderr", None)  # (pythonw, as the launcher starts it)
     monkeypatch.setattr(sys, "stdout", None)
     app._message("already open")
-    assert app._ask("put it back?") is True and said == [0x40, 0x34]
+    assert app._ask("put it back?") is True and said == [0x40, 0x50034]
 
 
 def header(p): open(p, "r+b").write(os.urandom(200))

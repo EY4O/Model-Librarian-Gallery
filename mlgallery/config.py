@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 
 from . import APP_NAME
 
@@ -58,7 +59,14 @@ def write_atomic(path: str, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
+        for left in range(20, -1, -1):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:  # (Windows: someone is reading the old one this moment)
+                if os.name != "nt" or not left or os.path.isdir(path):
+                    raise
+                time.sleep(0.02)
     except BaseException:
         try:
             os.remove(tmp)

@@ -159,10 +159,7 @@ export function exportDialog(selection, count) {
         quality: Number(quality.value), keep: keep.value === "1" };
       const st = await api("/export", { method: "POST", body });
       store.set("export", { dest: body.dest, format: body.format, size: body.size || "", quality: body.quality, keep: body.keep });
-      follow("/export", st, "Exporting", (st) => {
-        const lost = st.lost ? ` In ${plural(st.lost, "file")} not all of what made it fit (a large workflow in a JPEG).` : "";
-        return `Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${lost}`;
-      });
+      exporting(st);
     },
   });
 }
@@ -192,6 +189,25 @@ function follow(path, st, doing, said, after = null, heed = () => false) {  // (
   setTimeout(tick, 300);
 }
 
+const importing = (st) => follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.${leftBehind(st) ? ` ${leftBehind(st)}` : ""}`, () => refreshAll(), (st) => !!leftBehind(st));
+const exporting = (st) => follow("/export", st, "Exporting", (st) => {
+  const lost = st.lost ? ` In ${plural(st.lost, "file")} not all of what made it fit (a large workflow in a JPEG).` : "";
+  return `Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${lost}`;
+});
+
+// the window opened (or loaded again) with one running: it's followed on; or an import cut short last time: said once
+export async function jobsGoing(folders) {
+  try {
+    const [im, ex] = await Promise.all([api("/import"), api("/export")]);
+    if (im.state === "running" || im.state === "planning") return importing(im);
+    if (ex.state === "running") return exporting(ex);
+    if (im.state !== "cut") return;
+    const t = showToast(h("div.toast", { role: "alert" }, h("span", {}, `The import from ${im.src} was cut short: the Gallery ended ${im.done.toLocaleString()} of ${plural(im.total, "file")} in. Import again and only the rest is copied.`),
+      h("button.btn.small", { type: "button", onclick: () => { t.remove(); importDialog(folders, { path: im.src }); } }, "Import again…")), 60_000);
+    await api("/import/stop", { method: "POST" });  // (it's been said)
+  } catch { /* the page says itself when it can't reach the Gallery */ }
+}
+
 // what an import leaves on the card: kinds the Gallery doesn't show ({".cr3": 12}), files in hidden folders, empty ones: said before and after
 function leftBehind({ other, skipped }) {
   const { hidden = 0, empty = 0 } = skipped || {};
@@ -207,16 +223,16 @@ function leftKinds(other) {
 
 // ---------------------------------------------------------------- import from a camera card (cardimport.py)
 // a card's DCIM folder (found by itself), or any folder; into one of the library folders, by day or month taken
-export async function importDialog(folders, { drive = null } = {}) {  // (drive: the card just put in)
+export async function importDialog(folders, { drive = null, path: again = null } = {}) {  // (drive: the card just put in; path: a folder to begin with)
   const online = folders.filter((f) => f.online);
   if (!online.length) return toast("Add a folder to the library first: the pictures are copied into one of yours.", true);
   const { cards } = await api("/import/cards").catch(() => ({ cards: [] }));
-  const src = cards.find((c) => c.drive === drive)?.path;
+  const src = cards.find((c) => (again ? c.path === again : c.drive === drive))?.path;
   const last = store.get("import", {});
   const from = h("select", { "aria-label": "From" },
     ...cards.map((c) => h("option", { value: c.path, selected: c.path === src }, `${c.label} (${c.drive.replace(/\\$/, "")})`)),
-    h("option", { value: "" }, "A folder…"));
-  const path = h("input", { type: "text", placeholder: "E:\\DCIM", "aria-label": "Folder to import", spellcheck: false, value: "" });
+    h("option", { value: "", selected: !!again && !src }, "A folder…"));
+  const path = h("input", { type: "text", placeholder: "E:\\DCIM", "aria-label": "Folder to import", spellcheck: false, value: again && !src ? again : "" });
   const pathRow = h("label.field-row", {}, h("span", {}, "Folder"), h("div.row", {}, path, h("button.btn", { type: "button", onclick: async () => {
     try { const p = (await api("/folders/pick", { method: "POST" })).path; if (p) { path.value = p; check(); } } catch (e) { if (e.status !== 501) toast(e.message, true); }
   } }, "Choose…")));
@@ -260,7 +276,7 @@ export async function importDialog(folders, { drive = null } = {}) {  // (drive:
       const body = { src: source(), folder: Number(into.value), layout: layout.value };
       const st = await api("/import", { method: "POST", body });
       store.set("import", { folder: body.folder, layout: body.layout });
-      follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.${leftBehind(st) ? ` ${leftBehind(st)}` : ""}`, () => refreshAll(), (st) => !!leftBehind(st));
+      importing(st);
     },
   });
   check();

@@ -2,7 +2,7 @@
 // it compares, a value) with − and + to take one out or add one after it, groups of rules inside (the top's + adds
 // one), and how many pictures they find as they're changed. Saved as a smart album whose search the rules come to
 // (rules.py), so it keeps collecting what matches.
-import { albumName, api, h, icon, plural } from "./util.js";
+import { albumName, api, ask, h, icon, plural } from "./util.js";
 
 const NO_VALUE = new Set(["empty", "notempty", "any", "none", "unrated", "rated", "yes", "no"]);
 let FIELDS = null;
@@ -136,6 +136,7 @@ export async function editRules({ album = null, name = "", rules = null, albums 
   let timer = 0, asked = 0;
   function recount() {
     clearTimeout(timer);
+    err.textContent = "";  // (what was wrong may be right now: Save says if not)
     timer = setTimeout(async () => {
       const mine = ++asked;
       try {
@@ -173,6 +174,12 @@ export async function editRules({ album = null, name = "", rules = null, albums 
       body, err,
       h("div.row.sr-foot", {}, found, h("span.spacer"), h("button.btn", { type: "button", onclick: () => dlg.close() }, "Cancel"), go)));
   dlg.addEventListener("keydown", (e) => { if (e.key !== "Escape") e.stopPropagation(); });
+  const now = () => JSON.stringify([nameIn.value, root]), was = now();
+  dlg.addEventListener("cancel", async (e) => {  // (Escape: not a way to lose rules by accident)
+    if (e.target !== dlg || now() === was) return;
+    e.preventDefault();
+    if (await ask("Leave without saving?", "The rules you changed here are lost.", { ok: "Leave" })) dlg.close();
+  });
   dlg.addEventListener("close", () => dlg.remove());
   document.body.append(dlg);
   draw();

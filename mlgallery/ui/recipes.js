@@ -1,7 +1,7 @@
 // Model Librarian Gallery: Recipes - Model Librarian's recipes (what made a picture), brought in, looked through, and
 // opened in ComfyUI. They're Model Librarian's own files (recipes.py): the same list as its Recipes tab.
 
-import { TOKEN, api, ask, askText, cantLoad, cardKeys, copyText, emptyArt, fmtDate, fmtNum, h, icon, initial, media, plural, reach, store, toast } from "./util.js";
+import { TOKEN, api, ask, askText, cantLoad, cardKeys, copyText, emptyArt, fmtDate, fmtNum, h, icon, initial, keepFocus, media, plural, reach, store, toast } from "./util.js";
 
 const KIND = { checkpoint: "CKPT", lora: "LORA", vae: "VAE" };
 const ACCEPT = "image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.json,application/json";
@@ -195,9 +195,10 @@ export async function renderRecipe(root, id, ctx) {
     return;
   } finally { root.removeAttribute("aria-busy"); }
   const again = () => renderRecipe(root, id, ctx);
-  const patch = async (body, what) => {
-    try { await api(`/recipes/${id}`, { method: "POST", body }); if (what) toast(what); again(); } catch (e) { toast(e.message, true); }
-  };
+  let saving = Promise.resolve();  // (one after another: a note just typed is in before what's pressed next draws the page again)
+  const patch = (body, what, redraw = true) => (saving = saving.then(async () => {
+    try { await api(`/recipes/${id}`, { method: "POST", body }); if (what) toast(what); if (redraw) await again(); } catch (e) { toast(e.message, true); }
+  }));
   const toComfy = async (mode, btn) => {
     btn.disabled = true;
     try {
@@ -223,10 +224,15 @@ export async function renderRecipe(root, id, ctx) {
   });
   const notes = h("textarea.rc-notes", { rows: 3, placeholder: "Notes for yourself", "aria-label": "Notes" }, r.notes || "");
   notes.addEventListener("keydown", (e) => e.stopPropagation());
-  notes.addEventListener("blur", () => { if (notes.value !== (r.notes || "")) patch({ notes: notes.value }, "Notes saved."); });
+  notes.addEventListener("blur", () => {  // (not drawn again: that took the button being pressed away from under the pointer)
+    if (notes.value === (r.notes || "")) return;
+    r.notes = notes.value;
+    patch({ notes: notes.value }, "Notes saved.", false);
+  });
   const openBtn = h("button.btn.primary", { type: "button", title: "Download what's missing and fill a workflow, in ComfyUI (Model Librarian 1.29.0 or newer)",
     onclick: (e) => toComfy("recipe", e.currentTarget) }, icon("send"), "Open in Model Librarian");
   const wfBtn = sum.workflow ? h("button.btn", { type: "button", title: "The workflow it was made with, in a new ComfyUI tab", onclick: (e) => toComfy("workflow", e.currentTarget) }, icon("play"), "Open as a new workflow") : null;
+  const back = keepFocus(root);
   root.replaceChildren(...[
     h("div.c-crumb", {}, h("button.link", { type: "button", onclick: () => ctx.show("recipes") }, "Recipes"), " / ", r.title),
     h("header.c-head", {},
@@ -265,4 +271,5 @@ export async function renderRecipe(root, id, ctx) {
             h("button.x", { type: "button", "aria-label": `Take the tag ${t} off`, title: "Take it off", onclick: () => patch({ tags: r.tags.filter((x) => x !== t) }) }, icon("remove")))), tagAdd),
           notes))),
   ].filter(Boolean));
+  back();
 }

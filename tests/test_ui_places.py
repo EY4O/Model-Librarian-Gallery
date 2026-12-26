@@ -208,9 +208,9 @@ def test_tagging_several_from_the_dialog(server):
 def test_an_export_that_takes_a_while_says_when_its_done(server):
     """Looked at while it runs (more than once), then what it did, and what couldn't be."""
     url, api, g = server
-    slow = """const real = window.fetch; let n = 0; const st = {state: 'running', done: 1, total: 3, written: 2, dest: 'X:/out', lost: 0, failed: []};
-        window.fetch = (u, o) => String(u).split('?')[0] === '/api/export' ? Promise.resolve(new Response(JSON.stringify((o?.method || 'GET') === 'POST' || ++n < 3 ? st
-            : {...st, state: 'done', done: 3, failed: [{name: 'p01.png', error: 'it is in use'}]}), {headers: {'Content-Type': 'application/json'}})) : real(u, o);"""
+    slow = """const real = window.fetch; let n = 0, begun = false; const st = {state: 'running', done: 1, total: 3, written: 2, dest: 'X:/out', lost: 0, failed: []};
+        window.fetch = (u, o) => String(u).split('?')[0] === '/api/export' ? Promise.resolve(new Response(JSON.stringify((begun ||= o?.method === 'POST') ? o?.method === 'POST' || ++n < 3 ? st
+            : {...st, state: 'done', done: 3, failed: [{name: 'p01.png', error: 'it is in use'}]} : {state: 'idle'}), {headers: {'Content-Type': 'application/json'}})) : real(u, o);"""
 
     async def go():
         async with Edge(url, 1300, 850, init=slow) as e:

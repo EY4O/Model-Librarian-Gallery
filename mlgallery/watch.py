@@ -15,6 +15,7 @@ from . import log, scan
 QUIET = 1.0           # seconds a file must stay the same size before it's indexed
 OFFLINE_CHECK = 30    # how often a folder that isn't reachable is looked for again
 GONE_CHECK = 5        # how often the folders that are online are checked still to be there (renamed, unplugged)
+MARKS_AFTER = 60      # how long after files went their ratings and tags are given to an identical copy that has none
 EXPECT_FOR = 30      # seconds a folder the Gallery itself renamed, moved or removed is known to have been (folders.py)
 
 # folders the Gallery itself just renamed, moved or removed (its index follows them already): their events need no rescan
@@ -107,7 +108,7 @@ class Watcher:
     def dir_made(self, folder: dict, path: str) -> None:
         """A folder made (in Explorer, or in the sidebar): listed while it's empty, as a scan would."""
         rel = os.path.relpath(path, folder["path"]).replace("\\", "/")
-        if rel.startswith("../") or rel == "." or any(scan.skip_dir(p, bool(self.lib.settings.get("skip_eagle"))) for p in rel.split("/")):
+        if rel.startswith("../") or rel == "." or not scan.storable(rel) or any(scan.skip_dir(p, bool(self.lib.settings.get("skip_eagle"))) for p in rel.split("/")):
             return
         if scan.is_empty_dir(path) and not scan.is_link(path):
             with self.lib.db.write() as c:
@@ -115,10 +116,17 @@ class Watcher:
 
     def _loop(self) -> None:
         last_offline = last_gone = time.time()
+        self._went = 0.0  # when files last went missing, till it's been seen whether there's a copy to have their marks
         while not self._stop.wait(0.5):
             if self.paused:
                 continue
             self._index_settled()
+            if self._went and time.time() - self._went > MARKS_AFTER:
+                self._went = 0.0
+                try:
+                    scan.to_copies(self.lib.db, MARKS_AFTER)
+                except Exception:
+                    log.oops("Giving a copy what was said of its original")
             if time.time() - last_gone > GONE_CHECK:
                 last_gone = time.time()
                 self._check_gone()
@@ -151,15 +159,17 @@ class Watcher:
             try:
                 counts = scan.index_files(self.lib.db, folders[fid], rels, skip_eagle=eagle, settle=False)
                 later += [(fid, counts["later"])] if counts.get("later") else []
+                if counts["missing"]:
+                    self._went = time.time()
             except Exception:
                 log.oops("Taking in new files")
                 continue
             self.lib.thumbs.nudge()
             self.lib.meta.nudge()
-        here = {fp for _, some in later for _, fp in some}
+        here, displaced = {fp for _, some in later for _, fp in some}, set()
         for fid, some in later:  # (another picture under a known name: once the other folders have been looked at too)
             try:
-                scan.index_files(self.lib.db, folders[fid], [rel for rel, _ in some], skip_eagle=eagle, here=here)
+                scan.index_files(self.lib.db, folders[fid], [rel for rel, _ in some], skip_eagle=eagle, here=here, displaced=displaced)
             except Exception:
                 log.oops("Taking in new files, the second look")
                 continue

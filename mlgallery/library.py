@@ -166,6 +166,7 @@ class Library:
         self._stop = threading.Event()
         self.scanning: dict | None = None  # {folder, path, seen, added, ...} while a scan runs
         self.last_scan: dict | None = None
+        self.unnamed: dict[int, int] = {}  # folder -> how many files and folders in it have a name the index can't keep (scan.storable)
 
     @property
     def name(self) -> str | None:
@@ -213,7 +214,8 @@ class Library:
     # ---------------------------------------------------------------- folders
     def folders(self) -> list[dict]:
         with self.db.read() as c:
-            return [dict(r) for r in c.execute("SELECT id, path, added, last_scan, online, file_count, icon, color FROM folders ORDER BY path COLLATE NOCASE")]
+            rows = [dict(r) for r in c.execute("SELECT id, path, added, last_scan, online, file_count, icon, color FROM folders ORDER BY path COLLATE NOCASE")]
+        return [dict(r, unnamed=self.unnamed[r["id"]]) if self.unnamed.get(r["id"]) else r for r in rows]
 
     @whole
     def add_folder(self, path: str) -> dict:
@@ -323,20 +325,23 @@ class Library:
                 log.oops("Looking through a folder", ex)
             self.last_scan = {"folder": fid, "path": folder["path"], "at": time.time(), **counts}
             if not counts.get("offline") and not counts.get("error"):
+                self.unnamed[fid] = counts.get("unnamed", 0)
+            if not counts.get("offline") and not counts.get("error"):
                 self.watcher.add(folder)  # back online (or new): watched from now on
             self.scanning = None
             self.thumbs.nudge()
             self.meta.nudge()
             if not self._queue:  # (every folder looked through: the index measured again if it has grown a lot)
                 try:
-                    here = {fp for some in later.values() for _, fp in some}
+                    here, displaced = {fp for some in later.values() for _, fp in some}, set()
                     for f in self.folders() if later else ():
                         if f["id"] in later:
-                            scanner.index_files(self.db, f, [rel for rel, _ in later[f["id"]]], skip_eagle=bool(self.settings.get("skip_eagle")), here=here)
+                            scanner.index_files(self.db, f, [rel for rel, _ in later[f["id"]]], skip_eagle=bool(self.settings.get("skip_eagle")), here=here, displaced=displaced)
                     if later:
                         later.clear()
                         self.thumbs.nudge()
                         self.meta.nudge()
+                    scanner.to_copies(self.db)
                     self.db.analyze_if_grown()
                 except Exception:
                     log.oops("After looking through the folders")
@@ -1507,7 +1512,11 @@ class Library:
             c.execute(f"DELETE FROM albums WHERE id IN ({','.join('?' * len(gone))})", [g["id"] for g in gone])
             n = len(gone)
             op = fileops.record(c, "album_delete", summary or (f"Deleted the album {gone[0]['name']}" if n == 1 else f"Deleted {n} albums"), {"albums": gone})
-        return {"deleted": n, "op": op}
+            names = {search.fold(search.album_name(g["name"])) for g in gone}
+        with self.db.read() as c:  # (as it's asked for: a smart folder kept out of sight isn't named)
+            still = [name for name, q in c.execute("SELECT name, query FROM albums WHERE query IS NOT NULL ORDER BY name COLLATE NOCASE")
+                     if any(search.fold(search.album_name(m.group(2) if m.group(2) is not None else m.group(3))) in names for m in search.filters(search.ALBUM_FILTER, q))]
+        return {"deleted": n, "op": op, "smart": still}
 
     def smart_preview(self, rules) -> dict:
         """Edit Rules' count as the rules are changed: {query, n} (ValueError: rules that can't be a search)."""
