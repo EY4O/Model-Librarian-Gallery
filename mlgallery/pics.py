@@ -41,6 +41,11 @@ def open(source):  # noqa: A001 - pics.open, as Image.open
         raise TooBig() from None
 
 
+def animated(im) -> bool:
+    """Does it move? (A phone's JPEG with a second picture inside, for HDR or depth, doesn't: MPO, to Pillow.)"""
+    return im.format != "MPO" and getattr(im, "n_frames", 1) > 1
+
+
 def room(im):
     """`with pics.room(im):` around the work that opens the whole picture: the big ones wait for each other."""
     return _big if im.width * im.height > BIG else contextlib.nullcontext()

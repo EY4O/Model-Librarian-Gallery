@@ -345,7 +345,12 @@ class Writer:
             except Exception:  # (OSError, or send2trash's own)
                 pass
         done = []
-        for fid, f, prev in todo:
+        for k in range(len(todo)):
+            fid, f, prev = todo[k]
+            taken = self._take_over(fid, prev)
+            if taken:  # (whose it was may come later in this batch)
+                prev, (whose, theirs) = taken
+                todo[k + 1:] = [(i, g, theirs if i == whose else p) for i, g, p in todo[k + 1:]]
             done.append((fid, self._one(fid, f, prev)))
         with self.db.write() as c:
             if gone:
@@ -366,6 +371,26 @@ class Writer:
                     c.execute("INSERT OR REPLACE INTO xmp_written (file_id, path, created, wrote) VALUES (?, ?, ?, ?)", (fid, rec[0], int(rec[1]), json.dumps(said(f))))
         return bool(gone or ids)
 
+    def _take_over(self, fid: int, prev):
+        """The sidecar beside a file is one written for another: the two files changed names, or that one moved away without
+        it. It's this file's from now on, with what it says there known to be ours, and the other gets this one's old one.
+        -> (what's known of this file's sidecar now, (the other file, what's known of its)), or None"""
+        path = self.where(fid)
+        dest = path and sidecar(path)
+        if not dest or prev and prev[0] == dest or not os.path.isfile(dest):
+            return None
+        with self.db.read() as c:
+            r = c.execute("SELECT file_id, created, wrote FROM xmp_written WHERE path=? AND file_id<>?", (dest, fid)).fetchone()
+        if not r:
+            return None
+        with self.db.write() as c:
+            c.execute("INSERT OR REPLACE INTO xmp_written (file_id, path, created, wrote) VALUES (?, ?, ?, ?)", (fid, dest, r["created"], r["wrote"]))
+            if prev:
+                c.execute("UPDATE xmp_written SET path=?, created=?, wrote=? WHERE file_id=?", (*prev, r["file_id"]))
+            else:
+                c.execute("DELETE FROM xmp_written WHERE file_id=?", (r["file_id"],))
+        return (dest, r["created"], r["wrote"]), (r["file_id"], tuple(prev) if prev else None)
+
     def _one(self, fid: int, f: dict, prev):
         """-> (path, created) to remember, "forget", "again" (it couldn't be written now), or None (as it was)."""
         if not f and not prev:
@@ -375,7 +400,7 @@ class Writer:
             return None  # (a drive away: written when something changes again)
         dest = sidecar(path)
         created = bool(prev and prev[1])
-        wrote = {"mlg": []} if not prev else ALL if prev["wrote"] is None else json.loads(prev["wrote"])
+        wrote = {"mlg": []} if not prev else ALL if prev[2] is None else json.loads(prev[2])
         try:
             if prev and prev[0] != dest and os.path.isfile(prev[0]) and not os.path.exists(dest):
                 _follow(prev[0], dest)  # (the file moved, was renamed or went to the Trash: its sidecar goes with it)

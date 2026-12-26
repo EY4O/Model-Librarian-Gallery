@@ -3,7 +3,7 @@
 // One saved from a booru post with the Chrome extension offers its characters you don't have yet: a new character, or
 // added to one of yours (its booru tag, then, makes this picture and the next ones theirs).
 
-import { TOKEN, api, ask, baseName, cantLoad, emptyArt, midName, fmtDate, fmtSize, h, icon, plural, toast } from "./util.js";
+import { TOKEN, api, ask, baseName, cantLoad, emptyArt, midName, fmtDate, fmtSize, h, icon, plural, showToast, toast } from "./util.js";
 import { preview } from "./characters.js";
 import { openLink } from "./artists.js";
 import * as org from "./organize.js";
@@ -43,7 +43,14 @@ export async function renderDownloads(root, ctx) {
     try {
       await api("/inbox/dismiss", { method: "POST", body: { items: keys } });
       keys.forEach((k) => sel.delete(k));
-      toast(`${plural(keys.length, "download")} won't be offered again (Settings can bring ${keys.length === 1 ? "it" : "them"} back).`);
+      const t = showToast(h("div.toast", { role: "status" }, h("span", {}, `${plural(keys.length, "download")} won't be offered again.`),
+        h("button.btn.small", { type: "button", onclick: async () => {
+          t.remove();
+          try { await api("/inbox/undismiss", { method: "POST", body: { items: keys } }); } catch (e) { return toast(e.message, true); }
+          toast(`${keys.length === 1 ? "It's" : "They're"} offered again.`);
+          ctx.counts();
+          if (root.isConnected) load();
+        } }, "Undo")), 8000);
       ctx.counts();
       load();
     } catch (e) { toast(e.message, true); }

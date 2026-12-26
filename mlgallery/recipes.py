@@ -154,7 +154,7 @@ def get(ml_dir: str, rid: str) -> dict | None:
     if r is None:
         return None
     n = recipe_parse.normalize(r)  # (each field as the type it should be; what only Model Librarian keeps in it stays)
-    if isinstance(r.get("source"), dict) and isinstance(r["source"].get("output"), str):
+    if isinstance(r.get("source"), dict) and r["source"].get("output"):  # (which picture of ComfyUI's it was made from)
         n["source"]["output"] = r["source"]["output"]
     return {**recipe_parse.clean(r), **n, "id": rid}
 

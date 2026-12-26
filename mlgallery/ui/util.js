@@ -287,11 +287,13 @@ export async function ask(title, text, opts = {}) {
   return !!(await modal(title, h("p.dialog-text", {}, text), opts));
 }
 
-// askText(title, label, value) -> the text typed, or null
-export async function askText(title, label, value = "", { ok = "OK", placeholder = "" } = {}) {
-  const input = h("input", { type: "text", value, placeholder, "aria-label": label, spellcheck: false });
-  const got = await modal(title, h("label.field-row", {}, h("span", {}, label), input), { ok, onok: () => input.value.trim() || false });
-  return got || null;
+// askText(title, label, value) -> the text typed, or null. empty: nothing at all is an answer too (""); lines: a box of so many
+export async function askText(title, label, value = "", { ok = "OK", placeholder = "", empty = false, lines = 0 } = {}) {
+  const input = lines ? h("textarea.note-input", { rows: lines, value, placeholder, "aria-label": label })
+    : h("input", { type: "text", value, placeholder, "aria-label": label, spellcheck: false });
+  const got = await modal(title, h("label.field-row" + (lines ? ".top" : ""), {}, h("span", {}, label), input),
+    { ok, onok: () => { const text = input.value.trim(); return text || empty ? { text } : false; } });
+  return got ? got.text : null;
 }
 
 // a small menu under a button: items are {label, icon?, onclick, danger?} (or null for a divider)
@@ -374,6 +376,7 @@ export const SVG_LOOK = {
   book: '<path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v14H6.5A1.5 1.5 0 0 0 5 18.5Z"/><path d="M5 18.5A1.5 1.5 0 0 0 6.5 20H19v-3"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4Z"/>',
   flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  reject: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.5-.8 1.2-1.6-.4-1-.1-2.4 1.4-2.4H17a4 4 0 0 0 4-4c0-5.5-4-10-9-10Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/>',
   brush: '<path d="M18 3 9 12l3 3 9-9a2.1 2.1 0 0 0-3-3Z"/><path d="M9 12c-2.5 0-4 1.5-4 4 0 1.5-1 2.5-2 3 4 1 9 0 9-4Z"/>',
   pen: '<path d="M16 3 21 8 9 20H4v-5Z"/><path d="m13.5 5.5 5 5"/>',

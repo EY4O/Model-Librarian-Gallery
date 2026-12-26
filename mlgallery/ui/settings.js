@@ -1,6 +1,6 @@
 // Model Librarian Gallery: Settings - the library, folders, phones and tablets, thumbnails, videos, Model Librarian, ComfyUI, the data folder, updates.
 
-import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, icon, job, lib, modal, plural, progressBar, toast } from "./util.js";
+import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, lib, modal, plural, progressBar, toast } from "./util.js";
 import { dialog, done } from "./organize.js";
 import { qrSvg } from "./qr.js";
 
@@ -97,7 +97,7 @@ export async function renderSettings(root, ctx) {
         h("div.row", {}, h("button.btn.small", { type: "button", onclick: () => ctx.rescan(f) }, "Look again"),
           h("button.btn.small", { type: "button", onclick: () => ctx.removeFolder(f) }, "Remove"))))) : h("p.st-none", {}, "No folders yet."),
       field("Eagle libraries", h("label.check", { for: "set-eagle" }, eagle, " Leave them out (recommended)"), "Eagle manages the files in its *.library folders; the Gallery doesn't index or touch them.")),
-    (lib.kinds || []).includes("illustrations") ? downloads(s, inbox, () => renderSettings(root, ctx)) : null,
+    has("illustrations") || has("ai") ? downloads(s, inbox, () => renderSettings(root, ctx)) : null,
     phones(remote, () => renderSettings(root, ctx)),
     background(s, save),
     h("section.st-card.set", { "aria-label": "Thumbnails and videos" },
@@ -186,13 +186,13 @@ function downloads(s, inbox, again) {
   };
   const dl = h("input", { type: "checkbox", checked: s.settings.inbox_downloads, id: "set-inbox-dl",
     onchange: (e) => set({ downloads: e.target.checked }, e.target.checked ? "Your Downloads folder is offered again." : "Your Downloads folder isn't offered any more.") });
-  const others = inbox.filter((f) => !f.downloads);
+  const others = inbox.filter((f) => !f.downloads), whole = has("illustrations");
   return h("section.st-card.set", { "aria-label": "New downloads" },
     h("div.st-card-head", {}, h("h2", {}, "New downloads"),
       h("button.btn.small", { type: "button", onclick: async () => { const p = await pickFolder("Another folder for new downloads", "Add"); if (p) set({ add: p }, `${baseName(p)} added.`); } }, "Add a folder")),
     h("p.note.set-lede", {}, "The pictures and videos in these folders are offered for filing (New downloads, in the sidebar): moved into the library with who made them and where they're from. Only the folders themselves are looked in, not the folders inside them."),
-    field("Downloads", h("label.check", { for: "set-inbox-dl" }, dl, " Windows' Downloads folder"),
-      [inbox.find((f) => f.downloads)?.path || (s.settings.inbox_downloads ? "Not found on this PC." : null),
+    field("Downloads", h("label.check", { for: "set-inbox-dl" }, dl, whole ? " Windows' Downloads folder" : " What the Chrome extension saves"),
+      !whole ? "In the Model Librarian Gallery folder in your Downloads. A library for illustrations offers the rest of Downloads too." : [inbox.find((f) => f.downloads)?.path || (s.settings.inbox_downloads ? "Not found on this PC." : null),
         "With its Model Librarian Gallery folder inside, where the Chrome extension saves (off with it)."].filter(Boolean).join(" ")),
     others.length ? h("ol.set-folders", {}, others.map((f) => h("li", {},
       h("span.sf-name", {}, baseName(f.path)), h("code", {}, f.path),

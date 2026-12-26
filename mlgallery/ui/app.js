@@ -579,7 +579,7 @@ async function addDraggedTo(album) {
   const { selection: sel, n } = dragOut;
   try {
     const r = await api("/ops/bulk", { method: "POST", body: { selection: sel, action: "album", value: album } });
-    org.done(r, `${plural(r.count ?? n, "file")} added to ${leafName(album)}.`);
+    org.done(r, r.count ? `${plural(r.count, "file")} added to ${leafName(album)}.` : `${n === 1 ? "It's" : "They're all"} in ${leafName(album)} already.`);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1163,6 +1163,7 @@ async function fetchPage(p) {
     if (gen !== state.gen) return; // the view changed while this was on its way
     state.pages.set(p, res.items);
     state.maxId = Math.max(state.maxId, res.max_id || 0);
+    state.unclear = res.unclear || [];
     if (res.total !== state.total) { state.total = res.total; showCount(); if (state.groups.length) loadDays(); }
     draw();
   } catch (e) {
@@ -1454,11 +1455,11 @@ function tileMenu(e, item) {
   ] : [
     one ? { label: "Open", icon: "image", hint: "Enter", onclick: () => openViewer(item.__i) } : null,
     canCompare() ? { label: "Compare", icon: "grid", hint: "C", onclick: compareSelected } : null,
-    one ? { label: "Open in ComfyUI", icon: "play", onclick: () => openInComfy(item) } : null,
+    one && item.meta === 1 ? { label: "Open in ComfyUI", icon: "play", onclick: () => openInComfy(item) } : null,
     one ? { label: "Show in Explorer", icon: "explorer", onclick: () => reveal(item) } : null,
     one && state.view !== "trash" ? { label: "Find similar", icon: "search", hint: "S", onclick: () => findSimilar(item) } : null,
     one && item.model ? { label: "More like this", icon: "filter", onclick: () => look([["model", item.model], ...(item.lora ? [["lora", item.lora]] : [])]) } : null,
-    one ? { label: "Same seed", icon: "filter", onclick: async () => {
+    one && item.meta === 1 ? { label: "Same seed", icon: "filter", onclick: async () => {
       const seed = (await api(`/file/${item.id}/info`).catch(() => null))?.generation?.seed;
       if (seed == null) toast("No seed is recorded in this file.", true); else look([["seed", String(seed)]]);
     } } : null,
@@ -1466,7 +1467,7 @@ function tileMenu(e, item) {
     one && item.favorite ? { label: "Take out of favourites", icon: "heart", hint: "F", onclick: () => bulk("favorite", false) }
       : { label: "Favourite", icon: "heart", hint: "F", onclick: () => bulk("favorite", true) },
     one && item.flag === 1 ? { label: "Unpick", icon: "flag", onclick: () => bulk("flag", 0) } : { label: "Pick", icon: "flag", onclick: () => bulk("flag", 1) },
-    one && item.flag === -1 ? { label: "Unreject", icon: "remove", onclick: () => bulk("flag", 0) } : { label: "Reject", icon: "remove", onclick: () => bulk("flag", -1) },
+    one && item.flag === -1 ? { label: "Unreject", icon: "reject", onclick: () => bulk("flag", 0) } : { label: "Reject", icon: "reject", onclick: () => bulk("flag", -1) },
     { label: "Tag…", icon: "tag", onclick: () => org.tagDialog(sel, n) },
     { label: "Add to an album…", icon: "album", onclick: () => org.albumDialog(sel, n) },
     { label: "Move…", icon: "move", onclick: () => org.moveDialog(sel, n, state.folders, { at: state.folder, after: clearSel }) },
@@ -1502,13 +1503,22 @@ async function bulkAlbumOut() {
   } catch (e) { toast(e.message, true); }
 }
 
-// after anything that changed files: the counts, the lists and the grid
-org.onChange(async () => {
+// after anything that changed files: the counts, the lists and the grid. A page you act on draws itself again; after an Undo
+// (undone), which may be of something done elsewhere, it's drawn again here
+org.onChange(async (undone = false) => {
   await Promise.all([loadFolders(), loadAlbums(), loadCharacters()]);
   if (!isPage()) await reload(false);
   else if (state.view === "history") org.renderHistory(pageRoot);
   else if (state.view === "downloads") renderDownloads(pageRoot, pageCtx);  // (filed, or a filing undone)
   else if (state.view === "artists") renderArtists(pageRoot, pageCtx);  // (one deleted, or brought back)
+  else if (undone) {
+    if (state.view === "duplicates") org.renderDuplicates(pageRoot);
+    else if (state.view === "review") renderReview(pageRoot, pageCtx);
+    else if (state.view === "characters") renderCharacters(pageRoot, pageCtx);
+    else if (state.view === "character") renderCharacter(pageRoot, state.arg, pageCtx);
+    else if (state.view === "artist") renderArtist(pageRoot, state.arg, pageCtx);
+    else if (state.view === "stats") renderStats(pageRoot, pageCtx);
+  }
   pollSoon();
   if (!$("viewer").hidden) refreshViewer();
 });
@@ -1827,7 +1837,7 @@ function showEmpty() {
       return h("li", {}, h("span.nm-k", {}, p.label), n, h("button.btn.small", { type: "button", "aria-label": `Take away ${p.label}`, onclick: () => { p.drop(); $("q").focus(); } }, icon("remove"), "Take away"));
     })) : null;
     empty.replaceChildren(emptyArt("search"), h("h2", {}, "No matches"),
-      h("p", {}, list ? "Nothing here matches all of these at once." : "Nothing here matches this search."), list,
+      ...(state.unclear?.length ? state.unclear : [list ? "Nothing here matches all of these at once." : "Nothing here matches this search."]).map((t) => h("p.nm-why", {}, t)), list,
       h("button.btn", { type: "button", onclick: clearSearch }, "Clear the search"));
   } else if (state.view === "trash") {
     empty.replaceChildren(emptyArt("trash"), h("h2", {}, "The Trash is empty"), h("p", {}, "Files you delete in the Gallery wait here, so you can put them back. Emptying it sends them to the Windows Recycle Bin."));
@@ -1907,7 +1917,8 @@ async function flag(item, v) {
   if (!item) return;
   const to = item.flag === v ? 0 : v;
   try {
-    await api("/ops/bulk", { method: "POST", body: { selection: [item.id], action: "flag", value: to } });
+    const r = await api("/ops/bulk", { method: "POST", body: { selection: [item.id], action: "flag", value: to } });
+    if (to === -1) org.said(r, `Rejected ${midName(item.name)}.`);  // (the next picture's up by now: what the button did)
     updateItem(item.id, { flag: to || null });
     if (to && state.show.cullNext !== false && viewing >= 0 && shown?.id === item.id && viewing < state.total - 1) step(1);
   } catch (e) { failed(e, () => flag(item, v)); }
@@ -2790,7 +2801,7 @@ function step(d) {
 }
 
 // ---------------------------------------------------------------- status
-let lastStatus = null, pollTimer = null, lastFiles = -1, lastMeta = -1, lastOffline = 0, toldUpdate = null, lastDated = 0, askedKind = false, redatedAt = 0;
+let lastStatus = null, wasReading = false, pollTimer = null, lastFiles = -1, lastMeta = -1, lastOffline = 0, toldUpdate = null, lastDated = 0, askedKind = false, redatedAt = 0;
 
 // what the library is for decides the words (People, Characters or both), the sidebar's shortcuts, and what Statistics and the details show
 function applyKinds(kinds) {
@@ -2799,7 +2810,7 @@ function applyKinds(kinds) {
   $("characters-label").textContent = who();
   const nav = $("kind-nav");  // a library for more than one: a shortcut to each part of it
   nav.hidden = !kinds || kinds.length < 2;
-  $("view-artists").hidden = $("view-downloads").hidden = !(kinds || []).includes("illustrations");  // who made them; new downloads to file
+  $("view-artists").hidden = !(kinds || []).includes("illustrations");  // who made them
   const part = { ai: "ai", photo: "photos", illustration: "illustrations" };
   for (const b of nav.querySelectorAll("[data-is]")) b.hidden = !(kinds || []).includes(part[b.dataset.is]);
   if (!$("viewer").hidden && shown) loadDetails(shown);
@@ -2901,9 +2912,15 @@ async function poll() {
   try {
     const st = await api("/status");
     lastStatus = st;
+    const reading = !!(st.scanning || st.queued);
+    if (reading !== wasReading) {  // (Indexing..., or that nothing was found: a view with nothing in it says which)
+      wasReading = reading;
+      if (!$("empty").hidden && !queryString()) showEmpty();
+    }
     if (JSON.stringify(st.kinds) !== JSON.stringify(lib.kinds)) applyKinds(st.kinds);
     if (st.kinds === null && !askedKind) { askedKind = true; askKind(); }
     applyRecipes(st.recipes);
+    $("view-downloads").hidden = !st.inbox_on;
     cardsIn(st.cards || []);
     const busy = st.scanning || st.queued || st.thumbs_pending || st.meta_pending || st.job;
     $("status-dot").classList.toggle("busy", !!(busy || st.dates_pending || st.credits_pending));

@@ -32,6 +32,7 @@ Unknown keys are treated as text. Every value is passed as a parameter, never pa
 from __future__ import annotations
 
 import datetime
+import difflib
 import functools
 import re
 import time
@@ -638,6 +639,37 @@ def _flat(toks: list, db=None, _depth: int = 0) -> tuple[list[str], list]:
             where.append("f.id NOT IN (SELECT rowid FROM search WHERE search MATCH ?)")
             args.append(f"{col} : ({' OR '.join(out)})")
     return where, args
+
+
+# what a filter takes, for one whose value can't be read (unclear)
+_DAY = "a day (2026-10-05), a month (2026-10), yesterday or 7d"
+_NUMBER = "a number, a range (512-1024) or >= and <="
+TAKES = {"rating": "0 to 5, a range (3-5) or >= and <=",
+         "is": "fav, picked, rejected, unflagged, rated, review, image, video, ai, photo or illustration",
+         **dict.fromkeys(("has", "no"), "prompt, negative, workflow, data, tags, lora, artist, source, url, note or album"),
+         "cfg": _NUMBER, "seed": _NUMBER, "steps": _NUMBER, "width": _NUMBER, "height": _NUMBER, "duration": "seconds: " + _NUMBER,
+         "filesize": "megabytes (5), >=500kb or 1gb", "strength": "0.8, a range (0.6-0.8) or >= and <=",
+         "lora": "a name, or a name and its strength (name@0.6-0.8)", "size": "width x height (1024x1536)",
+         "shape": ", ".join(list(SHAPES)[:-1]) + f" or {list(SHAPES)[-1]}",
+         **dict.fromkeys(("color", "colour"), "a colour's name (red, teal) or #ff8800"),
+         **dict.fromkeys(("date", "on", "before", "after", "created", "modified", "imported"), _DAY)}
+
+
+def unclear(q: str) -> list[str]:
+    """The parts of a search that say nothing the Gallery can look for (rating:abc), or that look like a filter it hasn't
+    got (modle:x, looked for as words): each as a sentence, for a search that found nothing."""
+    out = []
+    for key, v in (it[1] for line in (q or "").split("\n") for it in _lex(line) if it[0] == "t"):
+        if key is None:
+            m = re.fullmatch(r"-?(\w+):(?!//)(\S+)", v)
+            near = m and difflib.get_close_matches(m.group(1).lower(), sorted(KEYS), 1, 0.7)
+            if near:
+                out.append(f"There's no filter called {m.group(1)}. Did you mean {near[0]}:{m.group(2)}?")
+            continue
+        name = key.lstrip("-")
+        if name in TAKES and v.strip() and _flat([(name, v)])[0] == ["0"]:
+            out.append(f"{name}:{v} isn't something to look for: {name} takes {TAKES[name]}.")
+    return list(dict.fromkeys(out))
 
 
 def _frange(v: str):

@@ -167,6 +167,8 @@ def _move_file(src: str, dst: str, wait: inuse.Patience | None = None) -> None:
     try:
         wait(remove, src)
     except OSError:
+        if not os.path.exists(src):
+            return  # (something else took the original, or its drive went, a moment ago: the copy is what's left of it)
         remove(dst)  # the original couldn't go (in use?): don't leave two of it
         raise
 
@@ -552,6 +554,41 @@ def _recount(c) -> None:
 
 
 # ---------------------------------------------------------------- undo
+def put_back(db, items: list[dict], op_id: int) -> dict:
+    """Undo for files that went to the Trash (and, with a folder's, its own step). Raises when none can come back."""
+    ids = [it["id"] for it in items]
+    with db.read() as c:
+        states: dict[int, int] = {}
+        for k in range(0, len(ids), 500):
+            part = ids[k:k + 500]
+            states.update({r[0]: r[1] for r in c.execute(f"SELECT id, missing FROM files WHERE id IN ({','.join('?' * len(part))})", part)})
+        folders = {r[0] for r in c.execute("SELECT id FROM folders")}
+        if any(i not in states for i in ids):  # (their folder taken out of the library and added again: they're other records now)
+            now: dict[str, list] = {}
+            for r in c.execute("SELECT trash_rel, id, folder_id FROM files WHERE missing=2 AND trash_rel IS NOT NULL ORDER BY id"):
+                now.setdefault(r[0], []).append((r[1], r[2]))
+            ids = []
+            for it in items:
+                i = it["id"]
+                if i not in states:  # (the one of that folder; two folders added again may each have one of the name)
+                    there = now.get(it.get("trash_rel")) or []
+                    same = next((x for x in there if (x[1] == it.get("folder") if it.get("folder") in folders else True) and x[0] not in states), None)
+                    if same:
+                        i = same[0]
+                        states[i] = 2
+                ids.append(i)
+    if not states and not folders & {int(it.get("folder") or 0) for it in items}:
+        raise OpError("Their folder isn't in the library any more: add it again, and they're in its Trash.")
+    r = restore(db, [i for i in ids if states.get(i) == 2], as_op=False)
+    back = sum(1 for i in ids if states.get(i) in PRESENT)  # put back already
+    result = {"undone": r["restored"] + back, "failed": [f["id"] for f in r["failed"]], "gone": [i for i in ids if i not in states]}
+    if not result["undone"] and not result["failed"]:
+        with db.write() as c:
+            c.execute("UPDATE ops SET undone=? WHERE id=?", (time.time(), op_id))
+        raise OpError("Those files were emptied from the Trash since: they're in the Windows Recycle Bin.")
+    return result
+
+
 def undo(db, op_id: int) -> dict:
     with db.read() as c:
         op = c.execute("SELECT * FROM ops WHERE id=?", (int(op_id),)).fetchone()
@@ -594,25 +631,7 @@ def undo(db, op_id: int) -> dict:
             back += 1
         result = {"undone": back, "failed": failed}
     elif kind == "trash":
-        ids = [it["id"] for it in data]
-        with db.read() as c:
-            states = {r[0]: r[1] for r in c.execute(f"SELECT id, missing FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
-            if any(i not in states for i in ids):  # (their folder taken out of the library and added again: they're other records now)
-                now = {r[0]: r[1] for r in c.execute("SELECT trash_rel, id FROM files WHERE missing=2")}
-                ids = [it["id"] if it["id"] in states else now.get(it.get("trash_rel"), it["id"]) for it in data]
-                found = set(now.values())
-                states.update({i: 2 for i in ids if i in found})
-            folders = {int(it.get("folder") or 0) for it in data}
-            away = not states and not c.execute(f"SELECT 1 FROM folders WHERE id IN ({','.join(map(str, folders))})").fetchone()
-        if away:
-            raise OpError("Their folder isn't in the library any more: add it again, and they're in its Trash.")
-        r = restore(db, ids, as_op=False)
-        back = sum(1 for i in ids if states.get(i) in PRESENT)  # put back already
-        result = {"undone": r["restored"] + back, "failed": [f["id"] for f in r["failed"]], "gone": [i for i in ids if i not in states]}
-        if not result["undone"] and not result["failed"]:
-            with db.write() as c:
-                c.execute("UPDATE ops SET undone=? WHERE id=?", (time.time(), op["id"]))
-            raise OpError("Those files were emptied from the Trash since: they're in the Windows Recycle Bin.")
+        result = put_back(db, data, op["id"])
     elif kind == "restore":
         r = trash(db, [it["id"] for it in data])
         with db.write() as c:
@@ -640,7 +659,7 @@ def undo(db, op_id: int) -> dict:
         result = rename.undo(db, data)
     elif kind in ("dir_make", "dir_move", "dir_delete", "copy_in"):
         from . import folders
-        result = folders.undo(db, kind, data)
+        result = folders.undo(db, kind, data, op["id"])
     else:
         raise OpError("Emptying the Trash can't be undone here: the files are in the Windows Recycle Bin.")
     with db.write() as c:

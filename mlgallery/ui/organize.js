@@ -10,9 +10,13 @@ export function onUndone(fn) { undone = fn; }  // (fn(ids): the files the step u
 
 // a toast with Undo, after anything that changed files
 export function done(res, text) {
+  said(res, text);
+  refreshAll();
+}
+// the same, where what's on screen is right already
+export function said(res, text) {
   const t = showToast(h("div.toast", { role: "status" }, h("span", {}, text),
     res && res.op ? h("button.btn.small", { type: "button", onclick: () => { t.remove(); undo(res.op); } }, "Undo") : null), 8000);
-  refreshAll();
 }
 
 const stuck = new Set();  // steps Ctrl+Z has tried that can't be undone (all the way): it goes on to the one before
@@ -21,13 +25,14 @@ export async function undo(opId) {
   try {
     r = await api(`/ops/${opId}/undo`, { method: "POST" });
     if (r.failed?.length) stuck.add(opId);
-    toast(r.failed?.length ? `Undone, except ${plural(r.failed.length, "file")} that changed since.` : r.what ? `Undone: ${r.what}.` : "Undone.");
+    toast(r.failed?.length ? `Undone, except ${plural(r.failed.length, "file")} that changed since.`
+      : r.gone?.length ? `Undone, except ${plural(r.gone.length, "file")} emptied from the Trash since: look in the Windows Recycle Bin.` : r.what ? `Undone: ${r.what}.` : "Undone.");
   } catch (e) {
     if (passing(e)) return failed(e, () => undo(opId));  // (it can still be undone: not one to step over)
     stuck.add(opId);
     toast(e.message, true);
   }
-  await refreshAll();
+  await refreshAll(true);
   if (r?.files?.length) await undone(r.files);
 }
 
@@ -45,7 +50,7 @@ async function undoLatest() {
   await undo(last.id);
 }
 
-export function dialog(title, body, { submit, submitLabel = "OK", danger = false, wide = false } = {}) {
+export function dialog(title, body, { submit, submitLabel = "OK", danger = false, wide = false, focus = null } = {}) {  // (focus: the box to start in, else the first)
   const err = h("p.form-err", { role: "alert" });
   const go = h("button.btn.primary" + (danger ? ".danger" : ""), { type: "submit" }, submitLabel);
   const dlg = h("dialog.dialog" + (wide ? ".wide" : ""), { "aria-label": title },
@@ -62,7 +67,7 @@ export function dialog(title, body, { submit, submitLabel = "OK", danger = false
   dlg.addEventListener("close", () => dlg.remove());
   document.body.append(dlg);
   dlg.showModal();
-  dlg.querySelector("input, select")?.focus();
+  (focus || dlg.querySelector("input, select"))?.focus();
   return { dlg, err, go };
 }
 
@@ -139,8 +144,13 @@ function follow(path, st, doing, said, after = null, heed = () => false) {  // (
   setTimeout(tick, 300);
 }
 
-// what an import leaves on the card: kinds the Gallery doesn't show ({".cr3": 12}), said before and after
-function leftBehind(other) {
+// what an import leaves on the card: kinds the Gallery doesn't show ({".cr3": 12}), files in hidden folders, empty ones: said before and after
+function leftBehind({ other, skipped }) {
+  const { hidden = 0, empty = 0 } = skipped || {};
+  return [leftKinds(other), hidden ? `${plural(hidden, "file")} in hidden folders (their names start with a dot) ${hidden === 1 ? "isn't" : "aren't"} copied.` : "",
+    empty ? `${plural(empty, "file is", "files are")} empty (0 bytes): nothing to copy.` : ""].filter(Boolean).join(" ");
+}
+function leftKinds(other) {
   const kinds = Object.entries(other || {}).sort((a, b) => b[1] - a[1]);
   if (!kinds.length) return "";
   const n = kinds.reduce((sum, [, k]) => sum + k, 0);
@@ -183,7 +193,7 @@ export async function importDialog(folders, { drive = null } = {}) {  // (drive:
           h("p", {}, p.count ? `${plural(p.count, "file")} (${fmtSize(p.size)}) to copy, the first as ` : "Nothing new to copy.", p.example ? h("code", {}, p.example) : null),
           p.already ? h("p.note", {}, `${plural(p.already, "file is", "files are")} in the library already: not copied again.`) : null,
           p.unread?.length ? h("p.form-err", {}, `${plural(p.unread.length, "file or folder", "files or folders")} couldn't be read: ${p.unread[0].name}, ${p.unread[0].error}.`) : null,
-          leftBehind(p.other) ? h("p.note", {}, leftBehind(p.other)) : null);
+          leftBehind(p) ? h("p.note", {}, leftBehind(p)) : null);
         go.disabled = !ok;
       } catch (e) { plan.replaceChildren(h("p.form-err", {}, e.message)); }
     }, 250);
@@ -202,7 +212,7 @@ export async function importDialog(folders, { drive = null } = {}) {  // (drive:
       const body = { src: source(), folder: Number(into.value), layout: layout.value };
       const st = await api("/import", { method: "POST", body });
       store.set("import", { folder: body.folder, layout: body.layout });
-      follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.${leftBehind(st.other) ? ` ${leftBehind(st.other)}` : ""}`, () => refreshAll(), (st) => !!leftBehind(st.other));
+      follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.${leftBehind(st) ? ` ${leftBehind(st)}` : ""}`, () => refreshAll(), (st) => !!leftBehind(st));
     },
   });
   check();
@@ -219,12 +229,13 @@ export function tagDialog(selection, count) {
   });
   const mode = h("select", { "aria-label": "Add or remove" }, h("option", { value: "tag" }, "Add"), h("option", { value: "untag" }, "Remove"));
   dialog(`Tags for ${what(count)}`, h("div.field-row", {}, mode, h("div", {}, input, list)), {
-    submitLabel: "Apply",
+    submitLabel: "Apply", focus: input,
     submit: async () => {
       const tags = input.value.split(",").map((s) => s.trim()).filter(Boolean);
       if (!tags.length) throw new Error("Type a tag (several: separated by commas).");
       const r = await api("/ops/bulk", { method: "POST", body: { selection, action: mode.value, value: tags } });
-      done(r, `${mode.value === "tag" ? "Tagged" : "Untagged"} ${plural(r.count, "file")}.`);
+      done(r, r.count ? `${mode.value === "tag" ? "Tagged" : "Untagged"} ${plural(r.count, "file")}.`
+        : mode.value === "tag" ? (count === 1 ? "It's tagged so already." : "They're all tagged so already.") : `${count === 1 ? "It doesn't have" : "None of them has"} ${tags.length === 1 ? "that tag" : "those tags"}.`);
     },
   });
 }
@@ -243,7 +254,7 @@ export function artistDialog(selection, count) {
   mode.onchange = () => { input.disabled = mode.value !== "set"; };
   dialog(`Artist of ${what(count)}`, h("div", {}, h("div.field-row", {}, mode, h("div", {}, input, list)),
     h("p.note", {}, "What you set wins over what's found in the files, their names and their folders.")), {
-    submitLabel: "Apply",
+    submitLabel: "Apply", focus: input,
     submit: async () => {
       const value = mode.value === "set" ? input.value.trim() : mode.value === "none" ? "" : null;
       if (mode.value === "set" && !value) throw new Error("Type the artist's name.");
@@ -265,7 +276,7 @@ export function characterDialog(selection, count, { characters = [], label = "Ch
       const name = input.value.trim();
       if (!name) throw new Error("Pick one, or type a new name.");
       const r = await api("/ops/bulk", { method: "POST", body: { selection, action: "character", value: name } });
-      done(r, `${plural(r.count, "file")} added to ${name}.`);
+      done(r, r.count ? `${plural(r.count, "file")} added to ${name}.` : `${count === 1 ? "It's" : "They're all"} ${name}'s already.`);
       onDone?.();
     },
   });
@@ -278,12 +289,13 @@ export async function albumDialog(selection, count, { remove = null } = {}) {
   input.setAttribute("list", list.id);
   const mode = h("select", { "aria-label": "Add or take out" }, h("option", { value: "album" }, "Add to"), h("option", { value: "unalbum", selected: !!remove }, "Take out of"));
   dialog(`Album for ${what(count)}`, h("div.field-row", {}, mode, h("div", {}, input, list)), {
-    submitLabel: "Apply",
+    submitLabel: "Apply", focus: input,
     submit: async () => {
       const name = input.value.trim();
       if (!name) throw new Error("Pick an album, or type a name for a new one.");
       const r = await api("/ops/bulk", { method: "POST", body: { selection, action: mode.value, value: name } });
-      done(r, `${mode.value === "album" ? "Added" : "Took"} ${plural(r.count, "file")} ${mode.value === "album" ? "to" : "out of"} ${name}.`);
+      done(r, r.count ? `${mode.value === "album" ? "Added" : "Took"} ${plural(r.count, "file")} ${mode.value === "album" ? "to" : "out of"} ${name}.`
+        : `${count === 1 ? "It" : mode.value === "album" ? "They all" : "None of them"} ${mode.value === "album" ? `${count === 1 ? "is" : "are"} in ${name} already` : `${count === 1 ? "isn't" : "is"} in ${name}`}.`);
     },
   });
 }
@@ -471,7 +483,7 @@ export async function renderDuplicates(root, at = null) {  // (at: drawn again a
       } }, `Keep one of each, Trash the other ${all.length.toLocaleString()}`) : null),
     d.groups.length ? h("div.st-lede", {},
       h("p", {}, `${plural(d.groups.length, "group")}, ${fmtSize(d.wasted)} to free.`),
-      h("p.st-none", {}, "Each keeps its first file: the rated or favourite one, then the one with generation data, then the biggest. Pick another to keep it instead; the rest go to the Trash."))
+      h("p.st-none", {}, "Each keeps its first file: the one with the most of yours on it (tags, albums, a note, stars), then the one with generation data, then the biggest. Pick another to keep it instead; the rest go to the Trash."))
       : h("div.c-empty", {}, emptyArt("copy"), h("h2", {}, "No duplicates"),
         h("p", {}, "No file is a copy of another, and no picture is saved twice."), keptLine()),
     d.groups.length ? keptLine() : null,
@@ -482,7 +494,7 @@ export async function renderDuplicates(root, at = null) {  // (at: drawn again a
         h("button.d-thumb", { type: "button", title: "Look closer", onclick: () => preview(f) }, h("img", { src: media("thumb", f.id), alt: "", loading: "lazy" })),
         h("div.d-meta", {},
           h("span.d-name", { title: `${f.folder_path}\\${f.rel}` }, midName(f.name)),
-          h("span.d-sub", {}, [baseName(f.folder_path), f.width ? `${f.width} × ${f.height}` : "", fmtSize(f.size), f.meta === 1 ? "generation data" : ""].filter(Boolean).join(" · "),
+          h("span.d-sub", {}, [[baseName(f.folder_path), ...f.rel.split("/").slice(0, -1)].join(" / "), f.width ? `${f.width} × ${f.height}` : "", fmtSize(f.size), f.meta === 1 ? "generation data" : "", ...saidOf(f)].filter(Boolean).join(" · "),
             f.rating ? stars(f.rating, { size: 10 }) : null),
           i === keep ? h("span.d-keep", {}, "Kept") : h("button.link", { type: "button", onclick: () => { keep = i; draw(); } }, "Keep this one instead")))));
       draw();
@@ -507,6 +519,11 @@ export async function renderDuplicates(root, at = null) {  // (at: drawn again a
   const cards = root.querySelectorAll("section.st-card");
   if (at != null && (!document.activeElement || document.activeElement === document.body))  // (the group answered is gone: the one now in its place)
     focusIn(root, (cards[at] || cards[cards.length - 1])?.querySelector("button"));
+}
+
+// what you've added to one of a group, besides its rating
+function saidOf({ yours: y = {} }) {
+  return [y.tags && plural(y.tags, "tag"), y.albums && plural(y.albums, "album"), y.note && "note", y.characters && plural(y.characters, "character"), y.artist && "artist"].filter(Boolean);
 }
 
 // the focus onto a button of the page drawn again, else its heading

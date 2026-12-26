@@ -100,7 +100,7 @@ body.p-viewing { overflow: hidden; }
 .phone .dialog input, .phone .dialog select { font-size: 16px; } /* (16px: iOS doesn't zoom into it) */
 
 /* Swipe (swipe.js), on a phone: no keyboard hints, clear of the notch and the home bar */
-.phone .swipe kbd, .phone .sw-hint { display: none; }
+.phone .swipe kbd, .phone .sw-key { display: none; }
 .phone .sw-bar { padding-top: calc(8px + env(safe-area-inset-top)); }
 .phone .sw-acts { grid-template-columns: auto 1fr auto; gap: 2px; padding: 0 6px; }
 .phone .sw-act.fav { justify-self: center; }
@@ -111,6 +111,21 @@ body.p-viewing { overflow: hidden; }
 @media (max-width: 359px) { .phone .sw-act span { display: none; } .phone .sw-star { width: 25px; } }
 .phone .sw-sort { padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
 .phone .sw-albums { justify-content: flex-start; }
+/* held sideways: the picture has the full height, everything else stands beside it */
+@media (orientation: landscape) and (max-height: 500px) {
+  .phone .swipe { display: grid; grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) minmax(230px, 36vw); padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .phone .sw-stage { grid-area: 1 / 1 / -1 / 2; }
+  .phone .sw-bar, .phone .sw-where, .phone .sw-foot { grid-column: 2; }
+  .phone .sw-where { margin: 2px 0 0; }
+  .phone .sw-foot { min-height: 0; padding: 0; gap: 4px; }
+  .phone .sw-acts { grid-template-columns: 1fr 1fr; }
+  .phone .sw-rate { grid-column: 1 / -1; justify-self: center; }
+  .phone .sw-act, .phone .sw-act.del { justify-self: center; padding: 6px; }
+  .phone .sw-act span { display: inline; }
+  .phone .sw-sort { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 0 calc(8px + env(safe-area-inset-bottom)); }
+  .phone .sw-sort-head { flex-wrap: wrap; gap: 0 10px; }
+  .phone .sw-albums { flex-wrap: wrap; justify-content: center; }
+}
 /* a day's heading across the grid's row */
 .p-day { grid-column: 1 / -1; margin: 14px 6px 4px; font: 600 14px var(--display); color: var(--text); }
 .p-day:first-child { margin-top: 6px; }

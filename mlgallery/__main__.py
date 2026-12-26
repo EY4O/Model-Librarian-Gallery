@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -35,6 +36,37 @@ def _message(text: str) -> None:
             ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x40)
         except Exception:
             pass
+
+
+def _ask(text: str) -> bool:
+    """A yes or no before there's a window."""
+    print(text, file=sys.stderr)
+    if os.name == "nt" and not sys.stderr.isatty():
+        try:
+            import ctypes
+            return ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x4 | 0x30) == 6  # (Yes and No, the warning sign)
+        except Exception:
+            return False
+    try:
+        return sys.stdin is not None and sys.stdin.isatty() and input("[y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, OSError):
+        return False
+
+
+def _offer_backup(data: str, why: str) -> bool:
+    """The index is damaged or missing: put a backup in its place, if there's a good one and you say so."""
+    from . import backups
+    path = backups.best(data)
+    if not path or not _ask(backups.question(why, path)):
+        backups.unmark(data)  # (asked once; the daily check says it again while it's so)
+        return False
+    try:
+        backups.restore(data, path)
+        return True
+    except OSError as ex:
+        log.oops("Putting back a backup", ex)
+        _message(f"The backup couldn't be put back: {ex.strerror or ex}. It's {path}.")
+        return False
 
 
 ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "icon.ico")
@@ -166,19 +198,34 @@ def main(argv=None) -> int:
         except OSError:
             pass
 
+    from . import backups
     from .db import NewerLibrary
-    try:
-        lib = Library(data, pick["home"], root)
-    except NewerLibrary as ex:
-        _message(str(ex))
-        lock.release()
-        return 1
-    except Exception as ex:  # (a damaged index, a full disk: it said nothing at all, and no window came)
-        log.oops("Opening the library", ex)
-        _message(f"{APP_NAME} couldn't open this library: {log.said(ex)}."
-                 + (f" What happened is in {log.path()}." if log.path() else ""))
-        lock.release()
-        return 1
+    why = backups.wrong(data)
+    offered = bool(why) or args.server  # (the server alone has no one to ask)
+    if why and not args.server:
+        _offer_backup(data, why)
+    while True:
+        try:
+            lib = Library(data, pick["home"], root)
+            break
+        except NewerLibrary as ex:
+            _message(str(ex))
+            lock.release()
+            return 1
+        except Exception as ex:  # (a damaged index, a full disk: it said nothing at all, and no window came)
+            log.oops("Opening the library", ex)
+            if isinstance(ex, sqlite3.DatabaseError) and not isinstance(ex, sqlite3.OperationalError) and not offered:
+                offered = True
+                said = log.said(ex)
+                ex = None  # (it holds the file open)
+                if _offer_backup(data, "damaged"):
+                    continue
+            else:
+                said = log.said(ex)
+            _message(f"{APP_NAME} couldn't open this library: {said}."
+                     + (f" What happened is in {log.path()}." if log.path() else ""))
+            lock.release()
+            return 1
     lib.note = pick["note"]
     try:
         libraries.prepare(lib)  # opened from another drive letter or place: its folders follow it
@@ -287,7 +334,7 @@ def main(argv=None) -> int:
 
     def tray_menu() -> list:
         items = [{"label": "Open the Gallery", "do": open_window, "default": True}]
-        if "illustrations" in (lib.kinds or []):
+        if lib.inbox.offered():
             try:
                 n = lib.inbox.count()
             except Exception:

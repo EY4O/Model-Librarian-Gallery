@@ -198,7 +198,7 @@ def test_tagging_several_from_the_dialog(server):
                 await e.wait("document.querySelector('dialog[open] input[aria-label=Tags]')")
                 await e.js(f"""const d = document.querySelector('dialog[open]'); d.querySelector('select').value = '{mode}';
                     d.querySelector('input[aria-label=Tags]').value = '{typed}'; d.querySelector('button[type=submit]').click(); true""")
-                await e.wait(f"[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('{'Tagged' if mode == 'tag' else 'Untagged'} 2 files'))")
+                await e.wait(f"[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('{'Tagged' if mode == 'tag' else 'Untagged'} 2 files')) && !document.querySelector('dialog')")
                 assert api("/files?q=tag:dusk")["total"] == 2 and api("/files?q=tag:coast")["total"] == left
                 await e.key("Escape")
             assert not await e.js("window.__errors.length"), await e.js("window.__errors")

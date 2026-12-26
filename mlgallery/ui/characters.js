@@ -113,7 +113,7 @@ export async function renderCharacter(root, id, ctx, again = null) {
           h("button.btn", { type: "button", onclick: () => editCharacter(c, ctx) }, "Edit"),
           h("button.btn.danger.c-del", { type: "button", onclick: async () => {
             if (!await ask(`Delete the ${who(false, false)} ${c.name}?`, `Its rules and your yes and no answers go; the files themselves are untouched.${c.shared?.linked ? " It's taken out of Model Librarian's characters (and Character Select) too." : ""}`, { ok: `Delete the ${who(false, false)}`, danger: true })) return;
-            await api(`/characters/${id}`, { method: "DELETE" }).catch((e) => toast(e.message, true));
+            try { await api(`/characters/${id}`, { method: "DELETE" }); } catch (e) { return toast(e.message, true); }  // (still there: so is its page)
             ctx.refresh();
             ctx.gone("characters");
           } }, "Delete")))),
@@ -340,14 +340,15 @@ function months(tl) {
 
 function histogram(values) {
   if (!values.length) return h("p.st-none", {}, "No strength to show: it has no LoRA rule, or that LoRA isn't in its files.");
-  const bins = Array.from({ length: 15 }, (_, i) => ({ lo: i / 10, n: 0 }));
-  for (const v of values) bins[Math.max(0, Math.min(14, Math.floor(v * 10 + 1e-9)))].n++;
+  // a bar for each 0.1, up to 3 (the last: 3 and more)
+  const bins = Array.from({ length: 31 }, (_, i) => ({ lo: i / 10, n: 0 }));
+  for (const v of values) bins[Math.max(0, Math.min(30, Math.floor(v * 10 + 1e-9)))].n++;
   const used = bins.filter((b) => b.n);
-  const lo = Math.max(0, Math.min(...used.map((b) => bins.indexOf(b))) - 1), hi = Math.min(14, Math.max(...used.map((b) => bins.indexOf(b))) + 1);
+  const lo = Math.max(0, Math.min(...used.map((b) => bins.indexOf(b))) - 1), hi = Math.min(30, Math.max(...used.map((b) => bins.indexOf(b))) + 1);
   const shown = bins.slice(lo, hi + 1);
   const max = Math.max(...shown.map((b) => b.n));
   return h("div.histo", { role: "img", "aria-label": `LoRA strengths: ${shown.filter((b) => b.n).map((b) => `${b.lo.toFixed(1)} ${b.n}`).join(", ")}` },
-    shown.map((b) => h("div.h-col", { title: `${b.lo.toFixed(1)}–${(b.lo + 0.1).toFixed(1)}: ${plural(b.n, "file")}` },
+    shown.map((b) => h("div.h-col", { title: `${b.lo === 3 ? "3.0 and more" : `${b.lo.toFixed(1)}–${(b.lo + 0.1).toFixed(1)}`}: ${plural(b.n, "file")}` },
       h("span.h-bar", { style: { height: `${b.n ? Math.max(6, (b.n / max) * 100) : 0}%` } }), h("span.h-label", {}, b.lo.toFixed(1)))));
 }
 
@@ -360,6 +361,7 @@ function ruleAdder(c, add) {
     const v = value.value.trim();
     if (!v) return;
     add({ kind: kind.value, value: v, strength: kind.value === "tag" ? "weak" : "strong" });
+    if (c.id === "new") value.value = "";
   };
   value.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); go(); } });
   value.addEventListener("input", async () => {
@@ -368,7 +370,9 @@ function ruleAdder(c, add) {
     const { items } = await api(`/suggest?field=${field}&q=${encodeURIComponent(value.value)}`).catch(() => ({ items: [] }));
     list.replaceChildren(...items.map((it) => h("option", { value: it.name })));
   });
-  return h("div.rule-add", {}, kind, value, list, h("button.btn", { type: "button", onclick: go }, icon("plus"), "Add rule"));
+  const box = h("div.rule-add", {}, kind, value, list, h("button.btn", { type: "button", onclick: go }, icon("plus"), "Add rule"));
+  box.take = go;  // (what's typed and not added yet, when the editor is saved)
+  return box;
 }
 
 // ---------------------------------------------------------------- the editor
@@ -395,11 +399,16 @@ export function editCharacter(c, ctx, preset = {}) {
     const { items } = await api(`/suggest?field=lora&q=${encodeURIComponent(lora.value)}`).catch(() => ({ items: [] }));
     loraList.replaceChildren(...items.map((it) => h("option", { value: it.name })));
   });
-  const useLora = async () => {
+  const takeLora = () => {
     const v = lora.value.trim();
-    if (!v) return;
-    addRule({ kind: "lora", value: v.replace(/[_\-. ]?v\d+(\.\d+)?$/i, ""), strength: "strong" }); // any version of it
+    if (v) addRule({ kind: "lora", value: v.replace(/[_\-. ]?v\d+(\.\d+)?$/i, ""), strength: "strong" }); // any version of it
     lora.value = "";
+    return v;
+  };
+  const adder = ruleAdder({ id: "new" }, addRule);
+  const useLora = async () => {
+    const v = takeLora();
+    if (!v) return;
     const { words: found } = await api(`/characters/words?lora=${encodeURIComponent(v)}`).catch(() => ({ words: [] }));
     words.replaceChildren(...(found.length ? [h("span.st-none", {}, "Trigger words found:"), ...found.map((w) => h("button.btn.small", { type: "button", title: "Add as a word rule",
       onclick: (e) => { addRule({ kind: "word", value: w, strength: "strong" }); e.currentTarget.disabled = true; } }, icon("plus"), w))] : []));
@@ -414,6 +423,8 @@ export function editCharacter(c, ctx, preset = {}) {
   const dlg = h("dialog.dialog", { "aria-label": isNew ? `New ${who(false, false)}` : `Edit ${c.name}` },
     h("form", { method: "dialog", onsubmit: async (e) => {
       e.preventDefault();
+      takeLora();  // (typed, and Use or Add rule not pressed: meant all the same)
+      adder.take();
       const body = { name: name.value.trim(), aliases: aliases.value.split(",").map((s) => s.trim()).filter(Boolean), rules };
       if (mixedWho()) body.who = whoPick.querySelector("input:checked").value;
       try {
@@ -429,7 +440,7 @@ export function editCharacter(c, ctx, preset = {}) {
       h("label.field-row", {}, h("span", {}, "Also known as"), aliases),
       h("div.field-row", {}, h("span", {}, "LoRA"), h("div.inline", {}, lora, loraList, h("button.btn", { type: "button", onclick: useLora }, "Use"))),
       words,
-      h("div.field-row.top", {}, h("span", {}, "Rules"), h("div", {}, rulesBox, ruleAdder({ id: "new" }, addRule))),
+      h("div.field-row.top", {}, h("span", {}, "Rules"), h("div", {}, rulesBox, adder)),
       h("p.st-none", {}, "Strong rules count a match straight away; weak ones put it in To review for you to confirm. A LoRA or a trigger word is usually strong, a tag weak."),
       err,
       h("div.row.end", {}, h("button.btn", { type: "button", onclick: () => dlg.close() }, "Cancel"), h("button.btn.primary", { type: "submit" }, isNew ? "Create" : "Save"))));

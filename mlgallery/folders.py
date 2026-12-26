@@ -384,7 +384,7 @@ def copy_done(db, fid: int, ids: list, dirs: list, into: str) -> dict:
 
 
 # ---------------------------------------------------------------- undo
-def undo(db, kind: str, data) -> dict:
+def undo(db, kind: str, data, op_id: int = 0) -> dict:
     """Undo one of the steps above (fileops.undo hands them here). -> {undone, failed}"""
     with db.read() as c:
         roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
@@ -411,18 +411,17 @@ def undo(db, kind: str, data) -> dict:
         return {"undone": 1, "failed": []}
     if kind == "dir_delete":
         root = roots.get(data["folder"])
+        files = data.get("files") or []
+        got = fileops.put_back(db, files, op_id) if files else {"undone": 1, "failed": []}  # (first: none left to come back, and no empty folder is made either)
+        if not files and not root:
+            raise OpError("That library folder isn't in the library any more.")
         if root:
             for r in sorted(data.get("dirs") or [], key=len):  # the folders first, as they were (the empty ones too)
                 os.makedirs(fileops._full(root, r), exist_ok=True)
             with db.write() as c:
                 c.executemany("INSERT OR IGNORE INTO dirs (folder_id, rel) VALUES (?, ?)",
                               [(data["folder"], r) for r in data.get("dirs") or [] if scan.is_empty_dir(fileops._full(root, r))])
-        ids = [it["id"] for it in data.get("files") or []]
-        with db.read() as c:
-            states = {r[0]: r[1] for r in c.execute(f"SELECT id, missing FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)} if ids else {}
-        r = fileops.restore(db, [i for i in ids if states.get(i) == 2], as_op=False) if ids else {"restored": 0, "failed": []}
-        back = sum(1 for i in ids if states.get(i) in fileops.PRESENT)
-        return {"undone": r["restored"] + back + (0 if ids else 1), "failed": [f["id"] for f in r["failed"]]}
+        return got
     if kind == "copy_in":
         ids = data.get("ids") or []
         with db.read() as c:

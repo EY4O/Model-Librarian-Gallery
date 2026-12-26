@@ -12,12 +12,12 @@ import time
 
 import json
 
-from . import bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, inuse, log, looks, recipes
+from . import backups, bulk, charfiles, charstore, charsync, colors, credits, dates, downloads, families, fileops, inuse, log, looks, recipes
 from . import rules as smart_rules
 from . import characters as chars
 from . import metadata
 from . import scan as scanner
-from . import search
+from . import search, yours
 from .config import Settings
 from .db import Database
 from .thumbs import Thumbnails
@@ -48,6 +48,7 @@ GROUPS = {
     "folder": "(SELECT d2.path FROM folders d2 WHERE d2.id=f.folder_id) || '|' || substr(f.rel, 1, length(f.rel) - length(f.name))",
 }
 BACKUPS = 7  # daily copies of the index kept
+COPY_NAME = re.compile(r"(?i)\bcopy\b|\bcopie\b|\bkopie\b|\bcopia\b|\(\d+\)$")  # what Explorer, Finder and browsers call a second one
 KINDS = ("ai", "photos", "illustrations")  # AI generations, photos, illustrations (downloaded or your own): one or more
 WHO = ("character", "person")  # an entry in Characters / People: someone made up, or someone in your photos
 # what each file is, from what's been read of it: generation data, else a date taken (camera, phone), else neither
@@ -448,7 +449,10 @@ class Library:
                 it["stack"] = stack_n[i]
         with self.db.read() as c:
             newest = c.execute("SELECT MAX(id) FROM files").fetchone()[0] or 0  # what "Select all" covers: files up to this one
-        return {"total": total, "offset": offset, "items": [at[i] for i in ids if i in at], "max_id": newest}
+        out = {"total": total, "offset": offset, "items": [at[i] for i in ids if i in at], "max_id": newest}
+        if not total and q and (why := search.unclear(q)):
+            out["unclear"] = why  # (nothing found, and a part of the search says why)
+        return out
 
     def shapes(self, sort: str = "newest", folder: int | None = None, kind: str | None = None, q: str = "", seed: int = 0,
                group: str | None = None, stacked: bool = False) -> list[int]:
@@ -1543,7 +1547,8 @@ class Library:
 
     def _duplicates(self, limit: int = 300) -> dict:
         """Files that are the same: exact copies (the same bytes), and the same picture saved twice (another format
-        or metadata). Each group lists its files, the one to keep first (with generation data, then the biggest, then the oldest)."""
+        or metadata). Each group lists its files, the one to keep first: the one you've said the most of (its
+        rating, tags, albums, note..., not one you rejected), then with generation data, the biggest, one not named a copy, the oldest."""
         cols = ("f.id, f.name, f.rel, f.size, f.mtime, f.width, f.height, f.kind, f.duration, f.meta, f.folder_id, d.path AS folder_path,"
                 " COALESCE(m.rating, 0) rating, COALESCE(m.favorite, 0) favorite")
         live = "f.missing=0 AND d.online=1"
@@ -1563,12 +1568,19 @@ class Library:
                                  f" WHERE f.id IN ({','.join('?' * len(ids))})", ids).fetchall()
                 groups.append({"kind": "same picture", "files": [dict(r) for r in rows]})
             kept = {r[0] for r in c.execute("SELECT files FROM dupes_kept")}
+            ids = [f["id"] for g in groups for f in g["files"]]
+            mine = yours.of(c, ids)
+            out = {i for i, flag in c.execute("SELECT file_id, flag FROM flags") if flag < 0}
+        for g in groups:
+            for f in g["files"]:
+                f["yours"] = {k: n for k, n in mine.get(f["id"], {}).items() if k != "flags" or f["id"] not in out}
         offered = []
         for g in groups:
             g["key"] = dupes_key(f["id"] for f in g["files"])
             if g["key"] in kept:
                 continue  # you kept all of them (it's offered again if another copy turns up, or one goes)
-            g["files"].sort(key=lambda f: (-(f["rating"] or 0), -(f["favorite"] or 0), f["meta"] != 1, -(f["size"] or 0), f["mtime"], f["id"]))  # then the one found first
+            g["files"].sort(key=lambda f: (f["id"] in out, -len(f["yours"]), -(f["rating"] or 0), -(f["favorite"] or 0), f["meta"] != 1, -(f["size"] or 0),
+                                           bool(COPY_NAME.search(os.path.splitext(f["name"])[0])), f["mtime"], f["id"]))  # then the one found first
             g["wasted"] = sum(f["size"] or 0 for f in g["files"][1:])
             offered.append(g)
         offered.sort(key=lambda g: -g["wasted"])
@@ -1627,28 +1639,39 @@ class Library:
             self._stop.wait(6 * 3600)
 
     def backup(self, force: bool = False) -> str | None:
+        """A copy of the index, checked. See backups.py for which are kept."""
         import sqlite3
-        folder = os.path.join(self.data_dir, "backups")
+        folder = backups.folder(self.data_dir)
         os.makedirs(folder, exist_ok=True)
         today = os.path.join(folder, time.strftime("library-%Y-%m-%d.db"))
         if os.path.exists(today) and not force:
             return None
-        tmp = today + ".part"
-        src = self.db.connect()
+        tmp, src = today + ".part", None
         try:
+            src = self.db.connect()
             dst = sqlite3.connect(tmp)
-            with dst:
-                src.backup(dst)
-            dst.close()
-        finally:
-            src.close()
-        os.replace(tmp, today)
-        old = sorted(f for f in os.listdir(folder) if f.startswith("library-") and f.endswith(".db"))
-        for f in old[:-BACKUPS]:
             try:
-                os.remove(os.path.join(folder, f))
-            except OSError:
-                pass
+                src.backup(dst)
+            finally:
+                dst.close()
+        except sqlite3.OperationalError:  # (a full disk, say)
+            if os.path.exists(tmp):
+                fileops.remove(tmp)
+            raise
+        except sqlite3.DatabaseError:
+            pass  # (what came of it is found out next)
+        finally:
+            if src:
+                src.close()
+        if not backups.sound(tmp):
+            if os.path.exists(tmp):
+                fileops.remove(tmp)
+            backups.mark(self.data_dir)
+            self.note = "This library's index is damaged: part of it can't be read. Close the Gallery and open it again, and it offers to put back the last good backup."
+            raise RuntimeError("the index is damaged, so no backup was made of it (the earlier ones are kept)")
+        os.replace(tmp, today)
+        backups.unmark(self.data_dir)
+        backups.prune(self.data_dir, BACKUPS)
         return today
 
     # ---------------------------------------------------------------- what the library is for
@@ -1678,10 +1701,11 @@ class Library:
     def status(self) -> dict:
         kinds = self.kinds
         try:
-            inbox = self.inbox.count() if "illustrations" in (kinds or []) else 0
+            files = self.inbox.offered()
+            inbox = self.inbox.count() if files else 0
         except Exception:
             log.oops("Counting new downloads")
-            inbox = 0
+            files, inbox = False, 0
         with self.db.read() as c:
             total = c.execute("SELECT COUNT(*) FROM files WHERE missing=0").fetchone()[0]
             trash = c.execute(f"SELECT COUNT(*) FROM files f WHERE f.missing=2 AND f.id NOT IN ({TRASHED_MOTION})").fetchone()[0]
@@ -1694,7 +1718,7 @@ class Library:
         return {"recipes": recipes.count(ml) if ml else None,  # (None: Recipes off, or no Model Librarian to keep them)
                 "files": total, "offline": offline, "scanning": self.scanning, "last_scan": self.last_scan,
                 "queued": len(self._queue), "thumbs_pending": self.thumbs.pending(), "thumbs_failed": self.thumbs.failed,
-                "meta_pending": self.meta.pending(), "trash": trash, "trash_forever": forever, "kinds": kinds, "inbox": inbox,
+                "meta_pending": self.meta.pending(), "trash": trash, "trash_forever": forever, "kinds": kinds, "inbox": inbox, "inbox_on": files,
                 "dates_pending": self.dater.pending(), "dates_moved": self.dater.moved, "credits_pending": self.credits.pending()}
 
 

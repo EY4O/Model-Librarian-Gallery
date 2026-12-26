@@ -51,7 +51,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
         rates,
         h("button.sw-act.fav", { type: "button", title: "Favourite and keep (W, or swipe up)", onclick: () => decide("fav") }, icon("heart"), h("span", {}, "Favourite"), h("kbd", {}, "W")),
         h("button.sw-act.del", { type: "button", title: "Delete (A, or swipe left)", onclick: () => decide("delete") }, icon("remove"), h("span", {}, "Delete"), h("kbd", {}, "A"))),
-      h("div.sw-sort", {}, h("p.sw-sort-head", {}, "Sort to album", h("span.sw-hint", {}, "Swipe right or press D to keep as it is")), shelf)));
+      h("div.sw-sort", {}, h("p.sw-sort-head", {}, "Sort to album", h("span.sw-hint", {}, "Swipe right ", h("span.sw-key", {}, "or press D "), "to keep as it is")), shelf)));
 
   const counter = () => {
     const item = queue[0];

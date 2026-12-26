@@ -8,8 +8,8 @@
 - What the library already has (the same file, by fingerprint, anywhere in it) isn't copied again, so a card can be
   imported again after more shots. A name taken in the folder gets a number; nothing there is replaced.
 - Each copy is checked against the original before it counts. Nothing on the card is changed or deleted.
-- What couldn't be read, and shots of kinds the Gallery doesn't show (raw files, a camcorder's .MTS), are said: the
-  card isn't to be wiped believing it's all here.
+- What couldn't be read, shots of kinds the Gallery doesn't show (raw files, a camcorder's .MTS), and ones in hidden
+  folders or empty, are said: the card isn't to be wiped believing it's all here.
 """
 from __future__ import annotations
 
@@ -21,13 +21,14 @@ from . import dates, fileops, log, moves, scan
 from .thumbs import find_ffmpeg
 
 LAYOUTS = {"day": "%Y/%Y-%m-%d", "month": "%Y/%Y-%m", "none": ""}
-SKIP_DIRS = {".thumbnails", ".trashed", ".trash", "$recycle.bin", "system volume information", "misc", ".mlg-trash"}
+SKIP_DIRS = {".thumbnails", ".trashed", ".trash", ".trashes", ".globaltrash", ".spotlight-v100", ".fseventsd", "$recycle.bin", "system volume information",
+             ".mlg-trash"}
 
 
 # what cameras and phones save that the Gallery doesn't show, so an import leaves behind
 OTHER = {".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf", ".ori", ".rw2", ".rwl", ".pef", ".srw", ".x3f", ".3fr",
          ".fff", ".iiq", ".erf", ".mrw", ".gpr", ".mts", ".m2ts", ".mpg", ".mpeg", ".mxf", ".braw", ".r3d", ".insv", ".insp", ".360", ".wmv", ".jxl", ".hif",
-         ".wav", ".mp3", ".m4a"}
+         ".wav", ".mp3", ".m4a", ".aac", ".amr", ".jfif", ".jpe", ".mpo", ".heics", ".jp2", ".psd", ".mod", ".tod", ".vob"}
 
 
 class ImportError_(Exception):
@@ -85,23 +86,32 @@ def cards(fresh: bool = False) -> list[dict]:
     return out
 
 
-def media(src: str, unread: list | None = None, other: dict | None = None) -> list[tuple[str, int, float]]:
+def media(src: str, unread: list | None = None, other: dict | None = None, skipped: dict | None = None) -> list[tuple[str, int, float]]:
     """The pictures and videos under src: [(path, size, mtime)], in name order. unread: a list given here gets what
-    couldn't be looked at ({name, error}); other: a dict, how many there are of each kind the Gallery doesn't show."""
+    couldn't be looked at ({name, error}); other: a dict, how many there are of each kind the Gallery doesn't show;
+    skipped: a dict, how many pictures and videos are in hidden folders, and are empty."""
     out = []
+
+    def skip(why: str) -> None:
+        if skipped is not None:
+            skipped[why] = skipped.get(why, 0) + 1
 
     def bad(ex: OSError, path: str) -> None:
         if unread is not None:
             unread.append({"name": os.path.basename(path) or path, "error": ex.strerror or str(ex)})
     for d, dirs, names in os.walk(src, onerror=lambda ex: bad(ex, ex.filename or src)):
-        dirs[:] = sorted(x for x in dirs if x.lower() not in SKIP_DIRS and not x.startswith("."))
+        dirs[:] = sorted(x for x in dirs if x.lower() not in SKIP_DIRS)
+        hidden = any(x.startswith(".") for x in os.path.relpath(d, src).split(os.sep) if x != ".")
         for n in sorted(names):
-            if n.startswith("._"):
+            if scan.mac_extra(os.path.join(d, n)):
                 continue
             if not scan.kind_of(n):
                 ext = os.path.splitext(n)[1].lower()
                 if other is not None and ext in OTHER:
                     other[ext] = other.get(ext, 0) + 1
+                continue
+            if hidden:
+                skip("hidden")
                 continue
             p = os.path.join(d, n)
             try:
@@ -111,17 +121,19 @@ def media(src: str, unread: list | None = None, other: dict | None = None) -> li
                 continue
             if st.st_size:
                 out.append((p, st.st_size, st.st_mtime))
+            else:
+                skip("empty")
     return out
 
 
 def plan(db, settings, src: str, layout: str, limit: int | None = None) -> dict:
-    """What an import would do: {items: [{path, size, mtime, sub, fp}], count, size, already, example, unread: [{name, error}], other: {".cr3": n}}."""
+    """What an import would do: {items: [{path, size, mtime, sub, fp}], count, size, already, example, unread: [{name, error}], other: {".cr3": n}, skipped: {"hidden": n, "empty": n}}."""
     if layout not in LAYOUTS:
         raise ImportError_("Lay them out by day, by month, or all in one folder.")
     if not src or not os.path.isdir(src):
         raise ImportError_("That card or folder isn't there (taken out?).")
-    unread, other = [], {}
-    found = media(src, unread, other)
+    unread, other, skipped = [], {}, {}
+    found = media(src, unread, other, skipped)
     fps = []
     for p, size, _ in found:
         try:
@@ -156,7 +168,7 @@ def plan(db, settings, src: str, layout: str, limit: int | None = None) -> dict:
         items.append({"path": p, "size": size, "mtime": mtime, "sub": sub, "fp": fp})
         if limit and len(items) >= limit:
             break
-    return {"items": items, "count": len(items), "size": sum(i["size"] for i in items), "already": already, "unread": unread, "other": other,
+    return {"items": items, "count": len(items), "size": sum(i["size"] for i in items), "already": already, "unread": unread, "other": other, "skipped": skipped,
             "example": (items[0]["sub"] + "/" if items and items[0]["sub"] else "") + os.path.basename(items[0]["path"]) if items else None}
 
 
@@ -225,7 +237,7 @@ class Job:
                 self.state.update(state="failed", error=str(ex))
             return
         with self.lock:
-            self.state.update(state="running", total=p["count"], already=p["already"], failed=list(p["unread"]), other=p["other"])
+            self.state.update(state="running", total=p["count"], already=p["already"], failed=list(p["unread"]), other=p["other"], skipped=p["skipped"])
         rels: list[str] = []
 
         def index():

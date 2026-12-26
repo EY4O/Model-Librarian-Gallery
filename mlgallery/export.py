@@ -13,6 +13,8 @@ with what made them kept or taken out. The files in the library are only read.
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import shutil
 import threading
@@ -20,12 +22,12 @@ import threading
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from . import pics
+from . import moves, pics
 
 FORMATS = {"original": None, "jpeg": ("JPEG", ".jpg"), "png": ("PNG", ".png"), "webp": ("WEBP", ".webp")}
 OWN = {".png": ("PNG", ".png"), ".jpg": ("JPEG", ".jpg"), ".jpeg": ("JPEG", ".jpeg"), ".webp": ("WEBP", ".webp")}  # others become PNG
 JPEG_EXIF = 65_000  # what one JPEG APP1 segment holds, about
-TEXT_KEYS = ("parameters", "prompt", "workflow", "Comment", "Description", "invokeai_metadata", "sd-metadata", "Software", "Source", "Title")
+TEXT_KEYS = ("parameters", "prompt", "workflow", "Comment", "Description", "invokeai_metadata", "sd-metadata", "Software", "Source", "Title", "mlgallery")
 
 
 class ExportError(Exception):
@@ -42,6 +44,28 @@ def _free(dest_dir: str, name: str, taken: set) -> str:
             taken.add(cand.casefold())
             return full
         n += 1
+
+
+def _copy(src: str, dest: str) -> None:
+    """A plain copy, under its name only once it's whole."""
+    tmp = dest + ".part"
+    try:
+        shutil.copy2(src, tmp)
+        moves.rename(tmp, dest)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def _ascii(text: str) -> str:
+    """JSON in plain letters (an EXIF tag holds no others: they'd turn into question marks)."""
+    if text.isascii():
+        return text
+    try:
+        return json.dumps(json.loads(text))
+    except ValueError:
+        return text
 
 
 def _texts(src: str) -> dict:
@@ -85,11 +109,13 @@ def _save(im: Image.Image, fmt: str, dest: str, keep: bool, texts: dict, exif: I
             ifd[0x9286] = b"UNICODE\0" + texts["parameters"].encode("utf-16-be")
             ex[0x8769] = ifd
         if texts.get("prompt"):
-            ex[0x0110] = "prompt:" + texts["prompt"]
+            ex[0x0110] = "prompt:" + _ascii(texts["prompt"])
         if texts.get("workflow"):
-            ex[0x010F] = "workflow:" + texts["workflow"]
+            ex[0x010F] = "workflow:" + _ascii(texts["workflow"])
+        if texts.get("mlgallery", "").lstrip()[:1] == "{":  # (what a Gallery Info node said of it)
+            ex[0x010D] = "mlgallery:" + _ascii(texts["mlgallery"])
         if fmt == "JPEG" and len(ex.tobytes()) > JPEG_EXIF:
-            for tag, what in ((0x010F, "workflow"), (0x0110, "prompt")):
+            for tag, what in ((0x010F, "workflow"), (0x0110, "prompt"), (0x010D, "the Gallery Info node's rating and tags")):
                 if tag in ex and len(ex.tobytes()) > JPEG_EXIF:
                     del ex[tag]
                     lost.append(what)
@@ -118,13 +144,13 @@ def one(src: str, kind: str, dest_dir: str, fmt: str = "original", long_edge: in
     plain = kind == "video" or (fmt == "original" and not long_edge and keep)
     if plain:
         dest = _free(dest_dir, name, taken)
-        shutil.copy2(src, dest)
+        _copy(src, dest)
         return {"path": dest, "lost": []}
     target = FORMATS.get(fmt) or OWN.get(ext, ("PNG", ".png"))
     with pics.open(src) as im, pics.room(im):
-        if getattr(im, "n_frames", 1) > 1:  # (an animation: copied as it is, all its frames; nothing else is offered)
+        if pics.animated(im):  # (an animation: copied as it is, all its frames; nothing else is offered)
             dest = _free(dest_dir, name, taken)
-            shutil.copy2(src, dest)
+            _copy(src, dest)
             return {"path": dest, "lost": ["the changes (an animated picture is copied as it is)"]}
         dest = _free(dest_dir, os.path.splitext(name)[0] + target[1], taken)
         icc = im.info.get("icc_profile")

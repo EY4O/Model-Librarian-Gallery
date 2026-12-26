@@ -27,7 +27,7 @@ def card(tmp_path):
     shot(str(d / "IMG_0002.JPG"), "2026:12:01 18:40:00", (10, 200, 10))
     shot(str(root / "DCIM" / "101CANON" / "IMG_0003.JPG"), "2026:12:01 19:00:00", (10, 10, 200))
     shot(str(root / "DCIM" / ".thumbnails" / "IMG_0001.JPG"), "2026:11:30 09:15:00", (1, 1, 1))  # (skipped)
-    (d / "._IMG_0001.JPG").write_bytes(b"mac junk")  # (skipped)
+    (d / "._IMG_0001.JPG").write_bytes(b"\x00\x05\x16\x07mac junk")  # (skipped)
     (d / "notes.txt").write_text("x")
     return root
 

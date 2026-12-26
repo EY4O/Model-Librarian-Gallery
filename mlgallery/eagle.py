@@ -20,7 +20,7 @@ import os
 import re
 import time
 
-from . import bulk, colors, credits, fileops, metadata, scan, search
+from . import bulk, colors, credits, fileops, metadata, moves, scan, search
 from . import rules as smart_rules
 
 API = "http://localhost:41595"
@@ -179,12 +179,15 @@ def items(lib: str):
 # ---------------------------------------------------------------- import
 def plan_import(db, path: str, progress=None, stop=None) -> dict:
     """What an import would do: how many items, which the Gallery already has, the tags, albums and ratings.
-    Only items whose size matches a file the Gallery has are fingerprinted (a quick read); the rest can't be one."""
+    Only items whose size matches a file the Gallery has are fingerprinted (a quick read); the rest can't be one. Two
+    scans can share a fingerprint: those are compared whole (scan.same)."""
     lib = library_root(path)
     names = folder_names(lib)
     paths = folder_paths(lib)
     with db.read() as c:
-        have = {(r["fp"], r["size"]): r["id"] for r in c.execute("SELECT id, fp, size FROM files WHERE missing IN (0, 3) AND fp IS NOT NULL")}
+        have: dict[tuple, list] = {}
+        for r in c.execute("SELECT f.id, f.fp, f.size, f.rel, d.path FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.missing IN (0, 3) AND f.fp IS NOT NULL"):
+            have.setdefault((r["fp"], r["size"]), []).append((r["id"], r["path"], r["rel"]))
     sizes = {s for _, s in have}
     matched, missing = [], []
     tags, albums = set(), set()
@@ -198,7 +201,8 @@ def plan_import(db, path: str, progress=None, stop=None) -> dict:
             raise Stopped()
         try:
             size = os.path.getsize(it["file"])
-            fid = have.get((scan.fingerprint(it["file"], size), size)) if size in sizes else None
+            alike = have.get((scan.fingerprint(it["file"], size), size), ()) if size in sizes else ()
+            fid = next((i for i, root, rel in alike if scan.same(it["file"], os.path.join(root, *rel.split("/")))), None)
         except OSError:
             continue
         it["albums"] = [names[x] for x in it["folders"] if x in names]
@@ -260,7 +264,7 @@ def copy_in(db, plan: dict, folder_id: int, sub: str | None = None, progress=Non
             plan["stopped"] = len(plan["missing"]) - n  # the ones left
             break
         done_bytes += it.get("size") or 0
-        target = None
+        part = None
         try:  # anything going wrong with one item (a path too long, a name taken by a file) leaves that item out, not the rest
             parts = [*sub_parts, *(folder_part(p) for p in (it.get("path") or ["Unfiled"]))]
             rel_dir = fileops._real_sub(d["path"], "/".join(parts))  # Art and art are one folder on disk: the index must say which
@@ -269,13 +273,14 @@ def copy_in(db, plan: dict, folder_id: int, sub: str | None = None, progress=Non
             stem, ext = os.path.splitext(it["name"])
             with db.read() as c:  # a name an old record still holds (a missing file) is taken too: it would inherit its marks
                 name = fileops._free_name(dest, safe_name(stem, "Untitled") + ext.lower(), taken, fileops._held(c, d["id"], rel_dir))
-            target = os.path.join(dest, name)
-            if not fileops.copy_checked(it["file"], target):  # (compared from start to end)
+            part = os.path.join(dest, name) + ".mlg-part"  # (its own name once it's whole: ended half-way, no half picture is left)
+            if not fileops.copy_checked(it["file"], part):  # (compared from start to end)
                 raise OSError("the copy doesn't match")
+            moves.rename(part, os.path.join(dest, name))
         except (OSError, ValueError):
-            if target:
+            if part:
                 try:
-                    os.remove(target)
+                    fileops.remove(part)
                 except OSError:
                     pass
             failed.append(it["name"])

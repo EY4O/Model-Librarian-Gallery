@@ -1280,7 +1280,12 @@ async def inbox_character(request):
 
 
 async def inbox_undismiss(request):
-    return web.json_response({"back": await asyncio.to_thread(_lib(request).inbox.undismiss)})
+    """{items: keys}: those dismissed downloads offered again; with none said, all of them."""
+    b = await _body(request)
+    try:
+        return web.json_response({"back": await asyncio.to_thread(_lib(request).inbox.undismiss, _keys(b) if "items" in b else None)})
+    except ValueError as ex:
+        return _err(str(ex))
 
 
 async def inbox_recycle(request):

@@ -80,6 +80,7 @@ function loadMore() {
     S.newest = d.max_id || 0;
     const before = S.items[S.items.length - 1];
     S.items.push(...d.items);
+    S.unclear = d.unclear;
     S.end = S.items.length >= d.total || !d.items.length;
     grid.append(...withDays(d.items, before));
     showEmpty();
@@ -115,6 +116,7 @@ async function refresh() {
     }
     if (run !== S.run) return;
     S.items = d.items;
+    S.unclear = d.unclear;
     S.total = d.total;
     S.newest = d.max_id || 0;
     S.end = S.items.length >= d.total;
@@ -144,7 +146,7 @@ function cantLoad(e) {
 function showEmpty() {
   empty.hidden = !!S.items.length;
   if (S.items.length) return;
-  const [title, text] = S.q ? ["Nothing found", "Try other words, or fewer of them."]
+  const [title, text] = S.q ? ["Nothing found", S.unclear?.join(" ") || "Try other words, or fewer of them."]
     : { trash: ["The Trash is empty", "What you delete waits here until it's emptied on the PC."],
       recent: ["Nothing viewed yet", "What you open shows up here, the latest first."],
       fav: ["No favourites yet", "Tap the heart on a picture to keep it here."] }[S.view.kind] || ["Nothing here", "No pictures in this view."];
@@ -547,9 +549,15 @@ async function details(it) {
   const sheet = h("div.pv-sheet", { role: "dialog", "aria-label": "Details" });
   const shade = h("div", { style: { position: "absolute", inset: "0", zIndex: "1" }, onclick: () => { sheet.remove(); shade.remove(); } });
   viewerBox.append(shade, sheet);
+  let known = false;
   const again = async () => {
     let info;
-    try { info = await api(`/file/${it.id}/info`); } catch (e) { toast(e.message, true); return; }
+    try { info = await api(`/file/${it.id}/info`); } catch (e) {
+      if (known) toast(e.message, true);  // (what it says stays)
+      else sheet.replaceChildren(h("div.pv-grab"), h("p.pv-text", { role: "alert" }, e.message), h("button.pv-add", { type: "button", onclick: (b) => { b.currentTarget.disabled = true; again(); } }, "Try again"));
+      return;
+    }
+    known = true;
     if (!sheet.isConnected) return;
     const chip = (label, onRemove) => h("span.pv-chip", {}, label, onRemove ? h("button", { type: "button", "aria-label": `Take off ${label}`, onclick: onRemove }, icon("remove")) : null);
     const add = (label, fn) => h("button.pv-add", { type: "button", onclick: fn }, `+ ${label}`);
@@ -575,7 +583,7 @@ async function details(it) {
       h("h3", {}, "Artist"),
       h("div.pv-line", {}, h("p.pv-text" + (info.credit?.artist?.name ? "" : ".dim"), {}, info.credit?.artist?.name || "No one yet"),
         h("button.pv-add", { type: "button", onclick: async () => {
-          const name = await askText("Who made it", "Artist", info.credit?.artist?.name || "", { ok: "Save" });
+          const name = await askText("Who made it", "Artist", info.credit?.artist?.name || "", { ok: "Save", empty: true, placeholder: "No one" });
           if (name == null || name === (info.credit?.artist?.name || "")) return;
           try { await api(`/file/${it.id}/credit`, { method: "POST", body: { artist: name } }); again(); } catch (e) { toast(e.message, true); }
         } }, "Change")),
@@ -583,8 +591,8 @@ async function details(it) {
       h("h3", {}, "Note"),
       h("div.pv-line", {}, h("p.pv-text" + (info.note?.note ? "" : ".dim"), {}, info.note?.note || "None"),
         h("button.pv-add", { type: "button", onclick: async () => {
-          const note = await askText("Note", "Note", info.note?.note || "", { ok: "Save" });
-          if (note == null) return;
+          const note = await askText("Note", "Note", info.note?.note || "", { ok: "Save", empty: true, lines: 5 });
+          if (note == null || note === (info.note?.note || "")) return;
           try { await api(`/file/${it.id}/note`, { method: "POST", body: { note } }); again(); } catch (e) { toast(e.message, true); }
         } }, "Change")),
       gen.positive ? [h("h3", {}, "Prompt"), h("p.pv-text", {}, gen.positive)] : null].flat().filter(Boolean));

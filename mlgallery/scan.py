@@ -24,6 +24,7 @@ LIVE_MAX = 20 * 1024 * 1024  # a Live Photo's video is a few seconds (a few MB):
 CHUNK = 64 * 1024
 BATCH = 400  # files written per transaction
 REWRITE = 30  # seconds: a file back this soon under its name is the same one, saved again by a program that deletes it first
+FRESH = 600  # seconds: a file known no longer than this that takes another's name may be that one, being saved
 PLAIN = {".bmp", ".tif", ".tiff", ".avi"}  # may be uncompressed: two scans with the same edges have the same fingerprint
 APP_EXE = "Model Librarian Gallery.exe"  # a folder holding it is the Gallery itself (its own icons aren't media)
 
@@ -62,14 +63,28 @@ def _equal(a: str, b: str, *_as_they_were) -> bool:
     return filecmp.cmp(a, b, shallow=False)
 
 
+def doubtful(name: str, size: int) -> bool:
+    """Could another file have this one's fingerprint? One that may be uncompressed, or one of 64 to 128 KB (whose end
+    isn't in it)."""
+    return size > CHUNK and (size <= 2 * CHUNK or os.path.splitext(name)[1].lower() in PLAIN)
+
+
 def same(a: str, b: str) -> bool:
     """Are these two files, whose fingerprints match, the same through and through? Only read whole where the fingerprint
-    could be fooled (PLAIN). One that can't be read isn't known to be the same."""
-    if os.path.splitext(a)[1].lower() not in PLAIN:
+    could be fooled (doubtful). There, one that can't be read isn't known to be the same."""
+    st = []
+    for p in (a, b):
+        try:
+            st.append(os.stat(p))
+        except OSError:
+            st.append(None)
+    size = next((s.st_size for s in st if s), None)
+    if not doubtful(a, 2 * CHUNK + 1 if size is None else size):
         return True
+    if None in st or st[0].st_size != st[1].st_size:
+        return False
     try:
-        sa, sb = os.stat(a), os.stat(b)
-        return sa.st_size == sb.st_size and (sa.st_size <= 2 * CHUNK or _equal(a, b, sa.st_mtime_ns, sb.st_mtime_ns, sa.st_size))
+        return _equal(a, b, st[0].st_mtime_ns, st[1].st_mtime_ns, size)
     except OSError:
         return False
 
@@ -79,6 +94,8 @@ def image_size(path: str) -> tuple[int | None, int | None]:
     try:
         with pics.open(path) as im:
             w, h = im.size
+            if im.format == "PNG" and "exif" not in im.info:
+                return w, h  # (asked for, Pillow would look for it after the picture: the whole of it decoded)
             orientation = (im.getexif() or {}).get(0x0112, 1)
             return (h, w) if orientation in (5, 6, 7, 8) else (w, h)  # shown turned by its EXIF orientation
     except Exception:
@@ -199,7 +216,7 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
     """Bring the index up to date with one folder. -> counts. `progress(dict)` is called now and then;
     `stop()` returning True ends the walk early (then nothing is marked missing).
     A file whose name now holds another picture is decided last: if the old picture turns up elsewhere, it was moved and
-    this one is new, else it was edited. settle=False leaves those (counts["later"]) for index_files, once the other
+    this one is new (or another known one: pictures renumbered, two names swapped), else it was edited. settle=False leaves those (counts["later"]) for index_files, once the other
     folders have been looked through too."""
     root, fid = folder["path"], folder["id"]
     now = time.time()
@@ -221,7 +238,7 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
     touched: list[int] = []
     pending: list[tuple] = []  # (op, args)
     took: set[int] = set()  # the records found elsewhere, moved, on the way
-    later: list[tuple] = []  # (rel, its record): another picture under a known name
+    later: list[tuple] = []  # (rel, its record if there's one, fingerprint): decided last, see _settle
 
     for full, rel, entry in walk(root, skip_eagle, empty):
         if stop and stop():
@@ -246,7 +263,9 @@ def scan_folder(db, folder: dict, *, skip_eagle: bool = True, progress=None, sto
     if later and settle and not stopped:
         _settle(db, fid, root, later, now, counts, names, took)
     elif later:
-        counts["later"] = [rel for rel, _ in later]
+        counts["later"] = [x[0] for x in later]
+    if not stopped:
+        _out_of_links(db, fid, root, known, now)
     # (the files it didn't find, looked for on the disk once more first, outside the write lock: a folder of thousands deleted takes a while)
     back = set() if stopped else {r["id"] for rel, r in known.items() if rel not in seen and r["missing"] in (0, PAIRED) and _there(root, rel, skip_eagle, names)}
     trashed = [] if stopped else _lost_trash(db, fid, root)
@@ -389,21 +408,38 @@ def _born(st) -> float:
 
 
 def _settle(db, fid, root, later, now, counts, names, took) -> None:
-    """The files under a known name that hold another picture now, once the rest has been looked at (see scan_folder)."""
+    """The files under a known name that hold another picture now, and the new ones holding a picture whose own name holds
+    another, once the rest has been looked at (see scan_folder). Marks go with the picture: a few renumbered, or two
+    swapped, each keep their own."""
     touched, pending = [], []
-    for rel, old in later:
+    fps, known = sorted({x[2] for x in later}), set()
+    with db.read() as c:
+        for k in range(0, len(fps), 500):
+            known |= {r[0] for r in c.execute(f"SELECT DISTINCT fp FROM files WHERE fp IN ({','.join('?' * len(fps[k:k + 500]))})", fps[k:k + 500])}
+    shifted: set[int] = set()  # the records given another name on the way
+    for rel, old, fp in later:
         full = os.path.join(root, *rel.split("/"))
+        if old is None or old["id"] in shifted:  # (whichever has that name by now)
+            with db.read() as c:
+                old = c.execute(f"SELECT {_known()} FROM files WHERE folder_id=? AND rel=?", (fid, rel)).fetchone()
         try:
-            _visit(db, fid, full, rel, os.stat(full), old, now, touched, pending, counts, names, took)
+            got = _visit(db, fid, full, rel, os.stat(full), old, now, touched, pending, counts, names, took,
+                         chain=(fp in known, len(later) == 1))
         except OSError:
             counts["errors"] += 1
-        if len(touched) + len(pending) >= BATCH:
+            continue
+        if got:
+            shifted |= {got, old["id"]} if old else {got}
+        if got or len(touched) + len(pending) >= BATCH:
             _flush(db, now, touched, pending)
     _flush(db, now, touched, pending)
 
 
-def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, took: set, later: list | None = None) -> None:
-    """One file found on disk: unchanged, changed, moved here from elsewhere, or new (or put off: later)."""
+def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, took: set, later: list | None = None,
+           chain: tuple[bool, bool] | None = None) -> int | None:
+    """One file found on disk: unchanged, changed, moved here from elsewhere, or new (or put off: later).
+    chain (from _settle): whether the index knows this picture at all, and whether this is the only one put off.
+    -> the record moved here, if one was"""
     size, mtime, number = st.st_size, st.st_mtime, _number(st, full)
     if old and old["id"] in took:  # (that one was found elsewhere: moved there, and this is another under its old name)
         old = None
@@ -417,8 +453,9 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
             pending.append(("number", (number, fid, rel)))
         return
     fp = fingerprint(full, size)
-    if later is not None and old and not old["missing"] and old["fp"] and old["fp"] != fp:
-        later.append((rel, old))  # (another picture: saved over, or the old one was moved away)
+    another = bool(old and not old["missing"] and old["fp"] and old["fp"] != fp)
+    if later is not None and another:
+        later.append((rel, old, fp))  # (another picture: saved over, or the old one was moved away)
         return
     name = os.path.basename(rel)
     ext = os.path.splitext(name)[1].lower()
@@ -428,6 +465,15 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
         # a new file where one in the Trash was, or one that's gone: that one keeps its ratings and tags under a free name, this one is new
         pending.append(("evict", (fid, old["id"], rel)))
         old = None
+    if another and chain and chain[0]:
+        r = _shifted_from(db, fp, size, pending, names, _born(st), number, old)
+        if r and not _saved_over(db, old["id"], r, now, chain[1], names):  # (another picture of yours is here: the one that was is gone, unless it turns up)
+            pending.append(("displace", (fid, old["id"], rel, now)))
+            pending.append(("move", (fid, rel, name, ext, size, mtime, now, r["id"])))
+            if number:
+                pending.append(("number", (number, fid, rel)))
+            counts["moved"] += 1
+            return r["id"]
     if old:
         pending.append(("change", (size, mtime, fp, w, h, now, old["id"])))
         if number:
@@ -435,6 +481,12 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
         counts["changed"] += 1
         return
     moved = _moved_from(db, fp, size, pending, names, _born(st), number)
+    if not moved and later is not None and _displaced(db, fp, size):
+        later.append((rel, None, fp))  # (its own name holds another picture: renumbered, or a copy of one edited since)
+        return
+    if not moved and chain and chain[0]:
+        r = _shifted_from(db, fp, size, pending, names, _born(st), number, None)
+        moved = r and r["id"]
     if moved:
         took.add(moved)
         pending.append(("move", (fid, rel, name, ext, size, mtime, now, moved)))
@@ -447,6 +499,7 @@ def _visit(db, fid, full, rel, st, old, now, touched, pending, counts, names, to
         counts["added"] += 1
     if number:
         pending.append(("number", (number, fid, rel)))
+    return moved
 
 
 def _flush(db, now, touched: list, pending: list) -> None:
@@ -462,6 +515,12 @@ def _flush(db, now, touched: list, pending: list) -> None:
                 fid, oid, rel = args
                 free = _free_rel(c, fid, rel)
                 c.execute("UPDATE files SET rel=?, name=? WHERE id=?", (free, free.rsplit("/", 1)[-1], oid))
+                refresh_search(c, oid)
+            elif op == "displace":  # another known picture has its name now, and its own is nowhere: gone, its marks kept
+                fid, oid, rel, at = args
+                free = _free_rel(c, fid, rel)
+                c.execute("UPDATE files SET rel=?, name=?, missing=1, gone=? WHERE id=?", (free, free.rsplit("/", 1)[-1], at, oid))
+                stacks.leave(c, [oid])
                 refresh_search(c, oid)
             elif op == "insert":
                 # (the folder watcher and an import or a rescan may both find a new file at once: whichever comes second leaves it be)
@@ -557,7 +616,7 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, s
     if later and settle:
         _settle(db, fid, root, later, now, counts, {}, took)
     elif later:
-        counts["later"] = [rel for rel, _ in later]
+        counts["later"] = [x[0] for x in later]
     with db.write() as c:
         pair_live(c, fid)
         n = c.execute("SELECT COUNT(*) FROM files WHERE folder_id=? AND missing=0", (fid,)).fetchone()[0]
@@ -565,18 +624,117 @@ def index_files(db, folder: dict, rels: list[str], *, skip_eagle: bool = True, s
     return counts
 
 
-def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None, born: float | None = None,
-                number: int | None = None) -> int | None:
-    """A known file with this fingerprint that isn't where it was any more (moved or renamed): its id. born: when the
-    file found was made. One from before that record, with another file under the record's name by now, is the record's own.
-    number: the disk's for it, which says so instead where there is one (NUMBERS)."""
-    claimed = {args[-1] for op, args in pending if op == "move"}
+def _like(db, fp: str, size: int) -> list:
+    """The records with this fingerprint, and where they'd be."""
     with db.read() as c:
-        rows = c.execute("SELECT f.id, f.rel, f.missing, f.size, f.mtime, f.fp, f.first_seen, d.path, d.online,"
+        return c.execute("SELECT f.id, f.rel, f.missing, f.size, f.mtime, f.fp, f.first_seen, d.path, d.online,"
                          f" {_number_of('f.id')} AS number FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.fp=? AND f.size=?",
                          (fp, size)).fetchall()
+
+
+def _now_there(r) -> tuple[str, int] | None:
+    """Another picture under this record's name by now: its fingerprint and size. (None: its own, or nothing)"""
+    full = os.path.join(r["path"], *r["rel"].split("/"))
+    try:
+        st = os.stat(full)
+        if r["missing"] or st.st_size == r["size"] and abs(st.st_mtime - r["mtime"]) < 1e-6:
+            return None
+        fp = fingerprint(full, st.st_size)
+        return (fp, st.st_size) if fp != r["fp"] else None
+    except OSError:
+        return None
+
+
+def _displaced(db, fp: str, size: int) -> bool:
+    return any(_now_there(r) for r in _like(db, fp, size))
+
+
+def _shifted_from(db, fp: str, size: int, pending: list, names: dict, born: float, number: int | None, old) -> dict | None:
+    """The record whose picture is now here, under another one's name (old) or a new one: one that's gone from its own
+    place, or whose place holds, in its turn, a known picture that isn't in its own (renumbered: each took the next one's
+    name). Not one that was only copied here: that copy was made since, or its number is another."""
+    but = old["id"] if old else None
+    rows = _like(db, fp, size)
+    i = _moved_from(db, fp, size, pending, names, born, number, but)
+    if i:
+        return next((r for r in rows if r["id"] == i), None)
+    claimed = {args[-1] for op, args in pending if op == "move"}
     for r in rows:
-        if r["id"] in claimed or r["missing"] in (2, PAIRED):  # in the Trash, or a Live Photo's video: still there, not moved
+        if r["id"] == but or r["id"] in claimed or r["missing"] or not r["online"]:
+            continue
+        # (Windows gives a file the date of the one that had its name seconds before: that one's counts too)
+        if number != r["number"] if NUMBERS else born > max(r["first_seen"], old["first_seen"] if old else 0):
+            continue
+        there = _now_there(r)
+        if there and any(x["id"] != r["id"] and (x["missing"] == 1 or x["online"] and not x["missing"]
+                         and (_now_there(x) or os.path.isdir(x["path"]) and not exists_exact(x["path"], x["rel"], names)))
+                         for x in _like(db, *there)):
+            return r
+    return None
+
+
+def _saved_over(db, was: int, r, now: float, alone: bool, names: dict) -> bool:
+    """Was the picture here replaced by a file saved beside it a moment before, as many programs save, or by a better
+    version put in its place? Then it's still the one you marked. Only where the other has nothing of yours, was hardly
+    known or is the only one to have changed names, and is gone from its own place."""
+    if not alone and now - r["first_seen"] > FRESH or not r["missing"] and exists_exact(r["path"], r["rel"], names):
+        return False
+    from . import yours
+    with db.read() as c:
+        got = yours.of(c, [was, r["id"]])
+    return was in got and r["id"] not in got
+
+
+def _out_of_links(db, fid: int, root: str, known: dict, now: float) -> None:
+    """A picture that was in the library twice, once through a link to its folder (they were gone through until 1.35.7):
+    what you said of the one behind the link goes to the real one, if that has nothing of yours."""
+    links: dict[str, bool] = {}
+
+    def through(rel: str) -> bool:
+        parts = rel.split("/")[:-1]
+        for k in range(1, len(parts) + 1):
+            d = "/".join(parts[:k])
+            if d not in links:
+                links[d] = is_link(os.path.join(root, *parts[:k]))
+            if links[d]:
+                return True
+        return False
+    mine = [(r["id"], os.path.realpath(os.path.join(root, *rel.split("/")))) for rel, r in known.items() if r["missing"] in (0, 1) and through(rel)]
+    if not mine:
+        return
+    from . import yours
+    from .metadata import refresh_search
+    with db.write() as c:
+        folders = [(r["id"], os.path.realpath(r["path"])) for r in c.execute("SELECT id, path FROM folders")]
+        had = yours.of(c, [i for i, _ in mine])
+        for i, real in mine:
+            if i not in had or not os.path.isfile(real):
+                continue
+            for other, at in folders:
+                if not os.path.normcase(real).startswith(os.path.normcase(at).rstrip("\\/") + os.sep):
+                    continue
+                rel = os.path.relpath(real, at).replace(os.sep, "/")
+                r = c.execute("SELECT f.id FROM files f JOIN files m ON m.id=? WHERE f.folder_id=? AND f.rel=? AND f.missing=0 AND f.id<>m.id AND f.fp=m.fp",
+                              (i, other, rel)).fetchone()
+                if r and not yours.of(c, [r[0]]):  # (the two change places: the real one's record goes, as a link's does)
+                    was = c.execute("SELECT folder_id, rel, name FROM files WHERE id=?", (i,)).fetchone()
+                    c.execute("UPDATE files SET rel=? WHERE id=?", (f"{rel}\n", r[0]))
+                    c.execute("UPDATE files SET folder_id=?, rel=?, name=?, missing=0, gone=NULL WHERE id=?", (other, rel, rel.rsplit("/", 1)[-1], i))
+                    c.execute("UPDATE files SET folder_id=?, rel=?, name=?, missing=1, gone=? WHERE id=?", (was["folder_id"], was["rel"], was["name"], now, r[0]))
+                    stacks.leave(c, [r[0]])
+                    refresh_search(c, i)
+                    refresh_search(c, r[0])
+                break
+
+
+def _moved_from(db, fp: str, size: int, pending: list, names: dict | None = None, born: float | None = None,
+                number: int | None = None, but: int | None = None) -> int | None:
+    """A known file with this fingerprint that isn't where it was any more (moved or renamed): its id. born: when the
+    file found was made. One from before that record, with another file under the record's name by now, is the record's own.
+    number: the disk's for it, which says so instead where there is one (NUMBERS). but: not this one."""
+    claimed = {args[-1] for op, args in pending if op == "move"}
+    for r in _like(db, fp, size):
+        if r["id"] == but or r["id"] in claimed or r["missing"] in (2, PAIRED):  # in the Trash, or a Live Photo's video: still there, not moved
             continue
         if r["missing"]:
             return r["id"]

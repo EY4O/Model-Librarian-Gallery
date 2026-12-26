@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 
-from . import log, pics
+from . import log, pics, scan
 
 BG = (27, 28, 33)  # transparent parts are shown on the grid's own colour
 MAX_RATIO = 4      # a very long image is cropped to 4:1 around its middle, not shrunk to a sliver
@@ -56,6 +56,14 @@ def look(im) -> bytes:
         L, a, b = lab(px)
         out += bytes((max(0, min(255, round(L * 2.55))), max(0, min(255, round(a + 128))), max(0, min(255, round(b + 128)))))
     return bytes(out)
+
+
+def key(row) -> str:
+    """What a file's thumbnails are kept under: its fingerprint, so copies share them. One that may be uncompressed can have
+    another picture's fingerprint (scan.PLAIN): its own."""
+    if (row["size"] or 0) > scan.CHUNK and os.path.splitext(row["rel"])[1].lower() in scan.PLAIN:
+        return f"{row['fp']}-{row['id']}-{int(row['mtime'] or 0)}"
+    return row["fp"]
 
 
 def cache_path(thumb_dir: str, fp: str, size: int) -> str:
@@ -206,7 +214,7 @@ class Thumbnails:
         """Make the thumbnail for a files row (at the thumbnail size, or this one). -> its thumb state (1 made,
         -1 failed, -2 a video without ffmpeg, -3 a picture over the size opened (pics.LIMIT))."""
         size = size or int(self.settings.get("thumb_size"))
-        dest = cache_path(self.dir, row["fp"], size)
+        dest = cache_path(self.dir, key(row), size)
         if os.path.isfile(dest):
             return 1
         keys = row.keys()
@@ -250,10 +258,10 @@ class Thumbnails:
         if not row or not row["fp"] or row["thumb"] < 0:
             return None
         if size and size != int(self.settings.get("thumb_size")):
-            dest = cache_path(self.dir, row["fp"], size)
+            dest = cache_path(self.dir, key(row), size)
             return dest if os.path.isfile(dest) or self.make(row, size) == 1 else None
         size = int(self.settings.get("thumb_size"))
-        dest = cache_path(self.dir, row["fp"], size)
+        dest = cache_path(self.dir, key(row), size)
         if os.path.isfile(dest):
             if row["thumb"] != 1:  # another file (a copy) made it: this one has it too now
                 self._record([(1, row["id"])])
@@ -268,7 +276,7 @@ class Thumbnails:
         row = self._row(file_id)
         if not row or not row["fp"]:
             return None
-        dest = os.path.join(self.dir, row["fp"][:2], f"{row['fp']}_view.webp")
+        dest = os.path.join(self.dir, row["fp"][:2], f"{key(row)}_view.webp")
         if os.path.isfile(dest):
             return dest
         rel = row["trash_rel"] if row["missing"] == 2 and row["trash_rel"] else row["rel"]
@@ -289,7 +297,7 @@ class Thumbnails:
 
     def _row(self, file_id: int):
         with self.db.read() as c:
-            return c.execute("SELECT f.id, f.rel, f.kind, f.fp, f.thumb, f.missing, f.trash_rel, d.path FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?",
+            return c.execute("SELECT f.id, f.rel, f.kind, f.fp, f.size, f.mtime, f.thumb, f.missing, f.trash_rel, d.path FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.id=?",
                              (file_id,)).fetchone()
 
     def _record(self, results: list[tuple[int, int]]) -> None:
@@ -333,7 +341,7 @@ class Thumbnails:
             for i in [i for i, until in self._absent.items() if until <= now]:
                 del self._absent[i]
             with self.db.read() as c:
-                rows = c.execute("SELECT f.id, f.rel, f.kind, f.fp, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
+                rows = c.execute("SELECT f.id, f.rel, f.kind, f.fp, f.size, f.mtime, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
                                  " WHERE f.thumb=0 AND f.missing=0 AND d.online=1 AND f.fp IS NOT NULL ORDER BY f.mtime DESC LIMIT ?",
                                  (limit + len(self._claimed) + len(self._absent),)).fetchall()
             mine = [r for r in rows if r["id"] not in self._claimed and r["id"] not in self._absent][:limit]
@@ -372,12 +380,12 @@ class Thumbnails:
         from . import colors
         size = int(self.settings.get("thumb_size"))
         with self.db.read() as c:
-            rows = c.execute(f"SELECT id, fp, phash, look, colors FROM files WHERE id IN ({','.join('?' * len(ids))})"
+            rows = c.execute(f"SELECT id, rel, fp, size, mtime, phash, look, colors FROM files WHERE id IN ({','.join('?' * len(ids))})"
                              " AND (phash IS NULL OR look IS NULL OR colors=0)", ids).fetchall()
         hashes, looks, sets = [], [], []
         for r in rows:
             try:
-                with pics.open(cache_path(self.dir, r["fp"], size)) as im:
+                with pics.open(cache_path(self.dir, key(r), size)) as im:
                     if r["phash"] is None:
                         hashes.append((phash(im), r["id"], r["fp"]))
                     if r["look"] is None:

@@ -19,7 +19,7 @@ from PIL.PngImagePlugin import PngInfo
 
 from . import fileops, moves, pics, scan
 from .fileops import OpError
-from .thumbs import _hidden, find_ffmpeg
+from .thumbs import _hidden, find_ffmpeg, key
 
 STRIP = 12      # frames in a strip
 STRIP_H = 160   # their height, in pixels (wide enough for a tile at any size the grid shows)
@@ -50,10 +50,10 @@ def make_strip(ffmpeg: str, path: str, duration: float, n: int = STRIP, height: 
 def strip(lib, fid: int) -> str | None:
     """The strip's file (made now if it isn't yet), or None: not a video, not reachable, no ffmpeg, no length."""
     with lib.db.read() as c:
-        r = c.execute("SELECT kind, fp, duration FROM files WHERE id=? AND missing=0", (int(fid),)).fetchone()
+        r = c.execute("SELECT id, rel, size, mtime, kind, fp, duration FROM files WHERE id=? AND missing=0", (int(fid),)).fetchone()
     if not r or r["kind"] != "video" or not r["fp"] or not r["duration"]:
         return None
-    dest = strip_path(lib.thumbs.dir, r["fp"])
+    dest = strip_path(lib.thumbs.dir, key(r))
     if os.path.isfile(dest):
         return dest
     ffmpeg = find_ffmpeg(lib.settings.get("ffmpeg"))

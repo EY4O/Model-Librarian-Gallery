@@ -7,6 +7,7 @@ is in the grid. Saving over the file keeps the original in the folder's .mlg-tra
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import time
@@ -27,9 +28,9 @@ def _edited(src: str, rotate: int, flip: bool, crop, of=None) -> tuple[Image.Ima
     `of`: the size the crop was measured on (the viewer's picture, turned): scaled to the real one, so a crop
     made on a preview (HEIC, TIFF) or on a picture saved smaller meanwhile lands in the same place."""
     with pics.open(src) as im, pics.room(im):
-        if getattr(im, "n_frames", 1) > 1:
+        if pics.animated(im):
             raise OpError("Animated pictures can't be edited here.")
-        info, fmt = dict(im.info), im.format
+        info, fmt = dict(im.info), "JPEG" if im.format == "MPO" else im.format
         exif = im.getexif()
         out = ImageOps.exif_transpose(im)
         if flip:
@@ -92,6 +93,18 @@ def _save(im: Image.Image, info: dict, fmt: str, dest: str) -> None:
         raise OpError("Only PNG, JPEG, WebP, HEIC and TIFF pictures can be edited here.")
 
 
+def _save_to(im: Image.Image, info: dict, fmt: str, dest: str) -> None:
+    """_save, with nothing left of it when it doesn't work out."""
+    try:
+        _save(im, info, fmt, dest)
+    except Exception as ex:
+        with contextlib.suppress(OSError):
+            os.remove(dest)
+        if isinstance(ex, OSError):
+            raise OpError(f"The edited picture couldn't be saved: {ex.strerror or ex}. The original is as it was.")
+        raise
+
+
 def _refresh(db, fid: int, path: str) -> str:
     """The index follows the new bytes: a new fingerprint (-> it), so a new thumbnail; metadata read again."""
     size = os.path.getsize(path)
@@ -138,7 +151,7 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
             with db.read() as c:
                 name = fileops._free_name(os.path.dirname(src), f"{stem} (edited){ext}", tried, fileops._held(c, r["folder_id"], parent))
             dest = os.path.join(os.path.dirname(src), name)
-            _save(im, info, fmt, dest + ".mlg-edit")
+            _save_to(im, info, fmt, dest + ".mlg-edit")
             try:
                 moves.rename(dest + ".mlg-edit", dest)
                 break
@@ -160,8 +173,16 @@ def apply(db, fid: int, rotate=0, flip=False, crop=None, copy=False, of=None) ->
         if not os.path.exists(backup):
             break
     os.makedirs(os.path.dirname(backup), exist_ok=True)
-    shutil.copy2(src, backup)
-    _save(im, info, fmt, src + ".mlg-edit")
+    try:  # (the disk full, say: neither half of it stays behind)
+        shutil.copy2(src, backup)
+        _save_to(im, info, fmt, src + ".mlg-edit")
+    except Exception as ex:
+        with contextlib.suppress(OSError):
+            fileops.remove(backup)
+        fileops._tidy_trash(r["root"], backup_rel)
+        if isinstance(ex, OSError):
+            raise OpError(f"{r['name']} couldn't be saved: {ex.strerror or ex}. It's as it was.")
+        raise
     try:
         inuse.Patience(denied=True)(_over, src, src + ".mlg-edit")
     except OSError as ex:  # (nothing changed: neither the edit nor the copy kept for undoing it stays behind)

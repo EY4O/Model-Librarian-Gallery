@@ -33,7 +33,8 @@ def apply(db, ids, action: str, value=None) -> dict:
     if not ids:
         raise fileops.OpError("Nothing selected.")
     n = len(ids)
-    files = f"{n:,} file{'s' if n != 1 else ''}"
+    say = lambda k: f"{k:,} file{'s' if k != 1 else ''}"
+    files, changed = say(n), None  # (changed: how many it was new for, of a tag, an album or a character)
     with db.write() as c:
         ids = [r[0] for r in c.execute(f"SELECT id FROM files WHERE id IN ({','.join('?' * len(ids))})", ids)]
         if action in ("rate", "favorite"):
@@ -89,11 +90,13 @@ def apply(db, ids, action: str, value=None) -> dict:
                         else:
                             c.execute("DELETE FROM file_tags WHERE file_id=? AND tag_id=?", (i, tid))
                         data.append({"file_id": i, "tag": name, "was": dict(cur)})
-            for i in {d["file_id"] for d in data}:
+            changed = {d["file_id"] for d in data}
+            for i in changed:
                 metadata.refresh_search(c, i)
                 chars.match_file(c, i)
             c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
-            op = fileops.record(c, "tags", f"{'Tagged' if action == 'tag' else 'Untagged'} {files} {', '.join(names)}", {"action": action, "items": data})
+            op = fileops.record(c, "tags", f"{'Tagged' if action == 'tag' else 'Untagged'} {say(len(changed))} {', '.join(names)}",
+                                {"action": action, "items": data}) if data else None
         elif action in ("album", "unalbum"):
             if c.execute("SELECT 1 FROM albums WHERE name=? COLLATE NOCASE AND query IS NOT NULL", (search.album_name(value),)).fetchone():
                 raise fileops.OpError("That's a smart album: it holds what its search finds. Change its search instead.")
@@ -116,8 +119,9 @@ def apply(db, ids, action: str, value=None) -> dict:
                         c.execute("DELETE FROM album_files WHERE album_id=? AND file_id=?", (aid, i))
                     data.append({"file_id": i, "was": dict(cur)})
             name = c.execute("SELECT name FROM albums WHERE id=?", (aid,)).fetchone()[0]
-            op = fileops.record(c, "albums", f"{'Added' if action == 'album' else 'Took'} {files} {'to' if action == 'album' else 'out of'} {name}",
-                                {"action": action, "album": aid, "items": data})
+            changed = data
+            op = fileops.record(c, "albums", f"{'Added' if action == 'album' else 'Took'} {say(len(data))} {'to' if action == 'album' else 'out of'} {name}",
+                                {"action": action, "album": aid, "items": data}) if data else None
         elif action == "character":  # these are that character (or person): confirmed, as a yes in To review is
             cid = chars.find(c, value)
             if not cid:
@@ -132,7 +136,8 @@ def apply(db, ids, action: str, value=None) -> dict:
                           " ON CONFLICT (file_id, character_id) DO UPDATE SET state='confirmed', source='user', at=excluded.at", (i, cid, now))
                 data.append({"file_id": i, "was": dict(cur) if cur else None})
             name = c.execute("SELECT name FROM characters WHERE id=?", (cid,)).fetchone()[0]
-            op = fileops.record(c, "characters", f"Added {files} to {name}", {"character": cid, "items": data})
+            changed = data
+            op = fileops.record(c, "characters", f"Added {say(len(data))} to {name}", {"character": cid, "items": data}) if data else None
         elif action == "artist":  # a name; '' for no artist; None for what was found in them
             if value is not None and not isinstance(value, str):
                 raise fileops.OpError("The artist is a name.")
@@ -150,7 +155,7 @@ def apply(db, ids, action: str, value=None) -> dict:
             raise fileops.OpError(f"Unknown action {action}")
     if action in ("artist", "character"):
         db.user_change()
-    return {"op": op, "count": len(ids)}
+    return {"op": op, "count": len(ids) if changed is None else len(changed)}
 
 
 def _credits_of(c, ids) -> dict:

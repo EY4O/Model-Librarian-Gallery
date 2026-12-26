@@ -121,13 +121,15 @@ class Inbox:
 
     # ---------------------------------------------------------------- where
     def folders(self) -> list[dict]:
-        """The folders whose new pictures are offered: {path, downloads (Windows' own), ok (reachable, not a library folder)}."""
+        """The folders whose new pictures are offered: {path, downloads (Windows' own), ok (reachable, not a library folder)}.
+        Windows' Downloads itself in a library for illustrations only; what the Chrome extension saved there in one for AI
+        generations too."""
         s = self.lib.settings
         lib_folders = [f["path"] for f in self.lib.folders()]
         out, seen = [], set()
         dl = downloads_folder() if s.get("inbox_downloads") else None
         ext = os.path.join(dl, EXT_FOLDER) if dl and os.path.isdir(os.path.join(dl, EXT_FOLDER)) else None  # (the Chrome extension's)
-        for path, is_dl in ([(dl, True)] if dl else []) + ([(ext, True)] if ext else []) + [(p, False) for p in s.get("inbox_folders") or [] if isinstance(p, str)]:
+        for path, is_dl in ([(dl, True)] if dl and "illustrations" in (self.lib.kinds or []) else []) + ([(ext, True)] if ext else []) + [(p, False) for p in s.get("inbox_folders") or [] if isinstance(p, str)]:
             k = os.path.normcase(os.path.abspath(path))
             if k in seen:
                 continue
@@ -138,15 +140,22 @@ class Inbox:
                                "" if os.path.isdir(path) else "It isn't there (or not reachable right now)."})
         return out
 
+    def offered(self) -> bool:
+        """Whether this library has New downloads: one for illustrations does, one for AI generations when there's
+        somewhere to look (the Chrome extension saved something, or a folder was added)."""
+        kinds = self.lib.kinds or []
+        return "illustrations" in kinds or ("ai" in kinds and bool(self.folders()))
+
     def add_folder(self, path: str) -> list[dict]:
         path = os.path.abspath(os.path.expanduser(str(path or "").strip().strip('"')))
         if not os.path.isdir(path):
             raise ValueError("That folder doesn't exist (or isn't reachable right now).")
         if any(_inside(path, f["path"]) for f in self.lib.folders()):
             raise ValueError("That's a library folder (or holds one): its pictures are in the library already.")
+        if any(os.path.normcase(f["path"]) == os.path.normcase(path) for f in self.folders()):
+            raise ValueError("New downloads are looked for in that folder already.")
         have = [p for p in self.lib.settings.get("inbox_folders") or [] if isinstance(p, str)]
-        if not any(os.path.normcase(p) == os.path.normcase(path) for p in have):
-            self.lib.settings.update({"inbox_folders": have + [path]})
+        self.lib.settings.update({"inbox_folders": have + [path]})
         self._listing = None
         return self.folders()
 
@@ -208,12 +217,12 @@ class Inbox:
         return len(self.entries())
 
     def notify_loop(self, stop, every: float = 15) -> None:
-        """New pictures in a downloads folder: a Windows notification (when it's on, in a library for illustrations).
+        """New pictures in a downloads folder: a Windows notification (when it's on, in a library that has New downloads).
         Only ones that arrive while the Gallery is open: what was there when it started was there already."""
         seen = None  # every download offered while it's run: one offered again (or put back by an Undo) isn't news
         while not stop.wait(every):
             try:
-                if not self.lib.settings.get("inbox_notify") or "illustrations" not in (self.lib.kinds or []):
+                if not self.lib.settings.get("inbox_notify") or not self.offered():
                     seen = None
                     continue
                 es = self.entries()
@@ -473,9 +482,15 @@ class Inbox:
         self._changes += 1
         return len(picked)
 
-    def undismiss(self) -> int:
+    def undismiss(self, keys=None) -> int:
+        """Dismissed downloads offered again: these, or all of them."""
         with self.lib.db.write() as c:
-            n = c.execute("DELETE FROM inbox_dismissed").rowcount
+            if keys is None:
+                n = c.execute("DELETE FROM inbox_dismissed").rowcount
+            else:
+                back = [(p,) for (p,) in c.execute("SELECT path FROM inbox_dismissed").fetchall() if key_of(p) in set(keys)]
+                c.executemany("DELETE FROM inbox_dismissed WHERE path=?", back)
+                n = len(back)
         self._listing = None
         self._changes += 1
         return n

@@ -14,7 +14,9 @@ import threading
 import time
 
 DIRNAME = ".sm_model_fetcher"
-KINDS = {"checkpoints": "checkpoint", "diffusion_models": "unet", "unet": "unet", "loras": "lora"}
+KINDS = {"checkpoints": "checkpoint", "diffusion_models": "unet", "unet": "unet", "loras": "lora",
+         "StableDiffusion": "checkpoint", "DiffusionModels": "unet", "Lora": "lora", "LyCORIS": "lora"}  # (Stability Matrix's own names)
+USED_AS = {"StableDiffusion": "checkpoints", "DiffusionModels": "diffusion_models", "Lora": "loras", "LyCORIS": "loras"}  # (as usage.json has them)
 MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft")
 CACHE_FOR = 600  # seconds a listing is reused (walking the models folder takes a moment on a hard drive)
 
@@ -138,7 +140,7 @@ class ModelLibrary:
                             size = os.path.getsize(full)
                         except OSError:
                             size = None
-                        lu = last.get(f"{folder}:{name.lower()}") or last.get(f"*:{name.lower()}")
+                        lu = last.get(f"{USED_AS.get(folder, folder)}:{name.lower()}") or last.get(f"*:{name.lower()}")
                         out["models"].append({"kind": kind, "name": name, "file": os.path.relpath(full, base).replace("\\", "/"),
                                               "size": size, "last_used": lu})
         with self._lock:

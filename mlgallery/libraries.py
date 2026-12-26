@@ -20,7 +20,7 @@ import sqlite3
 import time
 import uuid
 
-from . import APP_NAME
+from . import APP_NAME, scan
 from .config import default_data_dir, write_atomic
 
 DATA = ".mlgallery"
@@ -333,6 +333,20 @@ def _source(path: str) -> sqlite3.Connection:
     return c
 
 
+def _one_file(there, here) -> bool:
+    """Are a file of another library and one of this, whose fingerprints match, the same file? Where another could have that
+    fingerprint (scan.doubtful): the same name and date say so, else they're compared; one not there to compare, only by its name."""
+    if there["size"] != here["size"]:
+        return False
+    if not scan.doubtful(here["name"], here["size"]):
+        return True
+    named = there["name"].casefold() == here["name"].casefold()
+    if named and abs((there["mtime"] or 0) - (here["mtime"] or 0)) <= 2:  # (2 s: how coarse a USB stick's dates are)
+        return True
+    a, b = (os.path.join(r["path"], *r["rel"].split("/")) for r in (there, here))
+    return scan.same(a, b) if os.path.isfile(a) and os.path.isfile(b) else named
+
+
 def bring_marks(db, source_db: str, name: str) -> dict:
     """Give this library's files the ratings, favourites, tags, albums, characters, notes and the artists and sources
     you typed that the same files (by fingerprint) have in another library. Yours here win; one History step, undoable
@@ -341,11 +355,13 @@ def bring_marks(db, source_db: str, name: str) -> dict:
     from . import characters as chars
     src = _source(source_db)
     try:
-        by_fp: dict[str, list[int]] = {}
+        by_fp: dict[str, list] = {}
+        cols = "f.id, f.fp, f.size, f.mtime, f.name, f.rel, d.path FROM files f JOIN folders d ON d.id=f.folder_id"
         with db.read() as c:
-            for r in c.execute("SELECT id, fp FROM files WHERE missing=0 AND fp IS NOT NULL"):
-                by_fp.setdefault(r["fp"], []).append(r["id"])
-        pairs = [(r["id"], by_fp[r["fp"]]) for r in src.execute("SELECT id, fp FROM files WHERE missing!=2 AND fp IS NOT NULL") if r["fp"] in by_fp]
+            for r in c.execute(f"SELECT {cols} WHERE f.missing=0 AND f.fp IS NOT NULL"):
+                by_fp.setdefault(r["fp"], []).append(r)
+        pairs = [(r["id"], ids) for r in src.execute(f"SELECT {cols} WHERE f.missing!=2 AND f.fp IS NOT NULL").fetchall()
+                 if r["fp"] in by_fp and (ids := [h["id"] for h in by_fp[r["fp"]] if _one_file(r, h)])]
         sid_to = dict(pairs)
         fp_of = {r["id"]: r["fp"] for r in src.execute("SELECT id, fp FROM files WHERE fp IS NOT NULL")}
         q = lambda sql, ids: [r for ch in _chunks(list(ids)) for r in src.execute(sql % ",".join("?" * len(ch)), ch)]  # noqa: E731
@@ -372,7 +388,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         return sid_to.get(sid) or []
 
     def cover(sid):
-        ids = by_fp.get(fp_of.get(sid)) if sid else None
+        ids = (here(sid) or [h["id"] for h in by_fp.get(fp_of.get(sid)) or () if not scan.doubtful(h["name"], h["size"])]) if sid else None
         return ids[0] if ids else None
     now = time.time()
     rec = {"marks": [], "tags": [], "albums": [], "notes": [], "new_albums": [], "new_characters": [], "decided": [], "folders": [],
@@ -397,8 +413,8 @@ def bring_marks(db, source_db: str, name: str) -> dict:
             tid = metadata.tag_id(c, t["name"])
             for fid in here(t["file_id"]):
                 cur = c.execute("SELECT source, removed FROM file_tags WHERE file_id=? AND tag_id=?", (fid, tid)).fetchone()
-                if cur and (cur["source"], cur["removed"]) == (t["source"], t["removed"]):
-                    continue
+                if cur and (cur["removed"] or cur["source"] not in ("workflow", "site") or (cur["source"], cur["removed"]) == (t["source"], t["removed"])):
+                    continue  # (put on or taken off here: yours here win)
                 rec["tags"].append({"file_id": fid, "tag": t["name"], "was": dict(cur) if cur else None})
                 c.execute("INSERT OR REPLACE INTO file_tags (file_id, tag_id, source, removed) VALUES (?,?,?,?)", (fid, tid, t["source"], t["removed"]))
                 touched.add(fid)
@@ -412,7 +428,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 continue  # a smart album of that name here: its search decides what's in it
             for fid in here(a["file_id"]):
                 cur = c.execute("SELECT source, removed FROM album_files WHERE album_id=? AND file_id=?", (aid, fid)).fetchone()
-                if cur and (cur["source"], cur["removed"]) == (a["source"], a["removed"]):
+                if cur and (cur["removed"] or cur["source"] != "workflow" or (cur["source"], cur["removed"]) == (a["source"], a["removed"])):
                     continue
                 rec["albums"].append({"album": aid, "file_id": fid, "was": dict(cur) if cur else None})
                 c.execute("INSERT INTO album_files (album_id, file_id, source, removed, added) VALUES (?,?,?,?,?)"

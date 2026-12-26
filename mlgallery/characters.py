@@ -293,9 +293,13 @@ def _learn(c, character_id: int) -> None:
         no, yes = n.get("rejected", 0), n.get("confirmed", 0)
         if no >= MUTE_AFTER and no >= 3 * yes:
             c.execute("UPDATE character_rules SET muted=1 WHERE id=?", (r["id"],))
+            waiting = []
             for part in _chunks(files):
-                c.execute(f"DELETE FROM file_characters WHERE character_id=? AND state='review' AND file_id IN ({','.join('?' * len(part))})",
-                          (character_id, *part))
+                at = f"character_id=? AND state='review' AND file_id IN ({','.join('?' * len(part))})"
+                waiting += [x[0] for x in c.execute(f"SELECT file_id FROM file_characters WHERE {at}", (character_id, *part))]
+                c.execute(f"DELETE FROM file_characters WHERE {at}", (character_id, *part))
+            for i in waiting:  # (one that another rule finds too still waits for your answer)
+                match_file(c, i)
 
 
 def _chunks(ids, size: int = 30000):
