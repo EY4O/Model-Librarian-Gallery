@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.41.0** — A Tags page: every tag with how many pictures have it, to rename, merge or delete in all of them at once, with Undo. Tags written two ways (soft_light, Soft Light) are pointed out.
 - **1.40.0** — Model Librarian learns how much your pictures use each model: how many, the newest, and the strengths you rate best. Counts only, on your PC, and a switch in Settings turns it off.
 - **1.39.0** — Your models wherever ComfyUI has them: every folder it knows and Model Librarian's archive, so an archived model says so instead of Missing. While ComfyUI runs, the Gallery finds Model Librarian's data by itself.
 - **1.38.3** — Faster: moving, tagging and undoing many files, pages while a scan runs, the first look at each iPhone photo (its colours are right now too), and the next picture in the viewer.

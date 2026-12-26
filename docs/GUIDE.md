@@ -23,6 +23,7 @@ Everything Model Librarian Gallery does, in detail. New here? Start with the [RE
 ## What made it
 
 - 🧬 **What made it** — the prompt, settings, checkpoint, LoRAs with their strengths and the ComfyUI workflow of every image and video (ComfyUI, A1111 / Forge, NovelAI, InvokeAI and more), read by Model Librarian's own readers. With Model Librarian, each checkpoint and LoRA is ticked when it's in your models folder or marked **Missing** (click it to look for it on CivitAI), and **Get it with Model Librarian** opens the picture's recipe in ComfyUI's Model Librarian to download what's missing.
+- 🏷️ **Tags** — every tag with how many pictures have it, in a page of its own: rename one, merge several into one, or delete them, in every picture at once, with Undo. Tags written two ways (`soft_light`, `Soft Light`) are pointed out to merge. Smart albums, smart folders and characters that look for a renamed tag follow it; a tag that came with a picture stays renamed when the picture is read again.
 - 📊 **Statistics** — what you made with over time (by model family, in Model Librarian's colours), the colours you make most, your most used checkpoints, LoRAs, prompt parts and settings, and the models you have but never use; in a library for more than one kind, for AI generations, photos or illustrations, or any of them together.
 - 🎨 **Colour sets** — each picture's main colours as swatches, like Eagle's: hover for the value and share, click to copy it or find every picture with that colour (`color:#140d17`, `color:red`).
 

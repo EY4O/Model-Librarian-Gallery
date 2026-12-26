@@ -344,6 +344,7 @@ def album_name(name, cut: bool = True) -> str:
     return tidy(out[:100]) if len(out) > 100 else out
 
 
+TAG_FILTER = re.compile(r'(-?tag:)(?:"([^"]*)"?|([^\s()"]+(?:\([^\s()"]*\)[^\s()"]*)*))', re.I)
 ALBUM_FILTER = re.compile(r'(-?album:)(?:"([^"]*)"?|(\S+))', re.I)
 
 

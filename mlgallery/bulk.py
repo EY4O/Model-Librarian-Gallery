@@ -240,7 +240,10 @@ def undo(db, kind: str, data) -> dict:
                               (m["file_id"], m.get("rating"), m.get("favorite") or 0, m.get("source") or "user", time.time()))
             return {"undone": back}
         if kind == "tags":
+            from . import tags
             data = {**data, "items": alive(c, data["items"])}
+            some = chars.touched_by(c, {it["tag"] for it in data["items"]})  # (with the rules a rename added: it takes them away)
+            tags.undo_names(c, data)
             for it in data["items"]:
                 tid = metadata.tag_id(c, it["tag"])
                 was = it["was"]
@@ -249,12 +252,12 @@ def undo(db, kind: str, data) -> dict:
                 else:
                     c.execute("INSERT OR REPLACE INTO file_tags (file_id, tag_id, source, removed) VALUES (?,?,?,?)",
                               (it["file_id"], tid, was["source"], was["removed"]))
-            some = chars.touched_by(c, {it["tag"] for it in data["items"]})
+            some = [r for r in some if c.execute("SELECT 1 FROM character_rules WHERE id=?", (r["id"],)).fetchone()] if data.get("rules") else some
             for i in {it["file_id"] for it in data["items"]}:
                 metadata.refresh_search(c, i)
                 chars.match_file(c, i, some)
             c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
-            return {"undone": len(data["items"])}
+            return {"undone": len(data["items"]) or 1}
         if kind == "album_move":  # the names they had (one taken since by another album: that one stays as it is)
             back, failed = 0, []
             rows = {r[0]: r[1] for r in c.execute("SELECT id, name FROM albums")}

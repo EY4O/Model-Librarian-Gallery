@@ -130,6 +130,8 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_get("/api/characters/{cid}/picture", character_picture)
     r.add_get("/api/characters/{cid}/learn", character_learn)
     r.add_post("/api/file/{id}/characters", file_character)
+    r.add_get("/api/tags/all", tags_all)
+    r.add_post("/api/tags/change", tags_change)
     r.add_get("/api/artists", artists_list)
     r.add_post("/api/artists", artist_create)
     r.add_get("/api/artists/{aid}", artist_get)
@@ -1130,6 +1132,25 @@ async def _ids(request, b):
         return await asyncio.to_thread(_lib(request).resolve, b.get("selection"))
     except (OpError, ValueError, TypeError):
         raise web.HTTPBadRequest(text='{"error": "selection: a list of ids, or {view: ...}"}', content_type="application/json")
+
+
+# ---------------------------------------------------------------- the Tags page (tags.py)
+async def tags_all(request):
+    from . import tags
+    return web.json_response(await asyncio.to_thread(tags.listing, _lib(request).db))
+
+
+async def tags_change(request):
+    """{names, to}: those tags renamed or merged into `to`, or deleted (no `to`), in every picture."""
+    from . import tags
+    b = await _body(request)
+    to = b.get("to")
+    if to is not None and not isinstance(to, str):
+        return _err("to: a name")
+    try:
+        return web.json_response(await asyncio.to_thread(tags.change, _lib(request).db, b.get("names"), to))
+    except fileops.OpError as ex:
+        return _err(str(ex), 409)
 
 
 # ---------------------------------------------------------------- artists, and each file's artist and source

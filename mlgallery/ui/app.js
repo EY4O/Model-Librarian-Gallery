@@ -7,6 +7,7 @@ import { $, KINDS, allOf, emptyArt, letter, midName, LOOK_COLORS, LOOK_ICONS, Pa
 import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
+import { renderTags } from "./tags.js";
 import { swipeReview } from "./swipe.js";
 import { openCompare } from "./compare.js";
 import { renderDownloads } from "./downloads.js";
@@ -220,6 +221,7 @@ function renderSide() {
   for (const b of $("kind-nav").querySelectorAll("[data-is]")) b.classList.toggle("sel", b.dataset.is === part);
   for (const v of ["all", "recent", "random", "stats", "review", "trash", "duplicates", "history", "settings"]) $(`view-${v}`).classList.toggle("sel", state.view === v && !(v === "all" && part && !$("kind-nav").hidden));
   $("view-characters").classList.toggle("sel", state.view === "characters" || state.view === "character");
+  $("view-tags").classList.toggle("sel", state.view === "tags");
   $("view-artists").classList.toggle("sel", state.view === "artists" || state.view === "artist");
   $("view-downloads").classList.toggle("sel", state.view === "downloads");
   $("view-recipes").classList.toggle("sel", state.view === "recipes" || state.view === "recipe");
@@ -818,9 +820,9 @@ async function tidyAlbums() {
   for (const b of boxes) b.addEventListener("change", () => { go.textContent = `Delete ${plural(count(), "album")}`; go.disabled = !count(); });
 }
 
-const PAGES = new Set(["stats", "characters", "character", "review", "artists", "artist", "downloads", "recipes", "recipe", "duplicates", "history", "settings"]); // screens of their own, instead of the grid
+const PAGES = new Set(["stats", "characters", "character", "review", "tags", "artists", "artist", "downloads", "recipes", "recipe", "duplicates", "history", "settings"]); // screens of their own, instead of the grid
 const isPage = () => PAGES.has(state.view);
-const PAGE_LABELS = { stats: "Statistics", characters: "Characters", character: "Character", review: "To review", artists: "Artists", artist: "Artist",
+const PAGE_LABELS = { stats: "Statistics", characters: "Characters", character: "Character", review: "To review", tags: "Tags", artists: "Artists", artist: "Artist",
   downloads: "New downloads", recipes: "Recipes", recipe: "Recipe", duplicates: "Duplicates", history: "History", settings: "Settings" };
 let pageRoot = null;  // (the container the page on show draws into: see selectView)
 const pageCtx = { open: (chips) => jump(() => openFromStats(chips)), show: (view, id) => (id == null && ownList(view) ? goBack() : jump(() => selectView(view, id))),
@@ -956,6 +958,7 @@ function selectView(view, arg = null, sub = null) {
   else if (view === "characters") renderCharacters(pageRoot, pageCtx);
   else if (view === "character") renderCharacter(pageRoot, arg, pageCtx);
   else if (view === "review") renderReview(pageRoot, pageCtx);
+  else if (view === "tags") renderTags(pageRoot, pageCtx);
   else if (view === "artists") renderArtists(pageRoot, pageCtx);
   else if (view === "artist") renderArtist(pageRoot, arg, pageCtx);
   else if (view === "downloads") renderDownloads(pageRoot, pageCtx);
@@ -1510,6 +1513,7 @@ org.onChange(async (undone = false) => {
   if (!isPage()) await reload(false);
   else if (state.view === "history") org.renderHistory(pageRoot);
   else if (state.view === "downloads") renderDownloads(pageRoot, pageCtx);  // (filed, or a filing undone)
+  else if (state.view === "tags") renderTags(pageRoot, pageCtx);
   else if (state.view === "artists") renderArtists(pageRoot, pageCtx);  // (one deleted, or brought back)
   else if (undone) {
     if (state.view === "duplicates") org.renderDuplicates(pageRoot);
@@ -3010,6 +3014,7 @@ $("album-tidy").onclick = tidyAlbums;
 $("empty-trash").onclick = () => org.emptyTrash(null, state.total);
 $("view-characters").onclick = () => selectView("characters");
 $("view-review").onclick = () => selectView("review");
+$("view-tags").onclick = () => selectView("tags");
 $("view-artists").onclick = () => selectView("artists");
 $("view-recipes").onclick = () => selectView("recipes");
 $("save-search").onclick = saveSearch;
