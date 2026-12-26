@@ -190,7 +190,7 @@ def pickup(ml_dir: str | None, folder: str | None) -> int:
                 done.append((p, key))  # (filed already: only its removal to try again)
                 continue
             it = read(p)
-            if it:
+            if it and os.path.exists(p):  # (not taken back by the extension meanwhile, to send it itself)
                 _file(ml_dir, data, it, time.time())
                 done.append((p, key))
                 n += 1

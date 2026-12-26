@@ -261,6 +261,7 @@ def test_a_damaged_index_isnt_backed_up_and_a_good_one_is_put_back(lib, media, m
     monkeypatch.setattr(app, "_ask", lambda text: asked.append(text) or False)
     assert not app._offer_backup(lib.data_dir, "damaged") and backups.wrong(lib.data_dir) is None  # (no: left as it is)
     monkeypatch.setattr(app, "_ask", lambda text: asked.append(text) or True)
+    lib.stop()  # (it's asked before anything has the index open)
     assert app._offer_backup(lib.data_dir, "damaged")
     assert "5 January 2026" in asked[0] and any(f.startswith("library-damaged-") for f in os.listdir(lib.data_dir))
     assert rating(Library(lib.data_dir), "a1.png") == (5,)

@@ -530,6 +530,8 @@ def pickup(ml_dir: str | None, folder_: str | None, ffmpeg: str | None = None, r
                     rec, thumb = asyncio.run(_from_note(note, ffmpeg))
                     if note["page"] and not rec["source"].get("url"):
                         rec["source"]["url"] = note["page"]
+                    if not os.path.exists(p):  # (the extension took it back meanwhile, to send it itself)
+                        continue
                     saved.append(save(ml_dir, rec, thumb))
                     gone = True
                 except recipe_parse.NoMetadata:

@@ -197,9 +197,20 @@ def rematch(c, character_id: int) -> None:
     _apply_workflow_names(c, character_id)
 
 
-def match_file(c, file_id: int) -> None:
-    """Match one (newly read) file against every character."""
+def touched_by(c, tags) -> list:
+    """The rules (all of them) of the characters that a change of these tags can concern: one of theirs is such a tag, or
+    a word that is one (its own name, in any order)."""
+    low, keys = {str(t).lower() for t in tags}, {tag_key(t) for t in tags}
     rules = _rules(c)
+    who = {r["character_id"] for r in rules
+           if (r["kind"] == "tag" and r["value"].lower() in low) or (r["kind"] == "word" and tag_key(r["value"]) in keys)}
+    return [r for r in rules if r["character_id"] in who]
+
+
+def match_file(c, file_id: int, rules: list | None = None) -> None:
+    """Match one (newly read) file against every character. rules: against these only (touched_by)."""
+    every = rules is None
+    rules = _rules(c) if every else rules
     memo: dict = {}
     if rules:
         by_char: dict[int, list] = {}
@@ -215,7 +226,8 @@ def match_file(c, file_id: int) -> None:
                 _set(c, file_id, cid, "review", hit_weak["kind"])
             else:
                 c.execute("DELETE FROM file_characters WHERE file_id=? AND character_id=? AND state IN ('auto', 'review')", (file_id, cid))
-    _workflow_names_for_file(c, file_id)
+    if every:
+        _workflow_names_for_file(c, file_id)
 
 
 def find(c, name) -> int | None:

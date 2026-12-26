@@ -1980,6 +1980,7 @@ function openViewer(i) {
   clearTimeout(viewedTimer);
   viewedTimer = setTimeout(() => api(`/file/${item.id}/viewed`, { method: "POST" }).catch(() => {}), 800);
   if (!itemAt(i + 1) && i + 1 < state.total) loadPage(Math.floor((i + 1) / PAGE));
+  getAhead(i, el);
   if (wasHidden) { $("v-media").focus({ preventScroll: true }); $("v-panel").scrollTop = 0; }
 }
 
@@ -2554,6 +2555,7 @@ async function saveEdit(copy) {
         vz.nw = 0;
         img.classList.remove("on");
         img.addEventListener("load", () => { vz.nw = img.naturalWidth; vz.nh = img.naturalHeight; vApply(); img.classList.add("on"); }, { once: true });
+        ahead = [];  // (it may be one of them, as it was)
         img.src = `${media("file", item.id)}&v=${Date.now()}`;
       }
     }
@@ -2737,6 +2739,22 @@ document.addEventListener("drop", (e) => { hinted = false; if (e.dataTransfer?.t
 document.addEventListener("dragend", () => { if (dragOut?.page) setTimeout(() => { dragOut = null; }, 0); });
 
 let viewerHold = null;
+let ahead = [], cameFrom = -1;
+/** The next picture the way you're going, fetched and decoded once this one is there: it's shown at once then. */
+function getAhead(i, el) {
+  const next = itemAt(i + (cameFrom > i ? -1 : 1));
+  cameFrom = i;
+  if (!next || next.kind === "video" || next.size > 60e6 || ahead.some((im) => im.dataset.id === String(next.id))) return;
+  const get = () => {
+    if (viewing !== i) return;
+    const im = h("img", { src: media("file", next.id), "data-id": next.id });
+    im.decode?.().catch(() => {});
+    ahead = [...ahead.slice(-1), im];
+  };
+  if (el.complete || el.tagName !== "IMG") get();
+  else el.addEventListener("load", get, { once: true });
+}
+
 function closeViewer() {
   if ($("viewer").hidden) return;
   viewerHold?.();
@@ -2746,7 +2764,8 @@ function closeViewer() {
   $("viewer").hidden = true;
   $("v-media").replaceChildren();
   const i = viewing, id = shown?.id;
-  viewing = -1;
+  viewing = cameFrom = -1;
+  ahead = [];
   shown = null;
   if (state.view === "recent" || state.stale) {  // what you just opened moved to the top; or files came meanwhile
     const inSide = !!document.activeElement?.closest?.("#side"), done = reload(false), gen = state.gen;

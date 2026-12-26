@@ -91,9 +91,10 @@ def apply(db, ids, action: str, value=None) -> dict:
                             c.execute("DELETE FROM file_tags WHERE file_id=? AND tag_id=?", (i, tid))
                         data.append({"file_id": i, "tag": name, "was": dict(cur)})
             changed = {d["file_id"] for d in data}
+            some = chars.touched_by(c, names)
             for i in changed:
                 metadata.refresh_search(c, i)
-                chars.match_file(c, i)
+                chars.match_file(c, i, some)
             c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
             op = fileops.record(c, "tags", f"{'Tagged' if action == 'tag' else 'Untagged'} {say(len(changed))} {', '.join(names)}",
                                 {"action": action, "items": data}) if data else None
@@ -248,9 +249,10 @@ def undo(db, kind: str, data) -> dict:
                 else:
                     c.execute("INSERT OR REPLACE INTO file_tags (file_id, tag_id, source, removed) VALUES (?,?,?,?)",
                               (it["file_id"], tid, was["source"], was["removed"]))
+            some = chars.touched_by(c, {it["tag"] for it in data["items"]})
             for i in {it["file_id"] for it in data["items"]}:
                 metadata.refresh_search(c, i)
-                chars.match_file(c, i)
+                chars.match_file(c, i, some)
             c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
             return {"undone": len(data["items"])}
         if kind == "album_move":  # the names they had (one taken since by another album: that one stays as it is)

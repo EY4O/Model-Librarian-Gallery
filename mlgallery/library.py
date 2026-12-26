@@ -203,6 +203,7 @@ class Library:
         self.xmp.stop()
         with self._queue_cv:
             self._queue_cv.notify_all()
+        self.db.close()
 
     # ---------------------------------------------------------------- folders
     def folders(self) -> list[dict]:

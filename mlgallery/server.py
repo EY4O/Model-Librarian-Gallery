@@ -2191,11 +2191,14 @@ async def eagle_apply(request):
                 from .db import Database
                 root = made["root"]
                 db = Database(os.path.join(libraries.data_dir(root), "library.db"))
-                with db.write() as c:
-                    fid = c.execute("INSERT INTO folders (path, added) VALUES (?, ?)", (os.path.normpath(root), time.time())).lastrowid
-                libraries.update_info(root, opened=time.time())
-                copied = eagle.copy_in(db, work, fid, "", progress=progress, stop=stop)
-                r = eagle.apply_import(db, work)
+                try:
+                    with db.write() as c:
+                        fid = c.execute("INSERT INTO folders (path, added) VALUES (?, ?)", (os.path.normpath(root), time.time())).lastrowid
+                    libraries.update_info(root, opened=time.time())
+                    copied = eagle.copy_in(db, work, fid, "", progress=progress, stop=stop)
+                    r = eagle.apply_import(db, work)
+                finally:
+                    db.close()
                 result = {**r, "copied": copied, "failed": work.get("failed") or [], "stopped": work.get("stopped") or 0,
                           "library": {"root": root, "name": made["name"]}}
             else:
@@ -2533,9 +2536,9 @@ async def original(request):
             return _err("That picture couldn't be made into a JPEG.", 500)
         return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "no-cache"})
     if os.path.splitext(path)[1].lower() in NOT_IN_BROWSER and request.query.get("raw") != "1":
-        shown = await asyncio.to_thread(_lib(request).thumbs.display, fid)  # HEIC, TIFF: a large WebP of it
+        shown = await asyncio.to_thread(_lib(request).thumbs.display, fid)  # HEIC, TIFF: a large JPEG of it
         if shown:
-            return web.FileResponse(shown, headers={"Cache-Control": "no-cache", "Content-Type": "image/webp"})
+            return web.FileResponse(shown, headers={"Cache-Control": "no-cache", "Content-Type": "image/jpeg" if shown.endswith(".jpg") else "image/webp"})
     return inuse.Sent(path, headers={"Cache-Control": "no-cache"})  # ranges supported: videos seek
 
 

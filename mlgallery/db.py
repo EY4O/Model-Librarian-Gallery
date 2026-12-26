@@ -1,13 +1,15 @@
 """The index: one SQLite file (WAL, so the grid reads while a scan writes). Rebuilt from your media if lost.
 
-Each thread opens its own connection (`Database.connect()`); writes are serialised by one lock, reads run
-alongside them. The schema grows by numbered migrations (PRAGMA user_version).
+Writes are serialised by one lock, reads run alongside them, each on a connection of its own for as long as it lasts.
+The connections are kept a few seconds and used again: opening one took longer than most of what's asked. The schema grows by numbered migrations (PRAGMA user_version).
 """
 from __future__ import annotations
 
 import os
 import sqlite3
 import threading
+import time
+import weakref
 from contextlib import contextmanager
 
 MIGRATIONS = [
@@ -357,10 +359,44 @@ class NewerLibrary(RuntimeError):
 NUMBERS = "CREATE TABLE IF NOT EXISTS disk_numbers (file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE, number INTEGER NOT NULL)"
 
 
+KEPT = 8        # connections kept for the next one who asks
+TIDY = 2.0      # seconds between putting what was written into the file itself (from the -wal beside it)
+UNUSED = 5.0    # seconds without use after which the kept ones are closed: the drive can be ejected, the memory is free
+
+
+class Connection(sqlite3.Connection):
+    """One that knows its cursors: a query not read to its end would hold on to the index as it was."""
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.cursors = weakref.WeakSet()
+        self.round = 0
+
+    def cursor(self, *a, **k):
+        return self._known(super().cursor(*a, **k))
+
+    def execute(self, *a):  # (these don't go through cursor() above)
+        return self._known(super().execute(*a))
+
+    def executemany(self, *a):
+        return self._known(super().executemany(*a))
+
+    def executescript(self, *a):
+        return self._known(super().executescript(*a))
+
+    def _known(self, cur):
+        self.cursors.add(cur)
+        return cur
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self._kept: list[Connection] = []
+        self._kept_lock = threading.Lock()
+        self._round = 0                 # goes up when the kept ones are of no more use (_drop)
+        self._used = time.monotonic()
+        self._wrote = self._tidying = self._closed = False
         self.write_lock = threading.Lock()
         self.version = 0  # goes up with every write: a cached result from an older version is stale
         self._cache: dict = {}
@@ -368,12 +404,16 @@ class Database:
         self._lazy: dict = {}           # key -> (version, result): shown at once, recounted behind the scenes
         self._refreshing: set = set()
         self.changes = 0                # what you did (user_change): a count begun before it isn't kept after it
-        with self.connect() as c:
+        c = self.connect()
+        try:
             c.execute("PRAGMA journal_mode=WAL")
             self._migrate(c)
+        finally:
+            c.close()
 
     def connect(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)  # autocommit; transactions are explicit
+        c = sqlite3.connect(self.path, timeout=30, isolation_level=None, factory=Connection,  # autocommit; transactions are explicit
+                            check_same_thread=False)  # (one thread at a time, not always the same one)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("PRAGMA synchronous=NORMAL")
@@ -479,30 +519,117 @@ class Database:
             return False
         with self.write() as c:
             c.execute("ANALYZE")
+        self._drop()  # (a connection reads these figures when it's opened)
         return True
+
+    # ---------------------------------------------------------------- the connections
+    def _take(self) -> Connection:
+        with self._kept_lock:
+            self._used = time.monotonic()
+            if self._kept:
+                return self._kept.pop()
+            n = self._round
+        c = self.connect()
+        c.round = n
+        return c
+
+    def _give(self, c: Connection, ok: bool = True, wrote: bool = False) -> None:
+        """Done with it. ok: False after an error of the index's (its drive gone, say): the next one opens it anew."""
+        try:
+            for cur in list(c.cursors):
+                cur.close()
+            if c.in_transaction:
+                c.execute("ROLLBACK")
+        except sqlite3.Error:
+            ok = False
+        if not ok:
+            self._drop()
+        with self._kept_lock:
+            self._used = time.monotonic()
+            self._wrote = self._wrote or wrote
+            keep = ok and not self._closed and c.round == self._round and len(self._kept) < KEPT
+            if keep:
+                self._kept.append(c)
+                if not self._tidying:
+                    self._tidying = True
+                    threading.Thread(target=self._tidy, name="index-tidy", daemon=True).start()
+        if not keep:
+            _shut(c)
+
+    def _drop(self) -> None:
+        """The kept connections closed, and those in use once they're done with."""
+        with self._kept_lock:
+            self._round += 1
+            was, self._kept = self._kept, []
+        for c in was:
+            _shut(c)
+
+    def _tidy(self) -> None:
+        """While connections are kept: what was written goes into the file itself every little while (closing the last
+        one does that too, so it's never far behind: a power cut, a copy made of the file), and they're closed when
+        nobody has asked for one in a while."""
+        while True:
+            time.sleep(TIDY)
+            with self._kept_lock:
+                idle = time.monotonic() - self._used > UNUSED
+                if idle or not self._kept:
+                    self._tidying = False
+                    break
+                wrote, self._wrote = self._wrote, False
+            if wrote:
+                c = None
+                try:
+                    c = self.connect()
+                    c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+                except sqlite3.Error:
+                    pass  # (busy, or its drive gone: the next round, or whoever asks next)
+                finally:
+                    if c:
+                        _shut(c)
+        if idle:
+            self._drop()
+
+    def close(self) -> None:
+        """No connection stays open from now on (the Gallery ends, or this index was only opened for one job)."""
+        with self._kept_lock:
+            self._closed = True
+        self._drop()
 
     @contextmanager
     def write(self, quiet: bool = False):
-        """A write transaction on a fresh connection, one at a time. quiet: nothing kept from before is out of date
+        """A write transaction, one at a time. quiet: nothing kept from before is out of date
         because of it (a picture looked at, say)."""
         with self.write_lock:
-            c = self.connect()
+            c, ok = self._take(), True
+            before = c.total_changes
             try:
                 c.execute("BEGIN IMMEDIATE")
                 yield c
                 c.execute("COMMIT")
-                if c.total_changes and not quiet:
+                if c.total_changes != before and not quiet:
                     self.version += 1
-            except BaseException:
-                c.execute("ROLLBACK")
+            except BaseException as ex:
+                ok = not isinstance(ex, sqlite3.DatabaseError) or isinstance(ex, sqlite3.IntegrityError)
+                if c.in_transaction:  # (a full disk ends it by itself)
+                    c.execute("ROLLBACK")
                 raise
             finally:
-                c.close()
+                self._give(c, ok, wrote=True)
 
     @contextmanager
     def read(self):
-        c = self.connect()
+        c, ok = self._take(), True
         try:
             yield c
+        except sqlite3.DatabaseError:
+            ok = False
+            raise
         finally:
-            c.close()
+            self._give(c, ok)
+
+
+def _shut(c: sqlite3.Connection) -> None:
+    try:
+        c.close()
+    except sqlite3.Error:
+        pass  # (its drive is gone)

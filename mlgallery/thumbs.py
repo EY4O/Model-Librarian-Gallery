@@ -104,6 +104,11 @@ def _flatten(im):
     return im.convert("RGB")
 
 
+def _profile(im) -> bytes | None:
+    """Its colour profile, when it still fits what _flatten makes of it (an iPhone's P3; not a printer's CMYK)."""
+    return im.info.get("icc_profile") if im.mode in ("RGB", "RGBA", "P") else None
+
+
 def image_thumb(path: str, size: int) -> bytes:
     from PIL import ImageOps
     with pics.open(path) as im:
@@ -123,7 +128,7 @@ def jpeg_copy(path: str) -> bytes:
     from PIL import Image, ImageOps
     with pics.open(path) as im, pics.room(im):
         im.seek(0)
-        src, icc = im.getexif(), im.info.get("icc_profile")  # (read first: turned upright, a TIFF has none left)
+        src, icc = im.getexif(), _profile(im)  # (read first: turned upright, a TIFF has none left)
         im = _flatten(ImageOps.exif_transpose(im))
     # what describes the picture, not how a TIFF lays it out; upright now, so no orientation (it'd be turned twice)
     exif = Image.Exif()
@@ -271,24 +276,26 @@ class Thumbnails:
         return dest if state == 1 else None
 
     def display(self, file_id: int) -> str | None:
-        """For a picture the window can't show itself (HEIC, TIFF): a large WebP of it to show instead, made once
+        """For a picture the window can't show itself (HEIC, TIFF): a large JPEG of it to show instead, made once
         and kept with the thumbnails (by fingerprint, so an edited file gets a new one)."""
         row = self._row(file_id)
         if not row or not row["fp"]:
             return None
-        dest = os.path.join(self.dir, row["fp"][:2], f"{key(row)}_view.webp")
-        if os.path.isfile(dest):
-            return dest
+        dest = os.path.join(self.dir, row["fp"][:2], f"{key(row)}_view.jpg")
+        for made in (dest, dest[:-4] + ".webp"):  # (a WebP before 1.38.3: a JPEG is made ten times as fast)
+            if os.path.isfile(made):
+                return made
         rel = row["trash_rel"] if row["missing"] == 2 and row["trash_rel"] else row["rel"]
         try:
             from PIL import Image, ImageOps
             with pics.open(os.path.join(row["path"], *rel.split("/"))) as im, pics.room(im):
                 im.seek(0)
+                icc = _profile(im)
                 im = _flatten(ImageOps.exif_transpose(im))
                 im.thumbnail((VIEW_PX, VIEW_PX), Image.LANCZOS)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             tmp = dest + f".{threading.get_ident()}.tmp"
-            im.save(tmp, "WEBP", quality=90, method=4)
+            im.save(tmp, "JPEG", quality=92, icc_profile=icc)
             os.replace(tmp, dest)
         except Exception:
             log.oops("Making a picture the window can show")

@@ -121,7 +121,7 @@ def test_heic_tiff_bmp_and_avif_are_indexed_with_thumbnails(lib, media):
     assert scan.kind_of("trip.avi") == scan.kind_of("old.3gp") == "video"
 
 
-def test_the_viewer_gets_heic_and_tiff_as_webp(lib, media):
+def test_the_viewer_gets_heic_and_tiff_as_a_jpeg(lib, media):
     from aiohttp.test_utils import TestClient, TestServer
     from mlgallery.server import make_app
     photo(media / "IMG_0002.HEIC", "HEIF", size=(200, 100))
@@ -134,11 +134,10 @@ def test_the_viewer_gets_heic_and_tiff_as_webp(lib, media):
         await client.start_server()
         try:
             r = await client.get(f"/api/file/{got['IMG_0002.HEIC']['id']}?t=t")
-            assert r.status == 200 and r.headers["Content-Type"] == "image/webp"
-            body = await r.read()
-            assert body[:4] == b"RIFF" and body[8:12] == b"WEBP"
+            assert r.status == 200 and r.headers["Content-Type"] == "image/jpeg"
+            assert (await r.read())[:2] == b"\xff\xd8"
             raw = await client.get(f"/api/file/{got['IMG_0002.HEIC']['id']}?t=t&raw=1")  # the original itself, when asked
-            assert raw.headers["Content-Type"] != "image/webp"
+            assert (await raw.read())[4:8] == b"ftyp"
             jpg = await client.get(f"/api/file/{got['plain.jpg']['id']}?t=t")
             assert jpg.headers["Content-Type"] == "image/jpeg"  # what the window shows itself is sent as it is
         finally:
