@@ -22,14 +22,21 @@ def _key(name: str) -> str:
 
 
 def listing(db) -> dict:
-    """{tags: [{name, n, workflow, site}], alike: [[names, most used first]]}: n pictures have it (not those in the Trash or
-    gone), and in how many of them it came with the picture."""
+    """{tags: [{name, n, workflow, site, covers}], alike: [[names, most used first]]}: n pictures have it (not those in the
+    Trash or gone), in how many of them it came with the picture, and up to three of the last ones tagged with it to show."""
     with db.read() as c:
         tags = [dict(r) for r in c.execute(
-            "SELECT t.name, COUNT(f.id) AS n, COALESCE(SUM(ft.source='workflow' AND f.id IS NOT NULL), 0) AS workflow,"
+            "SELECT t.id, t.name, COUNT(f.id) AS n, COALESCE(SUM(ft.source='workflow' AND f.id IS NOT NULL), 0) AS workflow,"
             " COALESCE(SUM(ft.source='site' AND f.id IS NOT NULL), 0) AS site"
             " FROM tags t JOIN file_tags ft ON ft.tag_id=t.id AND ft.removed=0 LEFT JOIN files f ON f.id=ft.file_id AND f.missing=0"
             " GROUP BY t.id ORDER BY n DESC, t.name COLLATE NOCASE")]
+        shown: dict[int, int] = {}  # (how often each picture is on the page already: one with twenty tags isn't on twenty of them)
+        for t in tags:
+            of = [r[0] for r in c.execute("SELECT f.id FROM file_tags ft CROSS JOIN files f ON f.id=ft.file_id AND f.missing=0"
+                                          " WHERE ft.tag_id=? AND ft.removed=0 ORDER BY ft.rowid DESC LIMIT 16", (t.pop("id"),))] if t["n"] else []
+            t["covers"] = sorted(of, key=lambda i: shown.get(i, 0))[:3]
+            for i in t["covers"]:
+                shown[i] = shown.get(i, 0) + 1
     same: dict[str, list] = {}
     for t in tags:
         same.setdefault(_key(t["name"]), []).append(t["name"])

@@ -77,6 +77,7 @@ export const SVG = {
   filter: '<path d="M4 5h16l-6.5 7.5V19l-3-1.5v-5Z"/>',
   minus: '<path d="M5 12h14"/>',
   sort: '<path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M13 6h8M13 11h6M13 16h4"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   graph: '<rect x="3" y="4" width="6" height="5" rx="1.2"/><rect x="15" y="4" width="6" height="5" rx="1.2"/><rect x="9" y="15" width="6" height="5" rx="1.2"/><path d="M6 9v2.5h12V9M12 11.5V15"/>',
 };
 export function icon(name) {

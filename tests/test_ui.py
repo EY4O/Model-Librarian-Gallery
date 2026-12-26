@@ -407,6 +407,22 @@ def test_search_marks_tags_and_details(server):
     asyncio.run(go())
 
 
+def test_settings_marks_the_section_you_are_at(server):
+    url, api = server
+    at = "[...document.querySelectorAll('.set-index a[aria-current=true]')].map(a => a.textContent).join()"
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelector('.tile')")
+            await e.click("#view-settings")
+            await e.wait(f"{at} === 'Library'")
+            await e.js("[...document.querySelectorAll('.set-index a')].find(a => a.textContent === 'Folders').click(); true")
+            await e.wait(f"{at} === 'Folders'")
+            await e.js("document.getElementById('stats').scrollTop = 1e6; true")
+            await e.wait(f"{at} === 'If something goes wrong'")
+    asyncio.run(go())
+
+
 def test_statistics_screen(server):
     url, api = server
     o = api("/stats?days=0")
@@ -420,6 +436,7 @@ def test_statistics_screen(server):
             await e.js("[...document.querySelectorAll('.st-head .seg button')].find(b => b.textContent === 'All time').click(); true")
             await e.wait(f"document.querySelector('.kpi .v').textContent === '{o['totals']['n']:,}'")
             assert await e.js("document.querySelectorAll('.tl-col').length") >= 1
+            await e.wait("document.querySelector('.bars.ckpt .bar-pic img')?.naturalWidth > 0")  # a picture made with each
             assert "wasn't found" in await e.js("document.querySelector('.st-stacks').textContent")  # no Model Librarian in the tests
             assert "null" not in await e.js("document.getElementById('stats').textContent")
             # a checkpoint's row opens the library filtered to it

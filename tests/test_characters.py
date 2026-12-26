@@ -36,6 +36,18 @@ def names(idx):
     return sorted(f"c{i:02d}.png" for i in idx)
 
 
+def test_the_list_shows_a_few_more_of_its_pictures(lib, media):
+    ids = library(lib, media)
+    cid = lib.character_save(None, "Aurelia", rules=[{"kind": "lora", "value": "aurelia_character", "strength": "strong"}])
+    newest = [ids[n] for n in names(AURELIA)]
+    one = lib.characters()["characters"][0]
+    assert (one["cover"], one["more"]) == (newest[0], newest[1:4])
+    lib.character_save(cid, "Aurelia", cover=newest[2])
+    lib.db.user_change()  # (as the page's own changes say)
+    one = lib.characters()["characters"][0]
+    assert (one["cover"], one["more"]) == (newest[2], [newest[0], newest[1], newest[3]])  # (the portrait isn't there twice)
+
+
 def test_a_lora_rule_matches_at_once(lib, media):
     ids = library(lib, media)
     cid = lib.character_save(None, "Aurelia", ["Aury"], [{"kind": "lora", "value": "aurelia_character"}])

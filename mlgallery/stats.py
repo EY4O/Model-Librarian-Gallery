@@ -76,16 +76,17 @@ def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = 
             f" WHERE {scope} GROUP BY at, g.model ORDER BY at", a).fetchall()
         model_files = {r[0]: r[1] for r in c.execute("SELECT name, MIN(file) FROM uses WHERE kind IN ('checkpoint', 'unet') GROUP BY name")}
         uses = f"FROM uses u JOIN files f ON f.id=u.file_id JOIN folders d ON d.id=f.folder_id WHERE {scope}"
+        # (cover: the newest file of each row: SQLite takes a bare column from the row its one MAX() is of)
         out["checkpoints"] = [dict(r) for r in c.execute(
-            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, MAX(f.shot) last {uses} AND +u.kind IN ('checkpoint', 'unet')"
+            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, MAX(f.shot) last, f.id cover {uses} AND +u.kind IN ('checkpoint', 'unet')"
             f" GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT ?", (*a, TOP))]
         out["loras"] = [dict(r) for r in c.execute(
-            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, AVG(u.strength) strength, MAX(f.shot) last {uses} AND +u.kind='lora'"
+            f"SELECT u.name, COUNT(DISTINCT u.file_id) n, AVG(u.strength) strength, MAX(f.shot) last, f.id cover {uses} AND +u.kind='lora'"
             f" GROUP BY u.name COLLATE NOCASE ORDER BY n DESC LIMIT ?", (*a, TOP))]
         out["models_used"] = c.execute(f"SELECT COUNT(DISTINCT lower(u.name)) {uses} AND +u.kind IN ('checkpoint', 'unet')", a).fetchone()[0]
         out["loras_used"] = c.execute(f"SELECT COUNT(DISTINCT lower(u.name)) {uses} AND +u.kind='lora'", a).fetchone()[0]
         out["characters"] = [dict(r) for r in c.execute(
-            "SELECT ch.id, ch.name, COUNT(*) n FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id JOIN files f ON f.id=fc.file_id"
+            "SELECT ch.id, ch.name, COUNT(*) n, MAX(f.shot) last, f.id cover FROM file_characters fc JOIN characters ch ON ch.id=fc.character_id JOIN files f ON f.id=fc.file_id"
             f" JOIN folders d ON d.id=f.folder_id WHERE fc.state IN ('auto','confirmed') AND {scope}"
             " GROUP BY ch.id ORDER BY n DESC LIMIT ?", (*a, TOP))]
         out["prompt_tags"] = [dict(r) for r in c.execute(  # a file's parts are stored once each: COUNT(*) counts files
@@ -99,7 +100,7 @@ def _overview(lib, days: int | None = 30, models=None, parts: tuple[str, ...] = 
         out["settings"]["size"] = [{"name": f"{r[0]}x{r[1]}", "n": r[2]} for r in c.execute(
             f"SELECT f.width, f.height, COUNT(*) n {base} AND f.width IS NOT NULL GROUP BY f.width, f.height ORDER BY n DESC LIMIT 8", a)]
         out["folders"] = [dict(r) for r in c.execute(
-            f"SELECT d.id, d.path, COUNT(*) n, COALESCE(SUM(f.size), 0) size {base} GROUP BY d.id ORDER BY size DESC", a)]
+            f"SELECT d.id, d.path, COUNT(*) n, COALESCE(SUM(f.size), 0) size, MAX(f.shot) last, f.id cover {base} GROUP BY d.id ORDER BY size DESC", a)]
         # storage of everything indexed, per drive (not limited to the range: it's what's on disk now)
         drives: dict[str, dict] = {}
         for r in c.execute("SELECT d.path, COUNT(*) n, COALESCE(SUM(f.size), 0) size FROM files f JOIN folders d ON d.id=f.folder_id"

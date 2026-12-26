@@ -22,23 +22,31 @@ function saved(input, err, { clear = false } = {}) {
 // what the note under these says depends on the value (found or not): the page is drawn again after them
 const REDRAW = new Set(["ffmpeg", "ml_data", "comfy_url"]);
 
+const ICON = { Library: "home", Folders: "folder", "New downloads": "save", Private: "lock", "Phone and tablet": "phone", "In the background": "clock",
+  "Thumbnails and videos": "image", "Model Librarian and ComfyUI": "graph", Eagle: "box", "XMP sidecars": "note", "The Gallery's data": "archive",
+  Updates: "rescan", "If something goes wrong": "help" };
+
 // the sections down the left, to jump to; the one at the top of the page is marked as you scroll
-function index(root, scroller) {
+function index(root, page) {
+  const scroller = page.closest(".stats") || page;  // (what scrolls: the page is drawn in a box inside it)
   const cards = [...root.querySelectorAll("section.st-card.set")];
   const nav = h("nav.set-index", { "aria-label": "Settings sections" }, cards.map((c, i) => {
     c.id = `set-sec-${i}`;
+    const of = c.getAttribute("aria-label");
+    c.querySelector("h2")?.prepend(icon(ICON[of] || "info"));
     return h("a", { href: `#${c.id}`, onclick: (e) => {
       e.preventDefault();
       c.scrollIntoView({ block: "start" });
       const h2 = c.querySelector("h2");
       if (h2) { h2.tabIndex = -1; h2.focus({ preventScroll: true }); }
-    } }, c.getAttribute("aria-label"));
+    } }, icon(ICON[of] || "info"), of);
   }));
   const mark = () => {
     const top = scroller.getBoundingClientRect().top + 80;
     let on = 0;
     cards.forEach((c, i) => { if (c.getBoundingClientRect().top <= top) on = i; });
-    nav.querySelectorAll("a").forEach((a, i) => a.toggleAttribute("aria-current", i === on));
+    if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) on = cards.length - 1;  // (the last ones never reach the top)
+    nav.querySelectorAll("a").forEach((a, i) => (i === on ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current")));
   };
   scroller.onscroll = () => { if (nav.isConnected) mark(); };
   requestAnimationFrame(mark);

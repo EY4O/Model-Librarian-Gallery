@@ -7,7 +7,7 @@ import pytest
 
 from conftest import image
 from edge import Edge, find_edge
-from mlgallery import fileops, metadata, tags
+from mlgallery import fileops, metadata, private, tags
 from test_scan import add, files
 from test_ui_places import N, server  # noqa: F401
 from test_ui_words import SHOWN, TOAST, button, fill, fine
@@ -95,6 +95,34 @@ def test_what_looked_for_the_old_name_finds_the_new(lib, some):
     assert tags.change(lib.db, ["sunset"])["smart"] == ["Folder", "Mine"]  # (deleted: said, not changed)
 
 
+def test_the_pictures_it_shows(lib, media):
+    for i in range(9):
+        image(media / f"{i}.png", seed=i)
+    add(lib, media)
+    ids = [files(lib)[f"{i}.png"]["id"] for i in range(9)]
+    for i in ids:
+        lib.set_tags(i, ["all"])
+    for i in ids[:4]:
+        lib.set_tags(i, ["all", "few"])
+    lib.set_tags(ids[8], ["all", "one"])
+    got = {t["name"]: t["covers"] for t in tags.listing(lib.db)["tags"]}
+    assert got["one"] == [ids[8]] and len(got["all"]) == 3
+    assert len(got["few"]) == 3 and set(got["few"]) <= set(ids[:4]) and got["few"][0] not in got["all"]  # (not the same ones again)
+    with lib.db.write() as c:
+        c.execute("UPDATE files SET missing=1 WHERE id=?", (ids[8],))
+    got = {t["name"]: t for t in tags.listing(lib.db)["tags"]}
+    assert (got["one"]["n"], got["one"]["covers"]) == (0, []) and ids[8] not in got["all"]["covers"]  # (nothing that's gone)
+
+
+def test_a_private_picture_isnt_shown(lib, some):
+    tags.change(lib.db, ["dusk"], "sunset")
+    lib.set_tags(some["d"], ["sunset", "secret"])
+    private.change(lib, "tag", True, name="secret")
+    with lib.db.hide():
+        got = {t["name"]: t for t in tags.listing(lib.db)["tags"]}
+    assert "secret" not in got and got["sunset"]["n"] == 2 and set(got["sunset"]["covers"]) == {some["a"], some["b"]}
+
+
 def test_a_workflows_tag_stays_renamed_when_its_picture_is_read_again(lib, some):
     tags.change(lib.db, ["soft_light"], "glow")
     from_workflow(lib, some["c"])
@@ -156,3 +184,40 @@ def test_the_page(server):  # noqa: F811
             await fine(e)
     asyncio.run(go())
     assert N == 14
+
+
+@pytest.mark.skipif(not find_edge(), reason="needs Microsoft Edge")
+def test_as_pictures_or_a_list(server):  # noqa: F811
+    url, api, g = server
+    ids = [i["id"] for i in api("/files?limit=50")["items"]]
+    for k in range(40):
+        api(f"/file/{ids[k % 5]}/tags", {"add": [f"tag {k:02d}"]})
+    for i in ids[:4]:
+        api(f"/file/{i}/tags", {"add": ["many"]})
+    LAST = "document.querySelector('.tg-list li:last-child')"
+    PICS = "[...document.querySelectorAll('.tg-list li:first-child .tg-pics img')]"
+
+    async def go():
+        async with Edge(url, 1300, 850) as e:
+            await e.wait(SHOWN)
+            await e.js("document.getElementById('view-tags').click(); true")
+            await e.wait(f"document.querySelectorAll('.tg-list.cards li').length === 41 && {PICS}.length === 3 && {PICS}.every(i => i.complete && i.naturalWidth)")
+            assert await e.js("[...document.querySelectorAll('.tg-list li')].slice(0, 4).every((l, i, all) => l.offsetTop === all[0].offsetTop)")
+            for view in ("cards", "list"):
+                if view == "list":
+                    await button(e, "List", "document.querySelector('.tg-view')")
+                    await e.wait("!document.querySelector('.tg-list.cards')")
+                # every one can be got to: the page scrolls, and the list isn't cut off at the window's edge
+                await e.js(f"{LAST}.scrollIntoView(); true")
+                got = await e.js(f"(() => {{ const r = {LAST}.getBoundingClientRect(), l = document.querySelector('.tg-list').getBoundingClientRect(), p = document.getElementById('stats').getBoundingClientRect();"
+                                 " return r.bottom <= l.bottom + 1 && r.bottom <= p.bottom + 1 && r.height > 30; })()")
+                assert got, view
+            await e.js("document.getElementById('view-all').click(); true")
+            await e.wait("document.getElementById('view-tags')")
+            await e.js("document.getElementById('view-tags').click(); true")
+            await e.wait("document.querySelector('.tg-list li') && !document.querySelector('.tg-list.cards')")  # (remembered)
+            await button(e, "Pictures", "document.querySelector('.tg-view')")
+            await e.js("document.querySelector('.tg-list.cards li:first-child .tg-pics').click(); true")
+            await e.wait("document.querySelectorAll('.tile').length === 4")
+            await fine(e)
+    asyncio.run(go())

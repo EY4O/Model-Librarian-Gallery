@@ -672,21 +672,18 @@ class Library:
                 " JOIN files f ON f.id=fc.file_id WHERE f.missing=0 GROUP BY fc.character_id")}
             rows = []
             for ch in c.execute("SELECT id, name, aliases, cover, who, shared FROM characters ORDER BY name COLLATE NOCASE").fetchall():
-                latest = None
-                if not ch["cover"]:
-                    r = c.execute("SELECT fc.file_id FROM file_characters fc JOIN files f ON f.id=fc.file_id WHERE fc.character_id=? AND fc.state IN ('auto','confirmed')"
-                                  " AND f.missing=0 ORDER BY fc.state='confirmed' DESC, f.shot DESC LIMIT 1", (ch["id"],)).fetchone()
-                    latest = r[0] if r else None
+                latest = [r[0] for r in c.execute(
+                    "SELECT fc.file_id FROM file_characters fc JOIN files f ON f.id=fc.file_id WHERE fc.character_id=? AND fc.state IN ('auto','confirmed')"
+                    " AND f.missing=0 ORDER BY fc.state='confirmed' DESC, f.shot DESC LIMIT 4", (ch["id"],))]
+                cover = ch["cover"] or (latest[0] if latest else None)
                 n, review = counts.get(ch["id"], (0, 0))
-                rows.append({"id": ch["id"], "name": ch["name"], "aliases": ch["aliases"], "cover": ch["cover"], "who": ch["who"], "n": n or 0,
-                             "review": review or 0, "latest": latest, "picture": bool((json.loads(ch["shared"] or "{}") or {}).get("image"))})
+                rows.append({"id": ch["id"], "name": ch["name"], "aliases": ch["aliases"], "cover": cover, "who": ch["who"], "n": n or 0,
+                             "review": review or 0, "more": [i for i in latest if i != cover][:3], "picture": bool((json.loads(ch["shared"] or "{}") or {}).get("image"))})
             sugg = chars.suggestions(c)
         out = []
         for r in rows:
             d = dict(r)
             d["aliases"] = json.loads(d["aliases"] or "[]")
-            d["cover"] = d["cover"] or d.pop("latest")
-            d.pop("latest", None)
             out.append(d)
         return {"characters": out, "review": sum(d["review"] for d in out), "suggestions": sugg}
 
@@ -1124,16 +1121,19 @@ class Library:
                     "SELECT artist_id, site, COUNT(*) n FROM files WHERE artist_id IS NOT NULL AND missing=0 AND site IS NOT NULL"
                     " GROUP BY artist_id, site ORDER BY n DESC"):
                 sites.setdefault(aid, []).append(site)
-            latest = dict(c.execute("SELECT artist_id, id FROM (SELECT artist_id, id, ROW_NUMBER() OVER (PARTITION BY artist_id ORDER BY shot DESC, id DESC) k"
-                                    " FROM files WHERE artist_id IS NOT NULL AND missing=0) WHERE k=1").fetchall())
+            latest: dict[int, list] = {}
+            for aid, fid in c.execute("SELECT artist_id, id FROM (SELECT artist_id, id, ROW_NUMBER() OVER (PARTITION BY artist_id ORDER BY shot DESC, id DESC) k"
+                                      " FROM files WHERE artist_id IS NOT NULL AND missing=0) WHERE k<=4 ORDER BY k"):
+                latest.setdefault(aid, []).append(fid)
             out = []
             for a in c.execute("SELECT id, name, aliases, links, cover, auto FROM artists ORDER BY name COLLATE NOCASE").fetchall():
                 n = counts.get(a["id"], 0)
                 if not n and a["auto"]:
                     continue  # the Gallery's own, with its pictures in the Trash only
-                cover = a["cover"] or latest.get(a["id"])
+                new = latest.get(a["id"], [])
+                cover = a["cover"] or (new[0] if new else None)
                 out.append({"id": a["id"], "name": a["name"], "aliases": json.loads(a["aliases"] or "[]"), "links": json.loads(a["links"] or "[]"),
-                            "cover": cover, "n": n, "sites": [credits.SITES.get(s, s) for s in sites.get(a["id"], [])[:3]]})
+                            "cover": cover, "more": [i for i in new if i != cover][:3], "n": n, "sites": [credits.SITES.get(s, s) for s in sites.get(a["id"], [])[:3]]})
         return {"artists": out}
 
     def artist(self, aid: int) -> dict | None:

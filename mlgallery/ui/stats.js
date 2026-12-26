@@ -2,9 +2,10 @@
 // opens the library filtered to the files behind it.
 
 import { api, baseName, cantLoad, dayLabel, fmtNum, fmtSize, h, lib, plural, stacks, store, toast, who } from "./util.js";
+import { preview, thumb } from "./characters.js";
 
 // photos and illustrations: files over time, one series (no model families)
-const asFiles = (mw) => ({ by: mw.by, series: [{ name: "Files", color: "#b3a68f", n: mw.series.reduce((a, s) => a + s.n, 0) }],
+const asFiles = (mw) => ({ by: mw.by, series: [{ name: "Files", color: "#d07f4f", n: mw.series.reduce((a, s) => a + s.n, 0) }],
   points: mw.points.map((p) => ({ at: p.at, Files: Object.entries(p).reduce((a, [k, v]) => (k === "at" ? a : a + v), 0) })) });
 
 const RANGES = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"], ["all", "All time"]];
@@ -39,9 +40,12 @@ const quote = (v) => (/[\s"]/.test(v) ? `"${v.replaceAll('"', "")}"` : v);
 export async function renderStats(root, { open }) {
   const me = ++gen;
   root.setAttribute("aria-busy", "true");
-  let data;
+  let data, rated;
+  const room = Math.max(4, Math.min(16, Math.floor(((root.closest(".stats")?.clientWidth || 1100) - 38) / 134)));  // (one row of them, as wide as the page is)
+  const best = { key: "rating", value: ">=4" };
   try {
-    data = await api(`/stats?days=${range === "all" ? 0 : range}${only() ? `&parts=${only().join(",")}` : ""}`);
+    [data, rated] = await Promise.all([api(`/stats?days=${range === "all" ? 0 : range}${only() ? `&parts=${only().join(",")}` : ""}`),
+      api(`/files?limit=${room}&q=${encodeURIComponent([best, ...sinceChip(), ...partChips()].map((c) => `${c.key}:${c.value}`).join(" "))}`).catch(() => ({ items: [] }))]);
   } catch (e) {
     if (me === gen) cantLoad(root, e, () => renderStats(root, { open }));  // (not for a range since changed)
     return;
@@ -71,6 +75,9 @@ export async function renderStats(root, { open }) {
     data.totals.n ? null : h("p.st-empty", {}, only() ? `No ${chosen().map((p) => PARTS.find((x) => x[1] === p)[2].toLowerCase()).join(" or ")} in this time range.`
       : range === "all" ? "Nothing indexed yet: add a folder to see statistics." : "Nothing made in this time range."),
     kpis(data),
+    data.totals.n && rated.items.length ? h("section.c-latest", { "aria-label": "Rated best" },
+      h("div.st-card-head", {}, h("h2", {}, "Rated best"), h("span", {}, "4 or 5 stars, the newest first"), h("button.link", { type: "button", onclick: () => go(best) }, "Show all")),
+      h("div.c-files", {}, rated.items.map((f) => h("button.c-file", { type: "button", title: f.name, onclick: () => preview(f) }, thumb(f.id, f.name))))) : null,
     data.totals.n && data.made_with.series.length ? (ai ? timeline(data.made_with, go, {
       title: "Made with, over time", sub: "by the model family each file was made with", caption: "Files made over time, by model family" })
       : timeline(asFiles(data.made_with), go, { title: "Over time", sub: shows("photo") ? "by the day each was taken (else modified)" : "how many files", caption: "Files over time" })) : null,
@@ -120,7 +127,8 @@ function bars(rows, { kind, label, extra, onclick, empty, fill: fillColor, value
   if (!rows || !rows.length) return h("p.st-none", {}, empty || "Nothing yet.");
   const max = Math.max(...rows.map(value), 1);
   return h("ol.bars." + kind, {}, rows.map((r) => h("li", {},
-    h("button.bar-row", { type: "button", title: onclick ? `Show these files` : null, onclick: onclick ? () => onclick(r) : null, disabled: !onclick },
+    h("button.bar-row" + (r.cover ? ".pic" : ""), { type: "button", title: onclick ? `Show these files` : null, onclick: onclick ? () => onclick(r) : null, disabled: !onclick },
+      r.cover ? h("span.bar-pic", { "aria-hidden": "true" }, thumb(r.cover)) : null,  // (the newest of its files)
       h("span.bar-label", {}, label(r)),
       extra && extra(r) ? h("span.bar-extra", {}, extra(r)) : null,
       h("span.bar-n", {}, fmt(r)),
@@ -176,7 +184,7 @@ function timeline(mw, go, { title, sub, caption, full = false, strip = false, fm
   const pts = fill(mw);
   const val = (p, s) => p[s.name] || 0;
   const sum = (p) => series.reduce((t, s) => t + val(p, s), 0);
-  const nice = full ? 100 : niceMax(Math.max(...pts.map(sum), 1));
+  const nice = full ? 100 : niceMax(Math.max(...pts.map(sum), 2));
   const tip = h("div.tl-tip", { role: "status", hidden: true });
   const swatch = (s) => h("i.sw", { style: { background: s.color } });
   const cols = pts.map((p) => {

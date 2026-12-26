@@ -94,6 +94,20 @@ def fake_ml(tmp_path, models):
     return data
 
 
+def test_a_picture_for_each_row(lib, media):
+    library_over_days(lib, media, n=12, days=10)
+    o = stats.overview(lib, None)
+    with lib.db.read() as c:
+        newest = {r[0]: r[1] for r in c.execute("SELECT u.name, f.shot FROM uses u JOIN files f ON f.id=u.file_id WHERE f.missing=0 ORDER BY f.shot")}
+        shot = dict(c.execute("SELECT id, shot FROM files").fetchall())
+        having = {(r[0], r[1]) for r in c.execute("SELECT name, file_id FROM uses")}
+        last = c.execute("SELECT MAX(shot) FROM files").fetchone()[0]
+    assert o["checkpoints"] and o["loras"]
+    for r in o["checkpoints"] + o["loras"]:  # (the newest file made with it)
+        assert (r["name"], r["cover"]) in having and shot[r["cover"]] == newest[r["name"]]
+    assert [shot[f["cover"]] for f in o["folders"]] == [last]
+
+
 def test_model_librarian_library_and_never_used(lib, media, tmp_path, monkeypatch):
     library_over_days(lib, media, n=8)
     data = fake_ml(tmp_path, ["checkpoints/SDXL/sample_xl_base.safetensors", "checkpoints/never_used_ckpt.safetensors",

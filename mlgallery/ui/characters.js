@@ -11,7 +11,7 @@ const KIND_HELP = {
 
 // ---------------------------------------------------------------- shared bits
 // a picture, or (no confirmed file yet) its picture in Model Librarian's list, or the name's first letter on a quiet tint
-function thumb(id, alt = "", picture = null) {
+export function thumb(id, alt = "", picture = null) {
   const none = () => h("div.c-thumb.none", { "aria-hidden": "true" }, h("span.c-initial", {}, initial(alt)));
   if (!id && !picture) return none();
   const img = h("img", { src: id ? media("thumb", id) : picture, alt, loading: "lazy", decoding: "async" });
@@ -52,6 +52,7 @@ export async function renderCharacters(root, ctx) {
   const grid = h("div.c-grid");
   const cards = data.characters.map((c) => h("button.c-card", { type: "button", "data-id": c.id, onclick: () => ctx.show("character", c.id) },
     thumb(c.cover, c.name, c.picture ? listPicture(c.id) : null),
+    c.more?.length ? h("span.c-strip", { "aria-hidden": "true" }, c.more.map((id) => thumb(id))) : null,
     h("span.c-name", {}, c.name, mixedWho() ? h("span.c-who", {}, c.who === "person" ? "Person" : "Character") : null),
     h("span.c-n", {}, plural(c.n, "file")),
     c.review ? h("span.c-review", { title: "Waiting for a yes or no" }, `${c.review} to review`) : null));
@@ -83,7 +84,7 @@ export async function renderCharacter(root, id, ctx, again = null) {
   let c, queue, recent;
   try {
     [c, queue] = await Promise.all([api(`/characters/${id}`), api(`/characters/review?character=${id}`)]);
-    recent = await api(`/files?limit=24&q=${encodeURIComponent(`character:"${c.name.replaceAll('"', "")}"`)}`);
+    recent = await api(`/files?limit=16&q=${encodeURIComponent(`character:"${c.name.replaceAll('"', "")}"`)}`);
   } catch (e) {
     if (e.status !== 404) return cantLoad(root, e, () => renderCharacter(root, id, ctx, again), { stale: again?.done });
     toast(e.message, true);
@@ -117,6 +118,10 @@ export async function renderCharacter(root, id, ctx, again = null) {
             ctx.refresh();
             ctx.gone("characters");
           } }, "Delete")))),
+    recent.items.length ? h("section.c-latest", { "aria-label": "Latest" },
+      h("div.st-card-head", {}, h("h2", {}, "Latest"), h("span", {}, "Right-click a picture to use it as the portrait"), h("button.link", { type: "button", onclick: filter }, `All ${c.n.toLocaleString()}`)),
+      h("div.c-files", {}, recent.items.map((f) => h("button.c-file", { type: "button", title: f.name, onclick: () => preview(f),
+        oncontextmenu: (e) => { e.preventDefault(); setCover(c, f.id, ctx, () => renderCharacter(root, id, ctx)); } }, thumb(f.id, f.name))))) : null,
     c.who !== "person" ? promptCard(c) : null,
     stacks([
       h("section.st-card", { "aria-label": "How they're recognised" },
@@ -143,16 +148,13 @@ export async function renderCharacter(root, id, ctx, again = null) {
         c.models.length ? h("ol.bars.ckpt", {}, c.models.map((m) => h("li", {}, h("button.bar-row", { type: "button", onclick: () => ctx.open([{ key: "character", value: c.name }, { key: "model", value: m.name }]) },
           h("span.bar-label", {}, m.family ? h("span.fam", { style: { color: m.color, borderColor: m.color + "88" } }, m.family.toUpperCase()) : null, m.name), h("span.bar-n", {}, m.n.toLocaleString()),
           h("span.bar-track", { "aria-hidden": "true" }, h("span.bar-fill", { style: { width: `${(m.n / c.models[0].n) * 100}%`, background: m.color || null } }))))))
-          : h("p.st-none", {}, "No checkpoint recorded in its files."),
-        c.timeline.length > 1 ? h("div.c-months", { "aria-label": "Files per month" }, months(c.timeline)) : null)]),
+          : h("p.st-none", {}, "No checkpoint recorded in its files.")),
+      c.timeline.length > 1 ? h("section.st-card", { "aria-label": "Over time" },
+        h("div.st-card-head", {}, h("h2", {}, "Over time"), h("span", {}, "Files per month")),
+        h("div.c-months", {}, months(c.timeline))) : null]),
     queue.items.length ? h("section.st-card", { "aria-label": "To review" },
       h("div.st-card-head", {}, h("h2", {}, "To review (", count(queue.counts?.[id] ?? queue.items.length), ")"), h("span", {}, `Is ${c.name} in these? Y for yes, N for no`)),
       reviewGrid(queue.items, ctx, () => renderCharacter(root, id, ctx, {}), { single: true })) : null,
-    recent.items.length ? h("section.st-card", { "aria-label": "Latest" },
-      h("div.st-card-head", {}, h("h2", {}, "Latest"), h("button.link", { type: "button", onclick: filter }, `All ${c.n.toLocaleString()}`)),
-      h("div.c-files", {}, recent.items.map((f) => h("button.c-file", { type: "button", title: f.name, onclick: () => preview(f),
-        oncontextmenu: (e) => { e.preventDefault(); setCover(c, f.id, ctx, () => renderCharacter(root, id, ctx)); } }, thumb(f.id, f.name)))),
-      h("p.st-none", {}, "Right-click a picture to use it as the portrait.")) : null,
   ].filter(Boolean));
   settle(root, again);
 }
@@ -214,7 +216,7 @@ function promptCard(c) {
         h("span", {}, "What Character Select writes in ComfyUI, shared with Model Librarian",
           /^https:\/\//i.test(src.url || "") ? [" · ", h("a", { href: src.url, target: "_blank", rel: "noreferrer" }, `from ${src.site || "a"} post${src.post ? ` #${src.post}` : ""}`)] : null)),
       sh.sync_error ? h("p.form-err", { role: "status" }, `Not in step with Model Librarian right now: ${sh.sync_error}`) : null,
-      h("div.pt-fields", {}, field("Booru tag", (sh.tag || "").replace(/_/g, " "), "tag", "aurelia (lighthouse tales)"), field("Series", sh.series || "", "series", "Lighthouse Tales")),
+      h("div.pt-cols", {}, h("div.pt-col", {}, ...[h("div.pt-fields", {}, field("Booru tag", (sh.tag || "").replace(/_/g, " "), "tag", "aurelia (lighthouse tales)"), field("Series", sh.series || "", "series", "Lighthouse Tales")),
       h("div.pt-group", {}, h("h3", {}, "Appearance"), tagRow("Appearance", sh.appearance || [], (s) => s.appearance || [], (s, v) => ({ appearance: v }), "appearance")),
       ...Object.keys(outfits).map((name) => h("div.pt-group", {},
         h("h3", {}, h("span", {}, `Outfit · ${name}`),
@@ -235,9 +237,8 @@ function promptCard(c) {
         if (!name) return;
         if (outfits[name]) return toast(`There's already an outfit called ${name}.`, true);
         save((s) => ({ outfits: { ...outfitsOf(s), [name]: [] } }), `outfit:${name}`);
-      } }, icon("plus"), "Outfit")),
-      sh.ml ? loraGroup() : null,
-      learnGroup(outfits),
+      } }, icon("plus"), "Outfit"))]),
+        h("div.pt-col", {}, sh.ml ? loraGroup() : null, learnGroup(outfits))),
       sh.ml ? null : h("p.st-none", {}, "Model Librarian's folder isn't found (Settings, Model Librarian): these stay here until it is."),
     ].filter(Boolean));
     const back = focus || was?.key;
@@ -327,7 +328,7 @@ async function setCover(c, fileId, ctx, done) {
   } catch (e) { toast(e.message, true); }
 }
 
-function months(tl) {
+export function months(tl) {
   const max = Math.max(...tl.map((m) => m.n), 1);
   const shown = tl.slice(-18), every = Math.ceil(shown.length / 8);
   return shown.map((m, i) => {
@@ -616,8 +617,8 @@ function reviewGrid(items, ctx, after, { single = false, answered = null } = {})
       h("button.r-thumb", { type: "button", title: "Look closer", onclick: () => preview(it, { answer: (v) => decide(it, card, v) }) }, thumb(it.file_id, it.name)),
       single ? null : h("div.r-q", {}, h("span.r-who", {}, it.character)),
       h("div.r-acts", {},
-        h("button.btn.small.yes", { type: "button", title: it.character, onclick: () => decide(it, card, "confirm") }, h("kbd", {}, "Y"), h("span.btn-l", {}, it.character)),
-        h("button.btn.small.no", { type: "button", title: `Not ${it.character}`, onclick: () => decide(it, card, "reject") }, h("kbd", {}, "N"), h("span.btn-l", {}, `Not ${it.character}`)))].filter(Boolean));
+        h("button.btn.small.yes", { type: "button", title: it.character, onclick: () => decide(it, card, "confirm") }, h("kbd", {}, "Y"), h("span.btn-l", {}, single ? "Yes" : it.character)),
+        h("button.btn.small.no", { type: "button", title: `Not ${it.character}`, onclick: () => decide(it, card, "reject") }, h("kbd", {}, "N"), h("span.btn-l", {}, single ? "No" : `Not ${it.character}`)))].filter(Boolean));
     card.addEventListener("keydown", (e) => {
       const k = e.key.toLowerCase();
       if (k === "y") { e.preventDefault(); decide(it, card, "confirm"); }

@@ -130,6 +130,7 @@ def test_who_made_each_and_the_artists_list(lib, media):
     assert artist_of(lib, "plain.png")["artist"] is None
     listed = lib.artists()["artists"]
     assert [(a["name"], a["n"]) for a in listed] == [("Mika", 3)] and listed[0]["sites"] == ["Danbooru"]
+    assert len({listed[0]["cover"], *listed[0]["more"]}) == 3  # (their latest pictures, the one on the card not twice)
     assert lib.files(q='artist:mika')["total"] == 3 and lib.files(q="site:pixiv")["total"] == 1
     assert lib.files(q="has:artist")["total"] == 3 and lib.files(q="no:artist")["total"] == 2 and lib.files(q="has:source")["total"] == 2
     page = lib.artist(listed[0]["id"])

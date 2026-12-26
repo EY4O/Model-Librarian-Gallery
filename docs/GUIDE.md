@@ -23,7 +23,7 @@ Everything Model Librarian Gallery does, in detail. New here? Start with the [RE
 ## What made it
 
 - 🧬 **What made it** — the prompt, settings, checkpoint, LoRAs with their strengths and the ComfyUI workflow of every image and video (ComfyUI, A1111 / Forge, NovelAI, InvokeAI and more), read by Model Librarian's own readers. With Model Librarian, each checkpoint and LoRA is ticked when it's in your models folder or marked **Missing** (click it to look for it on CivitAI), and **Get it with Model Librarian** opens the picture's recipe in ComfyUI's Model Librarian to download what's missing.
-- 🏷️ **Tags** — every tag with how many pictures have it, in a page of its own: rename one, merge several into one, or delete them, in every picture at once, with Undo. Tags written two ways (`soft_light`, `Soft Light`) are pointed out to merge. Smart albums, smart folders and characters that look for a renamed tag follow it; a tag that came with a picture stays renamed when the picture is read again.
+- 🏷️ **Tags** — every tag with some of its pictures and how many have it, in a page of its own (**Pictures**, or **List** for more of them at once): rename one, merge several into one, or delete them, in every picture at once, with Undo. Tags written two ways (`soft_light`, `Soft Light`) are pointed out to merge. Smart albums, smart folders and characters that look for a renamed tag follow it; a tag that came with a picture stays renamed when the picture is read again.
 - 📊 **Statistics** — what you made with over time (by model family, in Model Librarian's colours), the colours you make most, your most used checkpoints, LoRAs, prompt parts and settings, and the models you have but never use; in a library for more than one kind, for AI generations, photos or illustrations, or any of them together.
 - 🎨 **Colour sets** — each picture's main colours as swatches, like Eagle's: hover for the value and share, click to copy it or find every picture with that colour (`color:#140d17`, `color:red`).
 
@@ -143,7 +143,7 @@ A character is a name, aliases, and rules: a **LoRA** (any version or strength) 
 
 ## Statistics and model families
 
-Statistics count the files made in a range (7 days to all time): what they were made with over time, by model family (Illustrious, Qwen, Flux, ...), your top checkpoints, LoRAs with their average strength, prompt parts, samplers, schedulers, steps, CFG and sizes, and storage per folder and drive. A model's family comes from where Model Librarian's organizer filed it (including folders of your own), the CivitAI base model next to it, or its name. With Model Librarian's library found, **Never used** lists the models no file was made with. Every bar opens those files.
+Statistics count the files made in a range (7 days to all time): what they were made with over time, by model family (Illustrious, Qwen, Flux, ...), your top checkpoints, LoRAs with their average strength, prompt parts, samplers, schedulers, steps, CFG and sizes, and storage per folder and drive. The newest picture of each checkpoint, LoRA, character and folder is beside its bar, and the range's pictures you rated 4 or 5 are in a row at the top. A model's family comes from where Model Librarian's organizer filed it (including folders of your own), the CivitAI base model next to it, or its name. With Model Librarian's library found, **Never used** lists the models no file was made with. Every bar opens those files.
 
 ## Phone and tablet
 

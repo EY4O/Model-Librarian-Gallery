@@ -2,17 +2,9 @@
 // (the file, its name, where it was downloaded from, an Artists\<name> folder) or typed by you; another name of theirs
 // (a handle on another site) makes two into one.
 
-import { api, ask, cantLoad, cardKeys, emptyArt, h, icon, initial, media, menu, modal, plural, stacks, toast } from "./util.js";
-import { preview } from "./characters.js";
+import { api, ask, cantLoad, cardKeys, emptyArt, h, icon, menu, modal, plural, stacks, toast } from "./util.js";
+import { months, preview, thumb } from "./characters.js";
 import { done } from "./organize.js";
-
-function thumb(id, alt = "") {
-  const none = () => h("div.c-thumb.none", { "aria-hidden": "true" }, h("span.c-initial", {}, initial(alt)));
-  if (!id) return none();
-  const img = h("img", { src: media("thumb", id), alt, loading: "lazy", decoding: "async" });
-  img.onerror = () => img.replaceWith(none());
-  return h("div.c-thumb", {}, img);
-}
 
 // a page of theirs (or a picture's source), in your web browser
 export async function openLink(url) {
@@ -34,6 +26,7 @@ export async function renderArtists(root, ctx) {
     grid.replaceChildren(...list.map((a) => h("button.c-card", { type: "button", "data-id": a.id, onclick: () => ctx.show("artist", a.id),
       oncontextmenu: (e) => { e.preventDefault(); artistMenu(e, a, data.artists, ctx, () => renderArtists(root, ctx)); } },
       thumb(a.cover, a.name),
+      a.more?.length ? h("span.c-strip", { "aria-hidden": "true" }, a.more.map((id) => thumb(id))) : null,
       h("span.c-name", {}, a.name),
       h("span.c-n", {}, plural(a.n, "picture")),
       a.sites.length ? h("span.a-sites", {}, a.sites.join(" · ")) : null)));
@@ -105,7 +98,7 @@ export async function renderArtist(root, id, ctx) {
   let a, recent;
   try {
     a = await api(`/artists/${id}`);
-    recent = await api(`/files?limit=24&q=${encodeURIComponent(`artist:"${a.name.replaceAll('"', "")}"`)}`);
+    recent = await api(`/files?limit=16&q=${encodeURIComponent(`artist:"${a.name.replaceAll('"', "")}"`)}`);
   } catch (e) {
     if (e.status !== 404) return cantLoad(root, e, () => renderArtist(root, id, ctx));
     toast(e.message, true);
@@ -128,6 +121,17 @@ export async function renderArtist(root, id, ctx) {
           h("button.btn.primary", { type: "button", onclick: () => filter(), disabled: !a.n }, icon("grid"), "Show all pictures"),
           h("button.btn", { type: "button", onclick: () => editArtist(a, ctx) }, "Edit"),
           h("button.btn.danger.c-del", { type: "button", onclick: async () => { if (await deleteArtist(a)) ctx.gone("artists"); } }, "Delete")))),
+    recent.items.length ? h("section.c-latest", { "aria-label": "Latest" },
+      h("div.st-card-head", {}, h("h2", {}, "Latest"), h("span", {}, "Right-click a picture to show it for them on the list"), h("button.link", { type: "button", onclick: () => filter() }, `All ${a.n.toLocaleString()}`)),
+      h("div.c-files", {}, recent.items.map((f) => h("button.c-file", { type: "button", title: f.name, onclick: () => preview(f),
+        oncontextmenu: async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/artists/${a.id}`, { method: "POST", body: { cover: f.id } });
+            toast(`That's ${a.name}'s picture on the list now.`);
+            renderArtist(root, id, ctx);
+          } catch (ex) { toast(ex.message, true); }
+        } }, thumb(f.id, f.name))))) : null,
     stacks([
       h("section.st-card", { "aria-label": "Where they're from" },
         h("div.st-card-head", {}, h("h2", {}, "Where they're from"), h("span", {}, "The sites their pictures came from")),
@@ -139,19 +143,10 @@ export async function renderArtist(root, id, ctx) {
         h("div.st-card-head", {}, h("h2", {}, "Where they're kept"), h("span", {}, "New downloads of theirs are filed in the first")),
         a.folders.length ? h("ol.a-folders", {}, a.folders.map((f) => h("li", {}, h("span.a-path", { title: f.path }, f.path), h("span.bar-n", {}, f.n.toLocaleString()))))
           : h("p.st-none", {}, "None of their pictures is in a library folder that's reachable now.")),
+      a.timeline.length > 1 ? h("section.st-card", { "aria-label": "Over time" },
+        h("div.st-card-head", {}, h("h2", {}, "Over time"), h("span", {}, "Pictures per month")),
+        h("div.c-months", {}, months(a.timeline))) : null,
     ]),
-    recent.items.length ? h("section.st-card", { "aria-label": "Latest" },
-      h("div.st-card-head", {}, h("h2", {}, "Latest"), h("button.link", { type: "button", onclick: () => filter() }, `All ${a.n.toLocaleString()}`)),
-      h("div.c-files", {}, recent.items.map((f) => h("button.c-file", { type: "button", title: f.name, onclick: () => preview(f),
-        oncontextmenu: async (e) => {
-          e.preventDefault();
-          try {
-            await api(`/artists/${a.id}`, { method: "POST", body: { cover: f.id } });
-            toast(`That's ${a.name}'s picture on the list now.`);
-            renderArtist(root, id, ctx);
-          } catch (ex) { toast(ex.message, true); }
-        } }, thumb(f.id, f.name)))),
-      h("p.st-none", {}, "Right-click a picture to show it for them on the list.")) : null,
   ].filter(Boolean));
 }
 

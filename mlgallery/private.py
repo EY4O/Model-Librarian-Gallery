@@ -124,8 +124,8 @@ def _views(c) -> None:
             frm += " LEFT JOIN temp.restacked r ON r.file_id=t.file_id"
             shown = ["t.file_id", "COALESCE(r.top, t.top) AS top", "COALESCE(r.n, t.n) AS n"]
             where.append("COALESCE(r.n, t.n) > 1")
-        elif t == "uses":
-            shown.append("t.rowid AS rowid")  # (the order they were read in)
+        elif t in ("uses", "file_tags"):
+            shown.append("t.rowid AS rowid")  # (the order they were read in, or tagged in)
         c.execute(f"CREATE TEMP VIEW {t} AS SELECT {', '.join(shown)} FROM {frm}" + (f" WHERE {' AND '.join(where)}" if where else ""))
 
 
