@@ -79,6 +79,7 @@ def test_same_reads_whole_only_where_it_must(tmp_path):
     b.write_bytes(b"x" * 65536 + b"2" * 1000)
     assert scan.fingerprint(str(a), 66536) == scan.fingerprint(str(b), 66536) and not scan.same(str(a), str(b))
     b.write_bytes(a.read_bytes())
+    os.utime(b, (1, 1))  # (written again within one tick of the clock, it would be taken for what it was)
     assert scan.same(str(a), str(b)) and not scan.same(str(a), str(tmp_path / "gone.jpg"))
     assert scan.doubtful("x.tif", 10**6) and not scan.doubtful("x.png", 10**6) and not scan.doubtful("x.tif", 1000)
 

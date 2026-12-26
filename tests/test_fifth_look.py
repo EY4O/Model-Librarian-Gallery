@@ -10,7 +10,7 @@ import pytest
 
 from conftest import image
 from mlgallery import __main__ as app
-from mlgallery import backups, scan
+from mlgallery import backups, mllink, scan
 from mlgallery.library import Library
 from test_scan import add, files, scan_now
 from test_third_look import rating
@@ -63,6 +63,7 @@ def test_yes_puts_the_backup_back(lib, media, monkeypatch, damage):
         lib_.db.close()
         raise Opened
     monkeypatch.setattr(app.libraries, "prepare", opened)
+    monkeypatch.setattr(mllink, "SEARCH", mllink.SEARCH)  # (--data turns it off: on again for the tests after this one)
     with pytest.raises(Opened):
         app.main(["--data", lib.data_dir, "--browser"])
     assert len(asked) == 1 and got == [(4,)]
