@@ -227,9 +227,9 @@ function timeline(mw, go, { title, sub, caption, full = false, strip = false, fm
   return box;
 }
 
-function niceMax(v) {
+export function niceMax(v) {
   const p = 10 ** Math.floor(Math.log10(v));
-  return [1, 2, 3, 4, 5, 6, 8, 10].map((m) => m * p).find((m) => m >= v) || v; // halves stay whole numbers
+  return [1, 2, 3, 4, 5, 6, 8, 10].map((m) => m * p).find((m) => m >= v && m % 2 === 0); // (even: its half, in the middle, is a whole number)
 }
 
 function short(day, by) {

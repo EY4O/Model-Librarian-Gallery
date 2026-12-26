@@ -75,6 +75,13 @@ def test_the_picture_goes_in_and_the_workflow_says_so():
     assert p["1"]["inputs"]["image"] == "x/new.png" and p["2"]["inputs"]["image"] == "mask.png [input]" and new != 41
     assert w["nodes"][0]["widgets_values"] == ["x/new.png", "image"] and w["nodes"][1]["widgets_values"] == [new, "randomize", 4]
     assert UPSCALE["1"]["inputs"]["image"] == "old one.png" and SEEN["nodes"][1]["widgets_values"][0] == 41  # (theirs untouched)
+    named = {"nodes": [{**SEEN["nodes"][0], "widgets_values_named": {"image": "old one.png", "upload": "image"}},  # (as ComfyUI 0.49 saves it)
+                       {**SEEN["nodes"][1], "widgets_values_named": {"seed": 41, "control_after_generate": "randomize", "steps": 41}}]}
+    p, w = runs.prepare({"prompt": UPSCALE, "workflow": named}, "1", "x/new.png", rnd=random.Random(1))
+    assert w["nodes"][0]["widgets_values"][0] == "x/new.png" and w["nodes"][0]["widgets_values_named"] == {"image": "x/new.png", "upload": "image"}
+    assert w["nodes"][1]["widgets_values"][0] == new and w["nodes"][1]["widgets_values_named"] == {"seed": new, "control_after_generate": "randomize", "steps": 41}
+    assert named["nodes"][1]["widgets_values_named"]["seed"] == 41
+    assert "widgets_values_named" not in runs.prepare({"prompt": UPSCALE, "workflow": SEEN}, "1", "x/new.png")[1]["nodes"][0]
     p, w = runs.prepare({"prompt": UPSCALE}, "2", "m.png", "same")
     assert p["3"]["inputs"]["seed"] == 41 and p["2"]["inputs"]["image"] == "m.png" and w is None
     with pytest.raises(comfy.ComfyError):

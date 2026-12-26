@@ -437,6 +437,8 @@ def test_statistics_screen(server):
             await e.wait(f"document.querySelector('.kpi .v').textContent === '{o['totals']['n']:,}'")
             assert await e.js("document.querySelectorAll('.tl-col').length") >= 1
             await e.wait("document.querySelector('.bars.ckpt .bar-pic img')?.naturalWidth > 0")  # a picture made with each
+            tops = await e.js("import('/ui/stats.js').then(m => [2, 3, 5, 6, 9, 11, 47, 120, 250].map(m.niceMax))")
+            assert tops == [2, 4, 6, 6, 10, 20, 50, 200, 300]  # (the middle of the scale is half of it, whole: 5 said 3)
             assert "wasn't found" in await e.js("document.querySelector('.st-stacks').textContent")  # no Model Librarian in the tests
             assert "null" not in await e.js("document.getElementById('stats').textContent")
             # a checkpoint's row opens the library filtered to it

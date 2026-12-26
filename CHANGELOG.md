@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.45.1** — Fixes: a picture made with Run through a workflow opens in ComfyUI 0.49 with the picture and seed it was made with, not the ones from before; and the middle of the scale in Statistics' chart is right (it said 3 for 2.5).
 - **1.45.0** — Your pictures in the pages beyond the grid: on every tag, character and artist, beside each model in Statistics, and the ones you rated best in a row at its top. Charts in colour, and Settings easier to read. Fixes: a tag list longer than the window was cut off, and the list of sections in Settings didn't follow as you scrolled.
 - **1.44.1** — Fixes for Private and tags. A Private folder renamed in Explorer stays Private when it has new pictures in it too; what you do while it's hidden can be undone; emptying the Trash and starting a review again leave Private pictures as they are. Renaming tags takes accents, characters' rules and searches with words in quotes into account.
 - **1.44.0** — **Private**: keep a folder, an album or a tag out of sight until you ask for it, in the grid, search, Statistics, History and on your phone. Ctrl+Shift+P shows it and hides it again. It's out of sight, not encrypted: the files stay where they are.

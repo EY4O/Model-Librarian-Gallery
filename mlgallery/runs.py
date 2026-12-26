@@ -78,11 +78,18 @@ def workflows(db, budget: float = SECONDS) -> dict:
     return {"workflows": list(seen.values())[:SHOWN], "looked": looked, "all": looked == len(rows)}
 
 
-def _swap(workflow, nid: str, was, now) -> None:
-    """The same change in the workflow as you see it, so that a picture made by it opens in ComfyUI as it was made."""
+def _swap(workflow, nid: str, key: str, was, now) -> None:
+    """The same change in the workflow as you see it, so that a picture made by it opens in ComfyUI as it was made. ComfyUI
+    0.49 saves a node's settings by name too (widgets_values_named) and opens those: changed where they're there."""
     for n in workflow.get("nodes") or [] if isinstance(workflow, dict) else ():
-        if isinstance(n, dict) and str(n.get("id")) == nid and isinstance(n.get("widgets_values"), list):
-            n["widgets_values"] = [now if type(v) is type(was) and v == was else v for v in n["widgets_values"]]
+        if not isinstance(n, dict) or str(n.get("id")) != nid:
+            continue
+        for where in ("widgets_values", "widgets_values_named"):
+            v = n.get(where)
+            if isinstance(v, list):
+                n[where] = [now if type(x) is type(was) and x == was else x for x in v]
+            elif isinstance(v, dict) and type(v.get(key)) is type(was) and v[key] == was:
+                v[key] = now
 
 
 def prepare(got: dict, node: str, image: str, seeds: str = "new", rnd=None) -> tuple[dict, dict | None]:
@@ -93,12 +100,12 @@ def prepare(got: dict, node: str, image: str, seeds: str = "new", rnd=None) -> t
         raise comfy.ComfyError("That workflow doesn't load a picture there.")
     inputs = prompt[node]["inputs"]
     inputs["image"] = image
-    _swap(workflow, node, at["image"], image)
+    _swap(workflow, node, "image", at["image"], image)
     if seeds == "new":
         rnd = rnd or random.SystemRandom()
         for nid, key, v in comfy.seed_inputs(prompt):
             prompt[nid]["inputs"][key] = new = rnd.randint(0, comfy.SEED_MAX)
-            _swap(workflow, nid, v, new)
+            _swap(workflow, nid, key, v, new)
     return prompt, workflow
 
 
