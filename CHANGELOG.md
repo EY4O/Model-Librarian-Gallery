@@ -2,6 +2,7 @@
 
 The full notes are on the [release pages](https://github.com/EY4O/Model-Librarian-Gallery/releases). A version with no page of its own went out in the next one that has one, and versions before 1.1.3 came before the Gallery had releases.
 
+- **1.43.1** — Fixes: when the index is damaged or missing the Gallery opens and asks about a backup (it didn't start), and putting one back works; ratings stay with their pictures when one is deleted and the rest renumbered while the Gallery is open, and when several are replaced by better versions.
 - **1.43.0** — **Run through a workflow**: pick up to 50 pictures and queue them all in ComfyUI through a workflow you've used that starts from a picture (an upscale, an image to video).
 - **1.42.0** — Copy and paste: Ctrl+C copies the selected files for Explorer, a chat or ComfyUI, **Copy as an image** copies one without how it was made, and Ctrl+V pastes files or a copied picture into the folder that's open.
 - **1.41.0** — A Tags page: every tag with how many pictures have it, to rename, merge or delete in all of them at once, with Undo. Tags written two ways (soft_light, Soft Light) are pointed out.

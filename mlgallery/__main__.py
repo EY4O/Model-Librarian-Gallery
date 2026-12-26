@@ -28,9 +28,14 @@ from .server import serve
 _Instance = libraries.Lock  # one Gallery per data folder
 
 
+def _box() -> bool:
+    """Is a message box how you hear of it? (Under pythonw, as the Gallery's launcher starts it, there's no stderr at all.)"""
+    return os.name == "nt" and not (sys.stderr and sys.stderr.isatty())
+
+
 def _message(text: str) -> None:
     print(text, file=sys.stderr)
-    if os.name == "nt" and not sys.stderr.isatty():
+    if _box():
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x40)
@@ -41,7 +46,7 @@ def _message(text: str) -> None:
 def _ask(text: str) -> bool:
     """A yes or no before there's a window."""
     print(text, file=sys.stderr)
-    if os.name == "nt" and not sys.stderr.isatty():
+    if _box():
         try:
             import ctypes
             return ctypes.windll.user32.MessageBoxW(None, text, APP_NAME, 0x4 | 0x30) == 6  # (Yes and No, the warning sign)
@@ -214,18 +219,16 @@ def main(argv=None) -> int:
             return 1
         except Exception as ex:  # (a damaged index, a full disk: it said nothing at all, and no window came)
             log.oops("Opening the library", ex)
-            if isinstance(ex, sqlite3.DatabaseError) and not isinstance(ex, sqlite3.OperationalError) and not offered:
-                offered = True
-                said = log.said(ex)
-                ex = None  # (it holds the file open)
-                if _offer_backup(data, "damaged"):
-                    continue
-            else:
-                said = log.said(ex)
-            _message(f"{APP_NAME} couldn't open this library: {said}."
-                     + (f" What happened is in {log.path()}." if log.path() else ""))
-            lock.release()
-            return 1
+            said, damaged = log.said(ex), isinstance(ex, sqlite3.DatabaseError) and not isinstance(ex, sqlite3.OperationalError)
+        # (out of the except: while it's being handled, the error holds the connection that failed, and that the file)
+        if damaged and not offered:
+            offered = True
+            if _offer_backup(data, "damaged"):
+                continue
+        _message(f"{APP_NAME} couldn't open this library: {said}."
+                 + (f" What happened is in {log.path()}." if log.path() else ""))
+        lock.release()
+        return 1
     lib.note = pick["note"]
     try:
         libraries.prepare(lib)  # opened from another drive letter or place: its folders follow it

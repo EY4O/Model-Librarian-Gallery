@@ -35,9 +35,10 @@ def listing(data: str) -> list[str]:
         return []
 
 
-def _open(path: str) -> sqlite3.Connection:
+def _open(path: str, live: bool = False) -> sqlite3.Connection:
+    """To read only. A backup is read as a file nobody writes to, so nothing is left beside it; live: the index in use."""
     p = os.path.abspath(path).replace(os.sep, "/")
-    c = sqlite3.connect("file:///" + urllib.parse.quote(p.lstrip("/"), safe="/:") + "?mode=ro", uri=True) if not p.startswith("//") else sqlite3.connect(path)
+    c = sqlite3.connect("file:///" + urllib.parse.quote(p.lstrip("/"), safe="/:") + ("?mode=ro" if live else "?immutable=1"), uri=True) if not p.startswith("//") else sqlite3.connect(path)
     return c
 
 
@@ -53,20 +54,37 @@ def said(path: str) -> int:
         return 0
 
 
-def sound(path: str) -> bool:
-    """Can all of it be read, and is it an index?"""
+def sound(path: str, live: bool = False) -> bool | None:
+    """Can all of it be read, and is it an index? None: it can't be told just now (it's locked, its drive is away)."""
     try:
-        c = _open(path)
+        c = _open(path, live)
         try:
             return c.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok" and c.execute("SELECT 1 FROM sqlite_master WHERE name='files'").fetchone() is not None
         finally:
             c.close()
+    except sqlite3.OperationalError:
+        return None
     except (sqlite3.Error, TypeError):
         return False
 
 
+def _leavings(data: str) -> None:
+    """The empty -wal and the -shm that looking at a backup left beside it (until 1.43.1)."""
+    for p in listing(data):
+        try:
+            if os.path.exists(p + "-wal"):
+                if os.path.getsize(p + "-wal"):
+                    continue
+                os.remove(p + "-wal")
+            if os.path.exists(p + "-shm"):
+                os.remove(p + "-shm")
+        except OSError:
+            pass
+
+
 def prune(data: str, keep: int) -> None:
     """Drop the ones before the last `keep`, but not the fullest of them if the newest has far less of yours in it."""
+    _leavings(data)
     there = listing(data)
     due = there[:-keep]
     if not due:
@@ -95,7 +113,8 @@ def unmark(data: str) -> None:
 
 def wrong(data: str) -> str | None:
     """What's the matter with the index before it's opened: "missing" (there are backups of it), "damaged" (the daily check said so)."""
-    if not os.path.exists(os.path.join(data, "library.db")):
+    db = os.path.join(data, "library.db")
+    if not os.path.exists(db) or not os.path.getsize(db):  # (an empty file would open as a new library)
         return "missing" if listing(data) else None
     return "damaged" if os.path.exists(os.path.join(data, MARK)) else None
 
@@ -124,14 +143,19 @@ def restore(data: str, path: str) -> str | None:
     part = db + ".part"
     shutil.copyfile(path, part)
     gc.collect()  # (a connection that failed to open may still hold the file)
-    kept = None
-    if os.path.exists(db):
-        stamp = time.strftime("%Y-%m-%d-%H%M%S")
-        kept = os.path.join(data, f"library-damaged-{stamp}.db")
-        os.replace(db, kept)
-    for end in ("-wal", "-shm"):  # (the old one's unwritten changes: not to be read into this one)
-        if os.path.exists(db + end):
-            os.replace(db + end, (kept or os.path.join(data, "library-damaged.db")) + end)
-    os.replace(part, db)
+    kept, done = os.path.join(data, f"library-damaged-{time.strftime('%Y-%m-%d-%H%M%S')}.db"), []
+    had = os.path.exists(db)
+    try:
+        for end in ("-wal", "-shm", ""):  # (with the old one's unwritten changes: not to be read into this one)
+            if os.path.exists(db + end):
+                os.replace(db + end, kept + end)
+                done.append(end)
+        os.replace(part, db)
+    except OSError:  # (another program has one of them open: all as it was, never an empty library)
+        for end in reversed(done):
+            os.replace(kept + end, db + end)
+        os.remove(part)
+        raise
+    kept = kept if had else None
     unmark(data)
     return kept

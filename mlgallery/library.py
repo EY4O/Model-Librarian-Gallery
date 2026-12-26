@@ -1653,6 +1653,8 @@ class Library:
         if os.path.exists(today) and not force:
             return None
         tmp, src = today + ".part", None
+        if os.path.exists(tmp):  # (left by a power cut: written over, it could look damaged)
+            os.remove(tmp)
         try:
             src = self.db.connect()
             dst = sqlite3.connect(tmp)
@@ -1669,9 +1671,12 @@ class Library:
         finally:
             if src:
                 src.close()
-        if not backups.sound(tmp):
+        ok = backups.sound(tmp)
+        if not ok:
             if os.path.exists(tmp):
                 fileops.remove(tmp)
+            if ok is None or backups.sound(self.db.path, live=True) is not False:  # (the copy came out wrong; the index is well, as far as can be told)
+                raise RuntimeError("today's backup couldn't be made or checked: it's tried again later")
             backups.mark(self.data_dir)
             self.note = "This library's index is damaged: part of it can't be read. Close the Gallery and open it again, and it offers to put back the last good backup."
             raise RuntimeError("the index is damaged, so no backup was made of it (the earlier ones are kept)")
