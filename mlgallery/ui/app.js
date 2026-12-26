@@ -535,6 +535,29 @@ async function copyInRun(entries, loose, f, rel) {
   org.done(r, `Copied ${plural(ids.length, "file")} into ${into}${notes ? `; ${notes}` : ""}.`);
 }
 
+// Ctrl+V: files copied in Explorer, or a picture copied anywhere (a browser, a chat, a screenshot), into the folder that's open
+document.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length || e.defaultPrevented || !$("viewer").hidden || isPage() || e.target.closest?.("input, textarea, [contenteditable]") || document.querySelector("dialog[open], .preview, .menu, .swipe, .cmp")) return;
+  e.preventDefault();
+  const f = shownFolder();
+  if (!f) return toast("To paste pictures, open the folder in the sidebar that they should go into.");
+  // (a picture that isn't a file yet: they're all called image.png, and made just now)
+  if (files.length === 1 && files[0].name === "image.png" && Date.now() - files[0].lastModified < 5000) {
+    const d = new Date(), two = (n) => String(n).padStart(2, "0");
+    const name = `Pasted ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())}.png`;
+    copyInRun([], [new File(files, name, { type: files[0].type, lastModified: files[0].lastModified })], f, state.sub || "");
+  } else copyIn(e.clipboardData, f, state.sub || "");
+});
+
+// Ctrl+C: the files, for Explorer, a chat or ComfyUI; or one picture as an image, for a picture editor
+async function copyOut(sel, as = "files") {
+  try {
+    const r = await api("/copy", { method: "POST", body: { selection: sel, as } });
+    toast(as === "image" ? "Copied as an image, without how it was made." : `Copied ${plural(r.n, "file")}: paste ${r.n === 1 ? "it" : "them"} where you like.`);
+  } catch (e) { toast(e.message, true); }
+}
+
 let dragging = null;  // the album being dragged in the sidebar (its name), to drop into another or on Albums for the top
 const canDrop = (target) => dragging && !sameName(target, dragging) && !inside(target, dragging) && !sameName(parentName(dragging), target);
 
@@ -1460,6 +1483,8 @@ function tileMenu(e, item) {
     canCompare() ? { label: "Compare", icon: "grid", hint: "C", onclick: compareSelected } : null,
     one && item.meta === 1 ? { label: "Open in ComfyUI", icon: "play", onclick: () => openInComfy(item) } : null,
     one ? { label: "Show in Explorer", icon: "explorer", onclick: () => reveal(item) } : null,
+    lastStatus?.clipboard ? { label: "Copy", icon: "copy", hint: "Ctrl+C", onclick: () => copyOut(sel) } : null,
+    one && lastStatus?.clipboard && item.kind !== "video" ? { label: "Copy as an image", icon: "copy", onclick: () => copyOut(sel, "image") } : null,
     one && state.view !== "trash" ? { label: "Find similar", icon: "search", hint: "S", onclick: () => findSimilar(item) } : null,
     one && item.model ? { label: "More like this", icon: "filter", onclick: () => look([["model", item.model], ...(item.lora ? [["lora", item.lora]] : [])]) } : null,
     one && item.meta === 1 ? { label: "Same seed", icon: "filter", onclick: async () => {
@@ -2121,6 +2146,8 @@ function renderDetails(info) {
     h("div.row", {},
       h("button.btn", { type: "button", onclick: () => reveal(info) }, icon("explorer"), "Show in Explorer"),
       h("button.btn", { type: "button", onclick: () => copyText(info.path, "Path copied") }, icon("copy"), "Copy path"),
+      lastStatus?.clipboard && state.view !== "trash" ? h("button.btn", { type: "button", title: "The file itself, to paste in Explorer, a chat or ComfyUI (Ctrl+C)", onclick: () => copyOut([info.id]) }, icon("copy"), "Copy file") : null,
+      lastStatus?.clipboard && state.view !== "trash" && info.kind !== "video" ? h("button.btn", { type: "button", title: "What it shows, without how it was made, to paste in a picture editor", onclick: () => copyOut([info.id], "image") }, icon("copy"), "Copy as an image") : null,
       state.view === "trash" ? h("button.btn", { type: "button", onclick: () => org.restoreFiles([info.id]) }, icon("restore"), "Put back")
         : h("button.btn", { type: "button", onclick: () => org.moveDialog([info.id], 1, state.folders, { at: info.folder_id }) }, icon("move"), "Move…"),
       state.view === "trash" ? null : h("button.btn", { type: "button", title: "Move to the Trash (Delete)", onclick: () => deleteViewing() }, icon("trash"), "Delete"))));
@@ -3182,7 +3209,7 @@ $("v-details").onclick = () => setDetails($("viewer").classList.contains("no-det
 function showHelp() {
   if (document.querySelector("dialog.help")) return;
   const keys = [["Grid", [["← → ↑ ↓", "move between files"], ["Enter or Space", "open"], ["Ctrl+click, Shift+click", "select"], ["Ctrl+A", "select everything in view"],
-    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+Z", "undo the last change"], ["Alt+←", "back to where you were"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
+    ["C", "compare the 2 – 8 selected"], ["S", "find pictures that look like it"], ["Delete", "move to the Trash"], ["Ctrl+C", "copy the files, to paste anywhere"], ["Ctrl+V", "paste pictures into the open folder"], ["Ctrl+Z", "undo the last change"], ["Alt+←", "back to where you were"], ["/ or Ctrl+F", "search"], ["Ctrl+B", "hide or show the sidebar"],
     ["Ctrl+1, 2, 3", "compact, comfortable, large tiles"], ["Shift+F10", "a file's menu (or right-click)"]]],
     ["Folders, albums, characters", [["Arrows, Home, End", "move between them"], ["A letter, or a few", "to a name that starts so"], ["Enter", "open"], ["F2", "rename a folder or an album"], ["Delete", "delete it (an album's files stay)"], ["Shift+F10", "its menu"]]],
     ["Viewer", [["← →", "previous, next"], ["1 – 5, 0", "rate (again: clear)"], ["F", "favourite"], ["↑", "pick, then the next"], ["↓ or X", "reject, then the next"], ["U", "clear the pick or reject"], ["S", "find similar"], [", .", "a video: a frame back, on"], ["Shift+S", "a video: save this frame"], ["P", "slideshow (right-click its button: the pace)"], ["I", "details panel"], ["Delete", "move to the Trash"], ["Esc", "back"]]],
@@ -3249,6 +3276,12 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !inField) {
     e.preventDefault();
     undoHere();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "c" && !inField && !inSide && state.view !== "trash" && !String(getSelection())) {
+    const at = e.target.closest?.(".tile") ? itemAt(Number(e.target.closest(".tile").dataset.i)) : null;
+    const sel = !$("viewer").hidden ? shown && [shown.id] : isPage() ? null : selCount() ? selection() : at && [at.id];
+    if (sel) { e.preventDefault(); copyOut(sel); }
     return;
   }
   if (e.key === "ArrowLeft" && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey) {

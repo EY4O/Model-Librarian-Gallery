@@ -307,6 +307,9 @@ def main(argv=None) -> int:
     hooks = {}  # the server alone has no window to close, so it can't switch libraries or restart
     if not args.server:
         hooks.update(quit=quit_app, relaunch=relaunch)
+        from . import clip
+        if clip.available():
+            hooks.update(clipboard=clip.put)
     if not (args.browser or args.server):
         hooks.update(pick_folder=pick_folder)
         if os.name == "nt":

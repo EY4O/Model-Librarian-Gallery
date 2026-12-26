@@ -1,6 +1,7 @@
 """The Tags page (tags.py, ui/tags.js): rename, merge and delete a tag in every picture that has it, with Undo."""
 import asyncio
 import json
+import urllib.error
 
 import pytest
 
@@ -117,6 +118,10 @@ def test_the_page(server):  # noqa: F811
     ids = {i["name"]: i["id"] for i in api("/files?limit=50")["items"]}
     for n, t in (("p00", ["sunset", "Soft Light"]), ("p01", ["sunset"]), ("p02", ["soft_light", "wip"])):
         api(f"/file/{ids[n + '.png']}/tags", {"add": t})
+    for body, status in (({"names": ["nobody"], "to": "x"}, 409), ({"names": ["wip"], "to": 5}, 400)):  # (said, not a server error)
+        with pytest.raises(urllib.error.HTTPError) as ex:
+            api("/tags/change", body)
+        assert ex.value.code == status and json.load(ex.value)["error"]
     ROWS = "[...document.querySelectorAll('.tg-list li')].map(l => l.dataset.tag + ' ' + l.querySelector('.tg-n').innerText).join('|')"
 
     async def go():

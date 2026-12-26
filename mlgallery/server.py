@@ -45,6 +45,7 @@ EXPORT = web.AppKey("export", object)  # the export running (export.Job), one at
 IMPORT = web.AppKey("import", object)  # the import from a card running (cardimport.Job), one at a time
 REMOTE = web.AppKey("remote", dict)        # Phone and tablet: {runner: the server's, for its sites to join; sites: those listening; mode, ts, https...}
 WHO = web.RequestKey("tailnet", dict) if hasattr(web, "RequestKey") else "tailnet"  # a device over Tailscale: its account and name
+CLIP = web.AppKey("clipboard", object)    # clip.put: what the Windows clipboard gets; None where the Gallery isn't on your desktop
 DRAG = web.AppKey("drag_files", object)   # the window's own file drag (out to Explorer, the desktop, ComfyUI); None in a browser
 TRAY = web.AppKey("tray", object)          # the window's tray icon: shown again as Settings change (None: no window, or not Windows)
 
@@ -53,7 +54,7 @@ def _err(msg: str, status: int = 400) -> web.Response:
     return web.json_response({"error": msg}, status=status)
 
 
-def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=None, relaunch=None, tray=None, drag_files=None) -> web.Application:
+def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=None, relaunch=None, tray=None, drag_files=None, clipboard=None) -> web.Application:
     """The aiohttp application. `pick_folder()`: the window's folder dialog, when there is one; `quit()` closes the
     Gallery and `relaunch(args)` starts another one (switching libraries, Restart now), when it can."""
     token = token or secrets.token_urlsafe(24)
@@ -70,6 +71,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     app.on_cleanup.append(_remote_cleanup)
     app[TRAY] = tray
     app[DRAG] = drag_files
+    app[CLIP] = clipboard
     app.on_startup.append(_start_daily)
     app.on_cleanup.append(_stop_daily)
     r = app.router
@@ -223,6 +225,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/settings", settings_set)
     r.add_post("/api/watching", watching)
     r.add_post("/api/drag", drag_out)
+    r.add_post("/api/copy", copy_out)
     r.add_get("/api/thumb/{id}", thumb)
     r.add_get("/api/file/{id}", original)
     r.add_get("/sw.js", service_worker)
@@ -781,6 +784,7 @@ async def status(request):
     st["paused"] = _lib(request).watcher.paused  # (from the tray)
     from . import cardimport
     st["cards"] = [c["drive"] for c in await asyncio.to_thread(cardimport.cards)]  # (a camera card put in: offered for importing)
+    st["clipboard"] = bool(request.app[CLIP])
     st["native_drag"] = bool(request.app[DRAG])  # (the window can drag files out: in a browser, it can't)
     return web.json_response(st)
 
@@ -838,6 +842,45 @@ async def drag_out(request):
         log.oops("Dragging out of the window", ex)
         return _err(f"The window couldn't start the drag: {ex}", 409)
     return web.json_response({"effect": effect, "n": len(paths)})
+
+
+COPY_MOST = 5000
+
+
+async def copy_out(request):
+    """{selection, as: "files" | "image"}: those files on the Windows clipboard, or the one picture as an image. -> {n}"""
+    from . import clip, scan
+    fn = request.app[CLIP]
+    if not fn:
+        return _err("Copying pictures works in the Gallery on your own PC.", 501)
+    lib, b = _lib(request), await _body(request)
+    ids = await _ids(request, b)
+    if len(ids) > COPY_MOST:
+        return _err(f"That's {len(ids):,} files: up to {COPY_MOST:,} can be copied at once. Export… takes as many as you like.", 422)
+
+    def go():
+        with lib.db.read() as c:
+            off = {r[0] for r in c.execute("SELECT f.id FROM files f JOIN folders d ON d.id=f.folder_id WHERE d.online=0")}
+        paths = [p for p in (lib.file_path(i) for i in ids if i not in off) if p and os.path.isfile(p)]
+        if not paths:
+            raise FileNotFoundError
+        if b.get("as") == "image":
+            if scan.kind_of(paths[0]) != "image":
+                raise ValueError("Only a picture can be copied as an image: copy the file instead.")
+            paths = paths[:1]
+            fn(clip.as_image(paths[0]))
+        else:
+            fn(clip.as_files(paths))
+        return len(paths)
+    try:
+        n = await asyncio.to_thread(go)
+    except FileNotFoundError:
+        return _err("Those files aren't reachable right now.", 404)
+    except ValueError as ex:
+        return _err(str(ex), 422)
+    except (OSError, MemoryError) as ex:
+        return _err(f"It couldn't be copied: {ex or 'not enough memory'}.", 409)
+    return web.json_response({"n": n})
 
 
 async def pick(request):
@@ -1142,7 +1185,7 @@ async def tags_all(request):
 
 async def tags_change(request):
     """{names, to}: those tags renamed or merged into `to`, or deleted (no `to`), in every picture."""
-    from . import tags
+    from . import fileops, tags
     b = await _body(request)
     to = b.get("to")
     if to is not None and not isinstance(to, str):
@@ -2565,9 +2608,9 @@ async def original(request):
     return inuse.Sent(path, headers={"Cache-Control": "no-cache"})  # ranges supported: videos seek
 
 
-async def serve(lib: Library, port: int = 0, token: str | None = None, pick_folder=None, quit=None, relaunch=None, tray=None, drag_files=None):
+async def serve(lib: Library, port: int = 0, token: str | None = None, pick_folder=None, quit=None, relaunch=None, tray=None, drag_files=None, clipboard=None):
     """Start serving on 127.0.0.1 -> (runner, port, token)."""
-    app = make_app(lib, token, pick_folder=pick_folder, quit=quit, relaunch=relaunch, tray=tray, drag_files=drag_files)
+    app = make_app(lib, token, pick_folder=pick_folder, quit=quit, relaunch=relaunch, tray=tray, drag_files=drag_files, clipboard=clipboard)
     runner = web.AppRunner(app, access_log=None, max_line_size=65536)  # (a long search, in an alphabet that takes nine letters for one)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)
