@@ -205,6 +205,14 @@ def _relocate(db, fid: int, folder: int, rel: str, recredit: bool = True) -> boo
     return True
 
 
+def _sidecars(db, group: list[tuple], wait) -> list:
+    """The .xmp files of one picture just moved go with it (xmp.go_with) -> [], for the next one."""
+    if group:
+        from . import xmp
+        xmp.go_with(db, group, wait)
+    return []
+
+
 def record(c, kind: str, summary: str, data) -> int:
     return c.execute("INSERT INTO ops (at, kind, summary, data, hidden) VALUES (?,?,?,?,?)", (time.time(), kind, summary, json.dumps(data), int(asked_away()))).lastrowid
 
@@ -305,12 +313,15 @@ def move(db, ids, dest_folder: int, sub: str = "") -> dict:
     done, failed = [], []
     wait = inuse.Patience()
     moved: dict[int, dict] = {}  # photos (and files) moved, by id: a Live Photo's video goes only after its photo
+    group: list[tuple] = []  # the last picture (with its video): its sidecars go after both
     with db.read() as c:
         roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
     for it in plan["items"]:
         photo = it.get("with")
         if photo is not None and photo not in moved:
             continue  # its photo didn't move: neither does it
+        if photo is None:
+            group = _sidecars(db, group, wait)
         src, dst = _full(roots[it["from_folder"]], it["from_rel"]), _full(roots[it["to_folder"]], it["to_rel"])
         try:
             _move_file(src, dst, wait)
@@ -325,12 +336,15 @@ def move(db, ids, dest_folder: int, sub: str = "") -> dict:
                     _move_file(_full(roots[p["to_folder"]], p["to_rel"]), _full(roots[p["from_folder"]], p["from_rel"]))
                     _relocate(db, p["id"], p["from_folder"], p["from_rel"])
                     done.remove(p)
+                    group = []
                 except (OSError, OpError):
                     pass  # it stays moved, on its own
             continue
         done.append(it)
+        group.append((it["id"], src, dst))
         if photo is None:
             moved[it["id"]] = it
+    _sidecars(db, group, wait)
     op = None
     if done:
         with db.write() as c:
@@ -389,6 +403,7 @@ def trash(db, ids) -> dict:
                         there.append(m)  # it stays in the Trash, on its own
                 failed.append({"id": r["id"], "error": inuse.why(ex)})
                 continue
+            _sidecars(db, [(m["id"], _full(r["root"], m["rel"]), _full(r["root"], m["trash_rel"])) for m in moved], wait)
             moved.sort(key=lambda m: m["id"] != r["id"])  # the photo first: putting it back (Undo) brings its video with it
             there.extend(moved)
             shown += 1
@@ -436,9 +451,20 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
         pairs = _with_motion(c, [r for r in (_row(c, int(i)) for i in list(ids)[:MAX_ITEMS]) if r and r["missing"] == 2])
     names: dict[int, str] = {}  # the name each photo is put back under, for its Live Photo video
     video_of = {photo: r for r, photo in pairs if photo is not None}
+    group: list[tuple] = []  # (the last picture, with its video: its sidecars come after both)
+    left: list[tuple] = []
+
+    def last() -> None:
+        _sidecars(db, group, wait)
+        for at in left:
+            _tidy_trash(*at)
+        group.clear()
+        left.clear()
     for r, photo in pairs:
         if r["missing"] != 2 or (photo is not None and photo not in names):
             continue
+        if photo is None:
+            last()
         src = _full(r["root"], r["trash_rel"])
         rel = r["rel"]
         if photo is not None:
@@ -469,9 +495,11 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
             continue
         done.append({"id": r["id"], "folder": r["folder_id"], "rel": rel, "trash_rel": r["trash_rel"]})
         names[r["id"]] = rel.split("/")[-1]
-        _tidy_trash(r["root"], r["trash_rel"])
+        group.append((r["id"], src, dst))
+        left.append((r["root"], r["trash_rel"]))
         if len(done) % 200 == 0:
             _mark_restored(db, done[-200:])
+    last()
     _mark_restored(db, done[len(done) - len(done) % 200:])
     op = None
     shown = sum(1 for r, photo in pairs if photo is None and r["id"] in names)
@@ -487,7 +515,7 @@ def restore(db, ids, *, as_op: bool = True) -> dict:
 def empty(db, ids=None) -> dict:
     """Send Trash files (these, or all of them) to the Windows Recycle Bin. Not undoable here: restore them from the Recycle Bin.
     Emptying all of it also sends the originals kept for undoing edits (each folder's .mlg-trash/edits) there."""
-    from . import private
+    from . import log, private, xmp
     wait = inuse.Patience()
     with db.read() as c:
         if ids is None:
@@ -502,9 +530,15 @@ def empty(db, ids=None) -> dict:
             failed.append({"id": r["id"], "error": f"{r['root']} isn't connected"})
             continue
         try:
+            sides = xmp.beside(p)
             if os.path.exists(p):
                 inuse.recycle(p, wait)
             gone.append(r["id"])
+            for s in sides:  # (they came to the Trash with it)
+                try:
+                    inuse.recycle(s, wait)
+                except OSError as ex:
+                    log.oops("Sending a sidecar to the Recycle Bin", ex)
             _tidy_trash(r["root"], r["trash_rel"])
         except OSError as ex:
             failed.append({"id": r["id"], "error": inuse.why(ex)})
@@ -634,6 +668,7 @@ def undo(db, op_id: int) -> dict:
         with db.read() as c:
             roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
         back, failed, wait = 0, [], inuse.Patience()
+        groups: dict[int, list] = {}  # each picture put back, with its Live Photo's video
         for it in [i for i in reversed(data) if "with" not in i] + [i for i in reversed(data) if "with" in i]:
             if "with" in it and it["with"] in failed:
                 continue  # its photo couldn't go back: it stays with it
@@ -659,7 +694,10 @@ def undo(db, op_id: int) -> dict:
                 _move_file(dst, src)
                 failed.append(it["id"])
                 continue
+            groups.setdefault(it.get("with", it["id"]), []).append((it["id"], src, dst))
             back += 1
+        for group in groups.values():
+            _sidecars(db, group, wait)
         result = {"undone": back, "failed": failed}
     elif kind == "trash":
         result = put_back(db, data, op["id"])

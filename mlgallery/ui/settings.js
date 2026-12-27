@@ -150,7 +150,7 @@ export async function renderSettings(root, ctx) {
       h("p.note.set-lede", {}, "Lightroom, Bridge, digiKam and darktable keep ratings and keywords in a small .xmp file beside each picture. Bring in from sidecars takes the rating, tags and note from those for the files that have none here yet (it only reads them)."),
       field("Write sidecars", h("label.check", { for: "set-xmp" }, h("input", { type: "checkbox", id: "set-xmp", checked: !!s.settings.xmp_sidecars,
         onchange: (e) => save({ xmp_sidecars: e.target.checked }, "Sidecar setting") }), " Write ratings, tags, notes and characters beside each file"),
-        "As name.ext.xmp, kept up to date as you change them, moved with the file, and taken to the Recycle Bin with it. A sidecar another program wrote is added to, never replaced. Turned off, the sidecars stay where they are.")),
+        "As name.ext.xmp, kept up to date as you change them. A sidecar another program wrote is added to, never replaced. Turned off, the sidecars stay. On or off, a picture's sidecars go with it when you move, rename or delete it here.")),
     h("section.st-card.set", { "aria-label": "The Gallery's data" },
       h("div.st-card-head", {}, h("h2", {}, "The Gallery's data")),
       field("Data folder", h("div.row", {}, h("code", {}, s.data_dir), h("button.btn.small", { type: "button", onclick: () => api("/open-data", { method: "POST" }).catch((e) => toast(e.message, true)) }, "Open")),

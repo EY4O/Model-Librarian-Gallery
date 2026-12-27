@@ -77,9 +77,9 @@ def test_every_rename_goes_that_way():
 def test_a_file_renamed_only_in_capitals(lib, tmp_path, elsewhere):
     a, b, fa, fb, ids = setup(lib, tmp_path)
     it = {"id": ids["f0.png"], "folder": fa, "from_rel": "f0.png", "to_rel": "F0.png"}
-    assert rename._move(lib.db, it, inuse.Patience())
+    assert rename._move(lib.db, it, inuse.Patience(), [])
     assert "F0.png" in os.listdir(a) and "f0.png" not in os.listdir(a) and lib.info(ids["f0.png"])["name"] == "F0.png"
-    assert not rename._move(lib.db, {**it, "from_rel": "F0.png", "to_rel": "f1.png"}, inuse.Patience())  # (another file's)
+    assert not rename._move(lib.db, {**it, "from_rel": "F0.png", "to_rel": "f1.png"}, inuse.Patience(), [])  # (another file's)
 
 
 def test_two_names_planned_that_differ_only_in_capitals(tmp_path, elsewhere):

@@ -114,7 +114,8 @@ def plan(db, ids, pattern: str, start: int = 1) -> dict:
             "preview": [{"from": it["from_rel"].split("/")[-1], "to": it["to_rel"].split("/")[-1]} for it in shown[:8]]}
 
 
-def _move(db, it: dict, wait: inuse.Patience, back: bool = False) -> bool:
+def _move(db, it: dict, wait: inuse.Patience, group: list, back: bool = False) -> bool:
+    """group: the files moved so far whose sidecars are still to follow (one picture and its Live Photo's video)."""
     src_rel, dst_rel = (it["to_rel"], it["from_rel"]) if back else (it["from_rel"], it["to_rel"])
     with db.read() as c:
         root = c.execute("SELECT path FROM folders WHERE id=?", (it["folder"],)).fetchone()
@@ -131,6 +132,7 @@ def _move(db, it: dict, wait: inuse.Patience, back: bool = False) -> bool:
     if not fileops._relocate(db, it["id"], it["folder"], dst_rel, recredit=False):
         wait(moves.rename, dst, src)
         return False
+    group.append((it["id"], src, dst))
     return True
 
 
@@ -139,21 +141,25 @@ def apply(db, ids, pattern: str, start: int = 1) -> dict:
     p = plan(db, ids, pattern, start)
     if not p["count"]:
         raise fileops.OpError("Nothing to rename: those names are what the pattern gives already." if p["same"] else "Nothing to rename.")
-    done, failed, ok_photos, wait = [], [], set(), inuse.Patience()
+    done, failed, ok_photos, wait, group = [], [], set(), inuse.Patience(), []
     for it in p["items"]:
         if "with" in it and it["with"] not in ok_photos:
             continue  # its photo kept its name: so does it
-        if _move(db, it, wait):
+        if "with" not in it:
+            group = fileops._sidecars(db, group, wait)
+        if _move(db, it, wait, group):
             done.append(it)
             if "with" not in it:
                 ok_photos.add(it["id"])
         elif "with" in it:  # its video couldn't follow: the photo goes back, so the two stay a pair
             photo = next(d for d in done if d["id"] == it["with"])
-            if _move(db, photo, wait, back=True):
+            if _move(db, photo, wait, [], back=True):
                 done.remove(photo)
+                group = []
             failed.append(it["with"])
         else:
             failed.append(it["id"])
+    fileops._sidecars(db, group, wait)
     op = None
     if done:
         with db.write() as c:
@@ -167,14 +173,16 @@ def apply(db, ids, pattern: str, start: int = 1) -> dict:
 
 @whole
 def undo(db, data) -> dict:
-    back, failed, wait = 0, [], inuse.Patience()
+    back, failed, wait, group = 0, [], inuse.Patience(), []
     for it in reversed(data):
         with db.read() as c:
             cur = c.execute("SELECT folder_id, rel FROM files WHERE id=?", (it["id"],)).fetchone()
         if cur and cur["folder_id"] == it["folder"] and cur["rel"] == it["from_rel"]:
             back += "with" not in it  # back already (an earlier try that undid part of it)
-        elif _move(db, it, wait, back=True):
+        elif _move(db, it, wait, group, back=True):
             back += "with" not in it
         else:
             failed.append(it["id"])
+        if "with" not in it:  # (a Live Photo's video comes before it here)
+            group = fileops._sidecars(db, group, wait)
     return {"undone": back, "failed": failed}

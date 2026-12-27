@@ -101,7 +101,7 @@ def test_written_moved_and_gone(lib, made, tmp_path, monkeypatch):
     drain(lib)
     fileops.empty(lib.db, None)
     drain(lib)
-    assert sorted(binned) == ["f0.png", "f0.png.xmp", "f2.png"]  # (theirs stays where it was)
+    assert sorted(binned) == ["f0.png", "f0.png.xmp", "f2.png", "f2.png.xmp"]  # (theirs too: it went to the Trash with it)
     # turned off: the sidecars stay, nothing more is written
     bulk.apply(lib.db, [made["f1.png"]], "rate", 2)
     drain(lib)

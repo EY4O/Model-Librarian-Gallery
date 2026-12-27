@@ -273,8 +273,6 @@ def delete(db, fid: int, rel: str) -> dict:
         with db.write() as c:
             items = json.loads(c.execute("SELECT data FROM ops WHERE id=?", (t["op"],)).fetchone()[0])
             c.execute("DELETE FROM ops WHERE id=?", (t["op"],))
-        from . import xmp
-        xmp.go_along(db, items)
     full = fileops._full(d["path"], rel)
     watch.expect([full])
     removed, kept = [], 0

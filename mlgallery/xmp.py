@@ -11,9 +11,10 @@
 - A sidecar another program wrote (darktable keeps its edits in one), or wrote into since, is added to, never replaced:
   your rating and note here take the place of its own, your tags join its keywords, and the rest stays. What the Gallery
   put in (xmp_written.wrote) is all it ever takes out again. The same goes for one the Gallery wrote that this index
-  knows nothing of (from another PC, or an index since lost): its marks stay until you bring them in. One the Gallery wrote alone moves with its file (moved,
-  renamed, to the Trash), and goes to the Recycle Bin after it when the Trash is emptied; one it did not moves too, but
-  is never deleted.
+  knows nothing of (from another PC, or an index since lost): its marks stay until you bring them in.
+- Whoever wrote it, and whether they're on or not, a sidecar goes with its file when the Gallery moves or renames it, puts
+  it in the Trash or back (go_with), and to the Recycle Bin with it when the Trash is emptied. In its folder, one the
+  Gallery didn't write alone is never deleted.
 - Read back: "Bring in from sidecars" takes the rating, tags and note from "name.ext.xmp" or "name.xmp" for files
   that have none of their own yet (pictures rated in Lightroom, say).
 """
@@ -29,7 +30,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-from . import VERSION, log
+from . import VERSION, log, moves
 from .db import whole
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -43,6 +44,7 @@ PREFIXES = {"x": X, "rdf": RDF, "xmp": XMP, "dc": DC, "lr": LR, "mlg": MLG}
 OURS = {f"{{{XMP}}}Rating", f"{{{DC}}}subject", f"{{{DC}}}description", f"{{{LR}}}hierarchicalSubject"}  # (and every mlg:)
 META_KEY = "xmp_sidecars"  # in library_meta while they're on: the triggers note changes only then
 BATCH = 200
+_moving = threading.RLock()  # (a sidecar isn't written while it's going somewhere)
 
 
 def sidecar(path: str) -> str:
@@ -378,11 +380,12 @@ class Writer:
         done = []
         for k in range(len(todo)):
             fid, f, prev = todo[k]
-            taken = self._take_over(fid, prev)
-            if taken:  # (whose it was may come later in this batch)
-                prev, (whose, theirs) = taken
-                todo[k + 1:] = [(i, g, theirs if i == whose else p) for i, g, p in todo[k + 1:]]
-            done.append((fid, self._one(fid, f, prev)))
+            with _moving:
+                taken = self._take_over(fid, prev)
+                if taken:  # (whose it was may come later in this batch)
+                    prev, (whose, theirs) = taken
+                    todo[k + 1:] = [(i, g, theirs if i == whose else p) for i, g, p in todo[k + 1:]]
+                done.append((fid, self._one(fid, f, prev)))
         with self.db.write() as c:
             if gone:
                 c.executemany("DELETE FROM xmp_gone WHERE path=?", gone)
@@ -480,27 +483,48 @@ def _about_another(path: str, wrote: str | None) -> bool:
         return False
 
 
-def go_along(db, items: list[dict]) -> None:
-    """The Gallery's sidecars of files just put in the Trash ({id, folder, rel, trash_rel}) go there now, not when the writer
-    comes to them: the folder they were in is about to be removed, if it's empty."""
-    with db.read() as c:
-        if not c.execute("SELECT 1 FROM library_meta WHERE key=?", (META_KEY,)).fetchone():
-            return
-        roots = {r["id"]: r["path"] for r in c.execute("SELECT id, path FROM folders")}
-        written = {r["file_id"]: r["path"] for r in c.execute("SELECT file_id, path FROM xmp_written")}
+def beside(path: str, but=()) -> list[str]:
+    """The sidecars a file has: name.ext.xmp (darktable, digiKam, the Gallery), and Lightroom's name.xmp unless another file of
+    that name is there too (a RAW, say: it's that one's). but: names that don't count (the file's own, a Live Photo's video's)."""
+    out = [sidecar(path)] if os.path.isfile(sidecar(path)) else []
+    stem = os.path.splitext(path)[0] + ".xmp"
+    if os.path.isfile(stem) and not _of_that_name(path, but):
+        out.append(stem)
+    return out
+
+
+def _of_that_name(path: str, but=()) -> bool:
+    own = {os.path.normcase(p) for p in (path, *but)}
+    stem = os.path.normcase(os.path.splitext(os.path.basename(path))[0])
+    try:
+        with os.scandir(os.path.dirname(path)) as it:
+            return any(os.path.normcase(os.path.splitext(e.name)[0]) == stem and not e.name.lower().endswith(".xmp")
+                       and os.path.normcase(e.path) not in own for e in it)
+    except OSError:
+        return True
+
+
+def go_with(db, group: list[tuple[int, str, str]], wait) -> None:
+    """The sidecars of files the Gallery has just moved, renamed, put in the Trash or put back go with them, whoever wrote
+    them: group is one picture (and its Live Photo's video), as (id, where it was, where it is). Never over another one:
+    that one stays, and so does this. (What isn't there any more, or in use for long, stays too.)"""
+    news = [new for _, _, new in group]
     went = []
-    for it in items:
-        old, root = written.get(it["id"]), roots.get(it["folder"])
-        new = root and sidecar(os.path.join(root, *it["trash_rel"].split("/")))
-        if not new or old != sidecar(os.path.join(root, *it["rel"].split("/"))) or os.path.exists(new):
-            continue
-        try:
-            _follow(old, new)
-            went.append((new, it["id"], old))
-        except OSError:
-            continue  # (in use: the writer sees to it)
-    with db.write() as c:
-        c.executemany("UPDATE xmp_written SET path=? WHERE file_id=? AND path=?", went)
+    with _moving:
+        for fid, old, new in group:
+            for at in beside(old, news):  # (a name in news: another of these files, there since)
+                to = sidecar(new) if at == sidecar(old) else os.path.splitext(new)[0] + ".xmp"
+                if at == to or os.path.exists(to) and not moves.same_file(at, to) or at != sidecar(old) and _of_that_name(new, news):
+                    continue
+                try:
+                    wait(_follow, at, to)
+                except OSError as ex:
+                    log.oops("Moving a sidecar with its picture", ex)
+                    continue
+                went.append((to, fid, at))
+        if went:
+            with db.write() as c:
+                c.executemany("UPDATE xmp_written SET path=? WHERE file_id=? AND path=?", went)
 
 
 @whole
