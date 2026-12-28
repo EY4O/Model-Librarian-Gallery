@@ -287,6 +287,22 @@ export async function importDialog(folders, { drive = null, path: again = null }
 }
 
 // ---------------------------------------------------------------- tags and albums
+// what the dialogs below do, and the phone's lists (pick.js): each says what it did, with Undo
+export async function giveTags(selection, count, tags, add = true) {
+  const r = await api("/ops/bulk", { method: "POST", body: { selection, action: add ? "tag" : "untag", value: tags } });
+  done(r, r.count ? `${add ? "Tagged" : "Untagged"} ${plural(r.count, "file")}.`
+    : add ? (count === 1 ? "It's tagged so already." : "They're all tagged so already.") : `${count === 1 ? "It doesn't have" : "None of them has"} ${tags.length === 1 ? "that tag" : "those tags"}.`);
+}
+export async function giveAlbum(selection, count, name, add = true) {
+  const r = await api("/ops/bulk", { method: "POST", body: { selection, action: add ? "album" : "unalbum", value: name } });
+  done(r, r.count ? `${add ? "Added" : "Took"} ${plural(r.count, "file")} ${add ? "to" : "out of"} ${name}.`
+    : `${count === 1 ? "It" : add ? "They all" : "None of them"} ${add ? `${count === 1 ? "is" : "are"} in ${name} already` : `${count === 1 ? "isn't" : "is"} in ${name}`}.`);
+}
+export async function giveCharacter(selection, count, name) {
+  const r = await api("/ops/bulk", { method: "POST", body: { selection, action: "character", value: name } });
+  done(r, r.count ? `${plural(r.count, "file")} added to ${name}.` : `${count === 1 ? "It's" : "They're all"} ${name}'s already.`);
+}
+
 export function tagDialog(selection, count) {
   const input = h("input", { type: "text", placeholder: "dusk, coast", "aria-label": "Tags", autocomplete: "off" });
   const list = h("datalist", { id: "bulk-tags" });
@@ -301,9 +317,7 @@ export function tagDialog(selection, count) {
     submit: async () => {
       const tags = input.value.split(",").map((s) => s.trim()).filter(Boolean);
       if (!tags.length) throw new Error("Type a tag (several: separated by commas).");
-      const r = await api("/ops/bulk", { method: "POST", body: { selection, action: mode.value, value: tags } });
-      done(r, r.count ? `${mode.value === "tag" ? "Tagged" : "Untagged"} ${plural(r.count, "file")}.`
-        : mode.value === "tag" ? (count === 1 ? "It's tagged so already." : "They're all tagged so already.") : `${count === 1 ? "It doesn't have" : "None of them has"} ${tags.length === 1 ? "that tag" : "those tags"}.`);
+      await giveTags(selection, count, tags, mode.value === "tag");
     },
   });
 }
@@ -343,8 +357,7 @@ export function characterDialog(selection, count, { characters = [], label = "Ch
     submit: async () => {
       const name = input.value.trim();
       if (!name) throw new Error("Pick one, or type a new name.");
-      const r = await api("/ops/bulk", { method: "POST", body: { selection, action: "character", value: name } });
-      done(r, r.count ? `${plural(r.count, "file")} added to ${name}.` : `${count === 1 ? "It's" : "They're all"} ${name}'s already.`);
+      await giveCharacter(selection, count, name);
       onDone?.();
     },
   });
@@ -361,9 +374,7 @@ export async function albumDialog(selection, count, { remove = null } = {}) {
     submit: async () => {
       const name = input.value.trim();
       if (!name) throw new Error("Pick an album, or type a name for a new one.");
-      const r = await api("/ops/bulk", { method: "POST", body: { selection, action: mode.value, value: name } });
-      done(r, r.count ? `${mode.value === "album" ? "Added" : "Took"} ${plural(r.count, "file")} ${mode.value === "album" ? "to" : "out of"} ${name}.`
-        : `${count === 1 ? "It" : mode.value === "album" ? "They all" : "None of them"} ${mode.value === "album" ? `${count === 1 ? "is" : "are"} in ${name} already` : `${count === 1 ? "isn't" : "is"} in ${name}`}.`);
+      await giveAlbum(selection, count, name, mode.value === "album");
     },
   });
 }

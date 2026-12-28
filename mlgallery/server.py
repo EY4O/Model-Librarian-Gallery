@@ -510,7 +510,7 @@ async def phone_page(request: web.Request):
 # the phone app's service worker: keeps the app's own files (the page, its scripts and styles, its icons) so it opens at
 # once and can say when the PC can't be reached. Never a picture or anything of the library: /api always goes to the PC.
 # A new version (another VERSION) is fetched as the app's used, and taken up the next time it's opened.
-_SHELL = ["/", f"/ui/app.css?v={VERSION}", f"/ui/phone.css?v={VERSION}", "/ui/phone.js", "/ui/util.js", "/ui/swipe.js", "/ui/organize.js",
+_SHELL = ["/", f"/ui/app.css?v={VERSION}", f"/ui/phone.css?v={VERSION}", "/ui/phone.js", "/ui/util.js", "/ui/steps.js", "/ui/pick.js", "/ui/swipe.js", "/ui/organize.js",
           "/ui/characters.js", "/ui/manifest.json", "/ui/icon-192.png", "/ui/apple-touch-icon.png"]
 _SW = """// Model Librarian Gallery %(version)s on a phone: the app's own files, kept; the library, always from the PC
 const CACHE = "mlg-%(version)s";
@@ -1144,7 +1144,9 @@ async def file_viewed(request):
 
 async def suggest(request):
     q = request.query
-    return web.json_response({"items": await asyncio.to_thread(_lib(request).suggest, q.get("field", ""), q.get("q", "")[:200])})
+    n = q.get("limit", "")  # (a list to pick from, on a phone, has more of them: up to 100)
+    return web.json_response({"items": await asyncio.to_thread(_lib(request).suggest, q.get("field", ""), q.get("q", "")[:200],
+                                                               int(n) if n.isascii() and n.isdigit() else 12)})
 
 
 def _cid(request) -> int | None:

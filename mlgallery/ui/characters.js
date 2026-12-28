@@ -1,6 +1,6 @@
 // Model Librarian Gallery: characters - the list, one character's page, the editor, and To review.
 
-import { api, ask, askText, cantLoad, cardKeys, emptyArt, fmtNum, h, has, icon, initial, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
+import { api, ask, askText, cantLoad, cardKeys, emptyArt, finder, fmtNum, h, has, icon, initial, keepFocus, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
 import { said } from "./organize.js";
 
 const KIND = { lora: "LORA", word: "WORD", tag: "TAG" };
@@ -46,36 +46,50 @@ function strengthBadge(rule, onToggle) {
 }
 
 // ---------------------------------------------------------------- the list
+let find = "";  // (what's in the find box: kept while a change draws the page again)
 export async function renderCharacters(root, ctx) {
   root.setAttribute("aria-busy", "true");
   let data;
   try { data = await api("/characters"); } catch (e) { cantLoad(root, e, () => renderCharacters(root, ctx)); return; } finally { root.removeAttribute("aria-busy"); }
-  const grid = h("div.c-grid");
+  const grid = h("div.c-grid"), none = h("p.st-none", { role: "status" });
   const cards = data.characters.map((c) => h("button.c-card", { type: "button", "data-id": c.id, onclick: () => ctx.show("character", c.id) },
     thumb(c.cover, c.name, c.picture ? listPicture(c.id) : null),
     c.more?.length ? h("span.c-strip", { "aria-hidden": "true" }, c.more.map((id) => thumb(id))) : null,
     h("span.c-name", {}, c.name, mixedWho() ? h("span.c-who", {}, c.who === "person" ? "Person" : "Character") : null),
     h("span.c-n", {}, plural(c.n, "file")),
     c.review ? h("span.c-review", { title: "Waiting for a yes or no" }, `${c.review} to review`) : null));
-  grid.append(...cards);
-  cardKeys(grid);
+  const box = h("input.a-find", { type: "search", placeholder: `Find a ${who(false, false)}`, "aria-label": `Find a ${who(false, false)}`, autocomplete: "off", spellcheck: false });
+  if (cards.length <= 12) find = "";
+  box.value = find;
+  let fresh = null;
+  const show = () => {
+    const ok = finder(find), here = cards.filter((_, i) => ok([data.characters[i].name, ...data.characters[i].aliases].join(" ")));
+    grid.replaceChildren(...here);
+    none.textContent = `No one here is called ${find.trim()}.`;
+    none.hidden = !!here.length;
+    if (fresh) fresh(); else fresh = cardKeys(grid);
+  };
+  box.addEventListener("input", () => { find = box.value; show(); });
+  box.addEventListener("keydown", (e) => e.stopPropagation());
+  if (cards.length) show();
+  const back = keepFocus(root);
   root.replaceChildren(...[
     h("header.st-head", {}, h("h1", {}, who()),
-      h("div.row", {}, data.review ? h("button.btn", { type: "button", onclick: () => ctx.show("review") }, `To review (${data.review.toLocaleString()})`) : null,
+      h("div.row", {}, cards.length > 12 ? box : null, data.review ? h("button.btn", { type: "button", onclick: () => ctx.show("review") }, `To review (${data.review.toLocaleString()})`) : null,
         h("button.btn.primary", { type: "button", onclick: () => editCharacter(null, ctx) }, icon("plus"), `New ${who(false, false)}`))),
     data.suggestions.length ? h("section.st-card", { "aria-label": "From your workflows" },
       h("div.st-card-head", {}, h("h2", {}, "From your workflows"), h("span", {}, "Names your Gallery Info nodes used that aren't characters yet")),
       h("div.c-sugg", {}, data.suggestions.map((s) => h("button.btn", { type: "button", title: `Make ${s.name} a character (${plural(s.n, "file")})`,
         onclick: () => editCharacter(null, ctx, { name: s.name }) }, icon("plus"), s.name, h("span.lg-n", {}, s.n.toLocaleString()))))) : null,
-    cards.length ? grid
-      : h("div.c-empty", {}, emptyArt("person"), h("h2", {}, `No ${who(true, false)} yet`),
+    ...(cards.length ? [none, grid] : [h("div.c-empty", {}, emptyArt("person"), h("h2", {}, `No ${who(true, false)} yet`),
         h("p", {}, mixedWho()
           ? "Someone in your photos (a person) or someone made up (a character): a name you add to files, plus, for a character, what gives it away (its LoRA, trigger words or prompt tags). Each gets a page with every file they're in, and the Gallery asks you about the ones it isn't sure of."
           : has("photos")
             ? "A person is a name you add to photos (in a photo's details, or by selecting several). Each one gets a page with every photo they're in. A tag can also find them, and the Gallery asks you about the photos it isn't sure of."
             : "A character is a name plus what gives it away: its LoRA, its trigger words, or prompt tags. The Gallery then finds every image it's in, and asks you about the ones it isn't sure of."),
-        h("button.btn.primary", { type: "button", onclick: () => editCharacter(null, ctx) }, `New ${who(false, false)}`)),
+        h("button.btn.primary", { type: "button", onclick: () => editCharacter(null, ctx) }, `New ${who(false, false)}`))]),
   ].filter(Boolean));
+  back();
 }
 
 // ---------------------------------------------------------------- one character

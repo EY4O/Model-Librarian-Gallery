@@ -1283,6 +1283,10 @@ async function loadDays() {
 // during a refresh the pages on screen still answer (a click on a tile opens that tile), until the new ones are in
 const itemAt = (i) => (state.pages.get(Math.floor(i / PAGE)) ?? state.shownPages?.get(Math.floor(i / PAGE)))?.[i % PAGE];
 
+// (a refresh that starts while another is on its way: the pages that one hasn't got yet still answer too, or a key pressed
+// on a tile just then would find nothing there)
+const onScreen = () => new Map([...(state.shownPages || []), ...state.pages]);
+
 // had: the thumbnail the tile showed before, when this is that tile drawn again
 function tileFor(item, had = null) {
   const el = h("button.tile" + (isSelected(item) ? ".picked" : ""), { type: "button", onclick: (e) => tileClick(e, item.__i), onfocus: () => { state.focus = item.__i; },
@@ -1777,7 +1781,7 @@ function reload(toTop = false) {
   const focusId = !toTop && state.focus >= 0 ? itemAt(state.focus)?.id ?? null : null;
   if (!toTop && viewing >= 0) { const ids = idsAfter(gone ? viewing - 1 : viewing); if (ids.length) nextUp = ids; }
   state.gen++;
-  state.shownPages = toTop ? null : state.pages;
+  state.shownPages = toTop ? null : onScreen();
   state.pages = new Map();
   state.loading.clear();
   if (toTop) { clearGrid(); scroller.scrollTop = 0; state.focus = -1; }
@@ -3055,7 +3059,7 @@ async function poll() {
       else state.stale = true; // ...but bring it up to date once it's closed
     } else if (st.thumbs_pending && $("viewer").hidden && !isPage()) {
       // thumbnails made meanwhile: tiles waiting for one pick it up when their page is fetched again
-      state.shownPages = state.pages; // (still answering for the tiles on screen meanwhile)
+      state.shownPages = onScreen(); // (still answering for the tiles on screen meanwhile)
       state.pages = new Map();
       draw();
     }

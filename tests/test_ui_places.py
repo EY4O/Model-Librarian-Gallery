@@ -48,6 +48,27 @@ def until(fn, seconds=60):
         time.sleep(0.2)
 
 
+def test_delete_while_two_refreshes_are_on_their_way(server):
+    """A key pressed on a tile that's on the screen does what it says, however many answers are still to come."""
+    url, api, g = server
+    slow = "const ask = window.fetch; window.late = 0; window.asked = 0; window.fetch = async (u, o) => { if (window.late && String(u).startsWith('/api/files?') && ++asked) await new Promise(r => setTimeout(r, late)); return ask(u, o); };"
+
+    async def go():
+        async with Edge(url, init=slow) as e:
+            await e.wait(f"document.querySelectorAll('.tile').length === {N}")
+            await tick(e, "p05", "p06")  # (two: a star for several fetches the grid again)
+            await e.js("[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label').includes('p05')).focus(); window.late = 2500; true")
+            for n, k in enumerate("34", 1):
+                await press(e, k)
+                await e.wait(f"window.asked >= {n}")
+            await press(e, "Escape")
+            await e.js("document.querySelector('.tile').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Delete', bubbles: true})); true")
+            await asyncio.to_thread(until, lambda: api("/status")["trash"] == 1, 5)
+            await e.js("window.late = 0; true")
+            await e.wait(f"document.querySelectorAll('.tile').length === {N - 1}")
+    asyncio.run(go())
+
+
 NAME = "document.getElementById('v-name').textContent"
 FOCUSED = "document.activeElement?.closest?.('.tile')?.getAttribute('aria-label') || ''"
 

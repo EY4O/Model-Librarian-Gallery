@@ -185,6 +185,12 @@ export const fmtNum = (v) => (v == null ? "—" : Number.isInteger(v) ? String(v
 export const onLeft = (box, wrap, fn) => box.addEventListener("blur", (e) => {
   if (!wrap.contains(e.relatedTarget) && document.hasFocus()) setTimeout(() => { if (box.isConnected) fn(); });
 });
+// what's typed in a find box -> does this text have it: each word, wherever it is, capitals, accents and _ aside
+const plain = (s) => String(s || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replaceAll("_", " ");
+export function finder(q) {
+  const words = plain(q).split(/\s+/).filter(Boolean);
+  return (text) => { const t = plain(text); return words.every((w) => t.includes(w)); };
+}
 export const plural = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 export const baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 export const store = {
