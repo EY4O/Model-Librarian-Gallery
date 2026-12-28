@@ -383,10 +383,10 @@ def test_something_else_at_comfyuis_address(lib, media, answer):
 def test_a_very_long_run_of_letters_is_read_at_once():
     t0 = time.time()
     text = {"parameters": "a fox\nSteps: 20, Sampler: Euler, " + "a b/c-" * 20000}
-    got = metadata.recipe_parse.from_text({k: metadata._short_runs(v) for k, v in text.items()})
-    assert time.time() - t0 < 3 and got["settings"]["steps"] == 20
-    prompt = "x" * 5000 + "\nSteps: 20"
-    assert metadata._short_runs(prompt) == prompt  # (what's before the settings is kept whole)
+    got = metadata.made(text)
+    assert time.time() - t0 < 3 and got["steps"] == 20 and got["sampler"] == "euler"
+    prompt = "x" * 5000
+    assert metadata.made({"parameters": prompt + "\nSteps: 20"})["positive"] == prompt  # (what's before the settings is kept whole)
 
 
 # ---------------------------------------------------------------- searches and rules

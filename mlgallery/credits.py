@@ -43,6 +43,8 @@ def clean_name(v, junk: bool = True) -> str | None:
     if not isinstance(v, str):
         return None
     v = re.sub(r"\s+", " ", v.replace("\x00", " ")).strip()
+    if len(v) > 10 * NAME_CAP:  # (no name, whatever is taken off below: and a long run of commas or dots takes those patterns minutes)
+        return None
     v = re.sub(r"^(?:©|\(c\)|copyright\b)\s*(?:\d{4}(?:\s*[-–]\s*\d{4})?)?[\s,.:]*", "", v, flags=re.I).strip()  # © 2024 Name
     v = re.sub(r"[\s,.:]*\ball rights reserved\.?$", "", v, flags=re.I).strip()  # Name, 2024. All rights reserved.
     v = re.sub(r"[\s,.:]+\d{4}(?:\s*[-–]\s*\d{4})?[.]?$", "", v).strip()  # (artist2024 is a name: only a year set apart goes)
@@ -56,7 +58,7 @@ def clean_url(v) -> str | None:
     if isinstance(v, bytes):
         v = v.decode("utf-8", "replace")
     v = str(v or "").strip()
-    return v[:URL_CAP] if re.match(r"https?://[^\s/]+\.[^\s]+$", v, re.I) else None
+    return v[:URL_CAP] if re.match(r"https?://[^\s/][^\s/.]*\.\S+$", v, re.I) else None
 
 
 # ---------------------------------------------------------------- where it's from: a web address
@@ -280,11 +282,19 @@ def _xmp_text(im) -> str:
     return ""
 
 
+def _inside(xmp: str, tag: str) -> str | None:
+    """What's between the first <tag ...> and the </tag> after it. (Looked for one after the other: one pattern for both reads
+    on to the end from every <tag> that isn't closed.)"""
+    m = re.search(rf"<{tag}\b[^<>]*>", xmp)
+    end = xmp.find(f"</{tag}>", m.end()) if m else -1
+    return xmp[m.end():end] if end >= 0 else None
+
+
 def _xmp(xmp: str, prop: str) -> str | None:
-    m = re.search(rf"<{prop}\b[^>]*>(.*?)</{prop}>", xmp, re.S)
-    if m:
-        li = re.search(r"<rdf:li\b[^>]*>(.*?)</rdf:li>", m.group(1), re.S)
-        return html.unescape((li.group(1) if li else m.group(1)).strip()) or None
+    v = _inside(xmp, prop)
+    if v is not None:
+        li = _inside(v, "rdf:li")
+        return html.unescape((v if li is None else li).strip()) or None
     m = re.search(rf'\b{prop}="([^"]*)"', xmp)
     return html.unescape(m.group(1)) if m else None
 

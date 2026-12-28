@@ -21,10 +21,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ML_CANDIDATES = [os.environ.get("MLG_ML_REPO") or "", os.path.join(HERE, "..", "..", "ComfyUI-Model-Librarian")]  # beside it in the suite folder
 # The files the Gallery and Model Librarian share: the commit of Model Librarian's they were copied from, and what they were there
 # (the SHA-256, with plain line ends). Copied again: the commit and the sums changed here.
-SHARED_FROM = "89237fd86f4d17efcfd3ca80fcc00f9ad0ef64d8"
+SHARED_FROM = "5b74da807131c0ea4409b624d9f73d92141ea7d8"
 SHARED = {"meta/imagemeta.py": "ab133786c10758c724c3b851af8a28b67c81bb9f9ee7d8a5c2cdfded5d412f7a",
           "meta/videometa.py": "f108b49f9cde532957c9485bb19a3b74af01979fe183e9a88b1c7e3324e647e0",
-          "meta/recipe_parse.py": "7fe8ed249823f248f086cbd0b030297f4dc2afaff7afc3b93c5159f5958c44b3",
+          "meta/recipe_parse.py": "cfd5c546efa42ad63f83e22507aa349be7801e950e0cb2e47c85bcbce2a6a88d",
           "charstore.py": "90f0508a8ed2c707bd33169610f816e213a2eda9e9226455f963175ff835284f"}
 
 

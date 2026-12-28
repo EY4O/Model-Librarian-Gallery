@@ -94,17 +94,6 @@ def _name(ref) -> str | None:
 _MADE = re.compile(r"\bSteps:\s*\d|\bNegative prompt:")  # what A1111 and Forge write in a JPEG's comment always has one of
 
 
-_SETTINGS = re.compile(r"^\s*Steps:\s*\d+", re.M)
-_RUN = re.compile(r"[\w /\-]{300,}")
-
-
-def _short_runs(text: str) -> str:
-    """The settings of an A1111 text without its very long runs of letters: the pattern that reads them (recipe_parse) tries every
-    place in one as the start of a setting's name, and a run of 100,000 took a minute, with everything else waiting."""
-    m = _SETTINGS.search(text) if "Steps:" in text and text.lstrip()[:1] != "{" else None
-    return text[:m.start()] + _RUN.sub(lambda r: r.group()[:200], text[m.start():]) if m else text
-
-
 def parse(path: str, kind: str) -> dict | None:
     """-> what made this file, or None when it holds no generation data."""
     return made(read_text(path, kind))
@@ -118,7 +107,7 @@ def made(text: dict) -> dict | None:
     if not text:
         return None
     try:
-        rec = recipe_parse.from_text({k: _short_runs(v) if isinstance(v, str) else v for k, v in text.items()})
+        rec = recipe_parse.from_text(text)
     except recipe_parse.NoMetadata:
         info = gallery_info(text, None)
         return {"source": None, "info": info, "uses": [], "comfy": None} if info else None
@@ -190,7 +179,7 @@ def _text(v) -> str | None:
 
 # ---------------------------------------------------------------- the index
 _WEIGHT = re.compile(r"^\((.*?)(?::\s*-?[\d.]+)?\)$|^\[(.*)\]$|^(.*?):\s*-?[\d.]+$")
-_LORA_TAG = re.compile(r"<(?:lora|lyco|hypernet):[^>]*>", re.I)
+_LORA_TAG = re.compile(r"<(?:lora|lyco|hypernet):[^<>]*>", re.I)
 MAX_PROMPT_TAGS = 60
 
 
