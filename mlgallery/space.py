@@ -23,7 +23,9 @@ from . import backups, credits, fileops, private, scan, thumbs, yours
 from .fileops import OpError
 
 NAME = re.compile(r"([0-9a-f]{32}(?:-\d+--?\d+)?)_(?:(\d+)\.webp|view\.(?:jpg|webp)|strip\.webp)")
-HALF_MADE = re.compile(r".+\.(?:tmp|part)")
+HALF_MADE = re.compile(NAME.pattern + r"\.\d+\.tmp|[0-9a-f]{40}\.webp\.\d+\.tmp")
+DOWNLOAD = re.compile(r"[0-9a-f]{40}\.webp")
+SHELF = re.compile(r"[0-9a-f]{2}")  # the folders they're in, by how their names begin
 DAY = 86400
 DOWNLOADS_KEPT = 30 * DAY  # thumbnails of new downloads: filed or deleted by then, most of them
 JUST_GONE = 60             # seconds: one only on its way to another name isn't gone
@@ -45,7 +47,7 @@ def _alone(lib):
 def _kept(top: str):
     """Every file in the thumbnails folder: (its name's key and size, path, bytes, when). key None: not one of a picture."""
     try:
-        dirs = [e for e in os.scandir(top) if e.is_dir(follow_symlinks=False)]
+        dirs = [e for e in os.scandir(top) if e.is_dir(follow_symlinks=False) and (SHELF.fullmatch(e.name) or e.name == "downloads")]
     except OSError:
         return
     downloads = []
@@ -58,7 +60,7 @@ def _kept(top: str):
             continue
         for e in entries:
             if e.is_dir(follow_symlinks=False):
-                if d.name == "downloads":
+                if d.name == "downloads" and SHELF.fullmatch(e.name):
                     downloads.append(e.path)
                     dirs.append(e)
                 continue
@@ -70,7 +72,7 @@ def _kept(top: str):
             if m:
                 yield m[1], int(m[2] or 0), e.path, st.st_size, st.st_mtime
             else:
-                yield None, "download" if down and e.name.endswith(".webp") else "half" if HALF_MADE.fullmatch(e.name) else "", e.path, st.st_size, st.st_mtime
+                yield None, "download" if down and DOWNLOAD.fullmatch(e.name) else "half" if HALF_MADE.fullmatch(e.name) else "", e.path, st.st_size, st.st_mtime
 
 
 def _keys(lib) -> tuple[set, set]:

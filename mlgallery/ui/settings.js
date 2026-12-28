@@ -1,6 +1,7 @@
 // Model Librarian Gallery: Settings - the library, folders, phones and tablets, thumbnails, videos, Model Librarian, ComfyUI, the data folder, updates.
 
 import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, keepFocus, lib, media, modal, plural, progressBar, toast } from "./util.js";
+import { nuclear } from "./nuke.js";
 import { dialog, done, refresh } from "./organize.js";
 import { privateCard, privateNow } from "./private.js";
 import { qrSvg } from "./qr.js";
@@ -24,7 +25,7 @@ const REDRAW = new Set(["ffmpeg", "ml_data", "comfy_url"]);
 
 const ICON = { Library: "home", Folders: "folder", "New downloads": "save", Private: "lock", "Phone and tablet": "phone", "In the background": "clock",
   "Thumbnails and videos": "image", "Model Librarian and ComfyUI": "graph", Eagle: "box", "XMP sidecars": "note", "The Gallery's data": "archive", Space: "drive",
-  Updates: "rescan", "If something goes wrong": "help" };
+  Updates: "rescan", "If something goes wrong": "help", "Nuclear option": "trefoil" };
 
 // the sections down the left, to jump to; the one at the top of the page is marked as you scroll
 function index(root, page) {
@@ -172,6 +173,7 @@ export async function renderSettings(root, ctx) {
       h("div.st-card-head", {}, h("h2", {}, "If something goes wrong")),
       field("For a bug report", h("button.btn.small", { type: "button", onclick: details }, "Copy details…"),
         "The versions here, how big the library is and what went wrong lately. You see it before it's copied, and nothing is sent: file names, paths, prompts and keys aren't in it.")),
+    nuclear({ field, pickFolder, show: ctx.show }),
   );
   const body = h("div.set-body", {}, ...[...root.children].filter((c) => c.matches("section")));
   root.append(h("div.set-layout", {}, index(body, root), body));

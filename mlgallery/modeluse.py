@@ -76,6 +76,12 @@ def _load(path: str) -> dict | None:
         return None
 
 
+def part_of(home: str, data: str) -> str:
+    """Where a library's own counts are kept on this PC."""
+    me = os.path.normcase(os.path.abspath(data))
+    return os.path.join(home, PARTS, hashlib.sha256(me.encode("utf-8")).hexdigest()[:16] + ".json")
+
+
 class ModelUse:
     def __init__(self, lib):
         self.lib = lib
@@ -88,8 +94,7 @@ class ModelUse:
         self._away = (0, 0)                # what was Private when it was last counted
 
     def _part(self) -> str:
-        me = os.path.normcase(os.path.abspath(self.lib.data_dir))
-        return os.path.join(self.lib.home, PARTS, hashlib.sha256(me.encode("utf-8")).hexdigest()[:16] + ".json")
+        return part_of(self.lib.home, self.lib.data_dir)
 
     def _others(self) -> list[dict]:
         """The other libraries' counts. One whose index is gone is forgotten; one on a drive that isn't here isn't."""

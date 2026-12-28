@@ -61,6 +61,7 @@ export const SVG = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  trefoil: '<g fill="currentColor" stroke="none"><circle cx="12" cy="12" r="2.1"/><path d="M13.65 14.86L17.00 20.66A10 10 0 0 1 7.00 20.66L10.35 14.86A3.3 3.3 0 0 0 13.65 14.86ZM8.70 12.00L2.00 12.00A10 10 0 0 1 7.00 3.34L10.35 9.14A3.3 3.3 0 0 0 8.70 12.00ZM13.65 9.14L17.00 3.34A10 10 0 0 1 22.00 12.00L15.30 12.00A3.3 3.3 0 0 0 13.65 9.14Z"/></g>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   move: '<path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5Z"/><path d="M10 13h6M13.5 10.5 16 13l-2.5 2.5"/>',
   album: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M7 3h10"/>',

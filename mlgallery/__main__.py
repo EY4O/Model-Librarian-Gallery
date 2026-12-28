@@ -190,7 +190,8 @@ def main(argv=None) -> int:
         from . import mllink
         mllink.SEARCH = False  # (Model Librarian's folder only when it's named: MLG_ML_DATA, or Settings)
     lock = _Instance(data)
-    if not lock.acquire():
+    from . import nuke
+    if not lock.acquire() and not nuke.wait(lock, data):  # (to be wiped: the one that asked for it is just closing)
         from . import tray
         if args.tray or tray.wake(data):  # in the tray: its window opens (at sign-in, it's simply there already)
             return 0
@@ -205,7 +206,23 @@ def main(argv=None) -> int:
 
     from . import backups
     from .db import NewerLibrary
-    why = backups.wrong(data)
+    wiped, asked, kept = None, nuke.due(data), False
+    if asked:  # (Settings, Nuclear option: said there, three times over)
+        try:
+            wiped = nuke.wipe(data, pick["home"], asked)
+        except nuke.Off as ex:  # (it opens as it was)
+            log.oops("Wiping the library", ex)
+            pick["note"], kept = str(ex), True
+        except OSError as ex:
+            log.oops("Wiping the library", ex)
+            _message(f"Wiping the library was cut short: {ex.strerror or ex}. Part of it is gone: start the Gallery again to do the rest.")
+            lock.release()
+            return 1
+    else:
+        wiped = nuke.done_before(data)
+        if not wiped and (said := nuke.dropped(data)):  # (the restart never came, or another library is there now)
+            pick["note"], kept = said, True
+    why = None if wiped else backups.wrong(data)
     offered = bool(why) or args.server  # (the server alone has no one to ask)
     if why and not args.server:
         _offer_backup(data, why)
@@ -230,6 +247,10 @@ def main(argv=None) -> int:
         lock.release()
         return 1
     lib.note = pick["note"]
+    if wiped:
+        nuke.begin(lib, wiped)
+    elif kept:
+        nuke.off(lib)
     try:
         libraries.prepare(lib)  # opened from another drive letter or place: its folders follow it
     except Exception as ex:  # it still opens, and says so
@@ -408,6 +429,7 @@ def main(argv=None) -> int:
     t.start()
     ready.wait(30)
     lib.start()
+    threading.Thread(target=nuke.rest, args=(lib,), name="wiped-thumbs", daemon=True).start()
     if root:
         threading.Thread(target=libraries.bring_when_scanned, args=(lib, root), name="bring-marks", daemon=True).start()
     url = f"http://127.0.0.1:{info['port']}/?t={info['token']}"

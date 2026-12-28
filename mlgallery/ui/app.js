@@ -12,6 +12,7 @@ import { swipeReview } from "./swipe.js";
 import { openCompare } from "./compare.js";
 import { renderDownloads } from "./downloads.js";
 import * as org from "./organize.js";
+import { freshAir } from "./nuke.js";
 import { applyPrivate, isPrivate, lockIcon, privateItem, privateNow, privateTurn, setUpPrivate, showPrivate } from "./private.js";
 import { renderSettings } from "./settings.js";
 import { renderRecipe, renderRecipes, saveAsRecipes } from "./recipes.js";
@@ -936,15 +937,18 @@ async function goBack() {
   $("q").value = p.text;
   renderChips();
   hopping = true;
-  let ready;
-  try { state.seed = p.seed; ready = selectView(p.view, p.view === "folder" ? p.folder : p.view === "album" ? p.album : p.arg, p.sub); } finally { hopping = false; }
+  try { state.seed = p.seed; selectView(p.view, p.view === "folder" ? p.folder : p.view === "album" ? p.album : p.arg, p.sub); } finally { hopping = false; }
   showBack();
   if (isPage()) return scrollBack(pageRoot, p.scroll, p.card);
-  const gen = state.gen;
-  await ready;
-  if (gen !== state.gen || isPage()) return;
-  if (p.at) await loadNear(p.at.i);
-  if (gen !== state.gen || !$("viewer").hidden || !state.total) return;
+  // (new files can come in meanwhile, and the list is read again: still back to where you were)
+  for (let gen = null, n = 0, key = placeKey(); gen !== state.gen; n++) {
+    gen = state.gen;
+    await state.ready;
+    if (isPage() || placeKey() !== key || n > 9) return;
+    if (gen === state.gen && p.at) await loadNear(p.at.i);
+    if (isPage() || placeKey() !== key) return;
+  }
+  if (!$("viewer").hidden || !state.total) return;
   const at = p.at ? indexOfId(p.at.id) : -1;
   if (p.at?.open && at >= 0) return openViewer(at);
   if (p.at) {
@@ -1790,7 +1794,7 @@ function reload(toTop = false) {
   state.stale = false;
   const gen = state.gen;
   const near = keepAt ? [loadPage(Math.floor(keepAt.i / PAGE)), loadPage(Math.floor(keepAt.i / PAGE) + 1)] : [];
-  return Promise.all([loadPage(0), loadDays(), loadShapes(), ...near]).then(() => {
+  return state.ready = Promise.all([loadPage(0), loadDays(), loadShapes(), ...near]).then(() => {
     if (gen !== state.gen) return;  // (a newer refresh is on its way)
     state.shownPages = null;
     // a refresh keeps the tiles on screen until the new list is in (no blank flash); draw swaps the ones that changed
@@ -1892,7 +1896,7 @@ function showEmpty() {
   if (!state.folders.length) {
     if (empty.dataset.shows === "start") return;  // (drawn already: it stays as it is, the focus with it)
     empty.dataset.shows = "start";
-    empty.replaceChildren(emptyArt("folder"), h("h2", {}, "Add a folder to start"),
+    empty.replaceChildren(...(document.body.dataset.wiped ? freshAir() : [emptyArt("folder"), h("h2", {}, "Add a folder to start")]),
       h("p", {}, "Pick a folder with your images and videos, such as ComfyUI's output folder. The Gallery reads it and moves or deletes files only when you ask."),
       h("button.btn.primary", { type: "button", onclick: addFolder }, "Add a folder"),
       h("ul.setup", { id: "setup" }));

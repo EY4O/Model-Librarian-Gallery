@@ -93,6 +93,8 @@ The installer's test (`test_installer`) builds it and installs, starts, updates 
 | `test_ui_words` | What the window says and keeps: where the dialogs start, a LoRA or rule typed and not yet added, an empty view while files are still being read, Undo drawing Duplicates again, contrast themes, and the phone's details with no answer, its notes and Swipe held sideways |
 | `test_space` | Free up space: only what isn't needed is cleared (thumbnails, records of gone pictures, backups, the index), nothing of a drive that's away or of what's Private; a run of History steps undone together |
 | `test_ui_space` | Settings, Space and History's runs in the window |
+| `test_nuke` | The nuclear option: all the library knew is gone and no file of yours is, nothing by accident (a word, a key, ten minutes), not with files in the Trash, cut short and gone on with, a copy that's the library again; the program itself closing and coming back empty (`run_app.py`) |
+| `test_ui_nuke` | The same in the window: the switch, what goes, the word, the countdown and stopping it, and the empty library after |
 | `test_ui_places` | The window keeps its place as files arrive, are culled or deleted; a search with OR staying in its view, tagging and a slow export through their dialogs |
 | `test_log` | The log and Copy details: errors in the background, in a request, a thread and the page noted once and counted, the file kept small, and nothing of yours in it (paths, names, quoted text, addresses, keys) |
 | `test_ui_ways` | Ways round the window: Copy details, Undo in the viewer, Back after a jump, Find similar in the whole library, the card pages, the sidebar's albums and Compare by keyboard |

@@ -177,6 +177,12 @@ def test_the_grid_goes_back_to_the_row_you_were_on(server):  # noqa: F811
             await e.wait(f"{CHIPS} === '' && document.activeElement.classList.contains('tile')")
             assert await e.js("document.activeElement.getAttribute('aria-label')") == first
             assert abs(await e.js("document.getElementById('scroll').scrollTop") - top) < 2
+            # and when the list is read again just then (a new picture came in)
+            await press(e, "s")
+            await e.wait(f"!{BACK}.hidden && {CHIPS} !== ''")
+            await e.js(f"{BACK}.click(); document.getElementById('view-btn').click(); document.querySelector('.vp-refresh').click(); true")
+            await e.wait(f"{CHIPS} === '' && document.activeElement.getAttribute('aria-label') === {json.dumps(first)}")
+            assert abs(await e.js("document.getElementById('scroll').scrollTop") - top) < 2
     asyncio.run(go())
 
 

@@ -793,6 +793,30 @@ select.pick:focus { border-style: solid; border-color: var(--accent); }
 .h-steps ol { list-style: none; margin: 6px 0 0; padding: 0; max-height: 320px; overflow-y: auto; }
 .history .h-steps li { grid-template-columns: 130px minmax(0, 1fr) auto; padding: 5px 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; color: var(--text-2); }
 
+/* Settings, Nuclear option (nuke.js): the button, the steps to it, and the fresh air after */
+.nk-go { margin-top: 12px; }
+.nk-go .btn svg { width: 18px; height: 18px; }
+.nk-steps { display: flex; flex-direction: column; gap: 14px; }
+.nk-steps h3 { margin: 0 0 6px; font-size: var(--fs-section); font-weight: 600; }
+.nk-steps ul { margin: 0; padding-left: 18px; line-height: 1.6; color: var(--text-2); }
+.nk-way { padding: 12px 14px; border: 1px solid var(--warn); border-radius: 9px; }
+.nk-way p { margin: 0 0 10px; }
+.nk-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.nk-copy code { overflow-wrap: anywhere; }
+.nk-word { width: 100%; font-family: var(--mono); font-size: 20px; letter-spacing: .3em; text-align: center; text-transform: uppercase; }
+.nk-count { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px 0; text-align: center; }
+.nk-dial { position: relative; display: grid; place-items: center; width: 168px; height: 168px; }
+.nk-dial > svg { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--warn); opacity: .2; animation: nk-turn 6s linear infinite; }
+.nk-n { font-family: var(--display); font-size: 84px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.nk-abort { min-width: 220px; min-height: 48px; font-size: var(--fs-sub); font-weight: 600; justify-content: center; }
+.nk-dial > svg circle { display: none; }  /* (the number's place) */
+@keyframes nk-turn { to { transform: rotate(360deg); } }
+.hang-cat { position: relative; margin-bottom: 26px; animation: cat-in .5s var(--ease-out) both; }
+.hang-cat img { position: relative; display: block; width: min(320px, 72vw, 42vh); height: auto; border-radius: 10px; }
+.hang-cat::before { content: ""; position: absolute; inset: auto 7% -16px; height: 34px; border-radius: 50%; background: #000; opacity: .55; filter: blur(14px); }  /* (its shadow, beneath it) */
+@keyframes cat-in { from { opacity: 0; transform: translateY(-10px); } }
+@media (prefers-reduced-motion: reduce) { .nk-dial > svg, .hang-cat { animation: none; } }
+
 /* Settings, Space */
 .sp-row { justify-content: space-between; }
 .sp-n { font-variant-numeric: tabular-nums; padding-top: 4px; }

@@ -95,3 +95,7 @@ If the Gallery helps you find your way around your generations, you can support 
 ## 📄 License
 
 [MIT](LICENSE)
+
+<br><br>
+
+<p align="center"><img src="mlgallery/ui/hang-in-there.webp" width="220" alt="A black cat hanging from a branch, and the words Hang in there"></p>

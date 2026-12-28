@@ -133,6 +133,7 @@ def routes(w) -> dict:
         "GET /api/recipes": [""], "POST /api/recipes/import": NOT, "POST /api/recipes/from-files": sel, "GET /api/recipes/{rid}": NOT, "POST /api/recipes/{rid}": NOT, "DELETE /api/recipes/{rid}": NOT,
         "GET /api/recipes/{rid}/thumb": NOT, "POST /api/recipes/{rid}/comfy": NOT,  # (recipes are Model Librarian's own list)
         "GET /api/space": [""], "GET /api/space/gone": [""], "POST /api/space/clear": [{"what": x, "mine": True, "ids": ids} for x in ("thumbs", "gone", "backups", "damaged", "index")],
+        "GET /api/nuke": [""], "POST /api/nuke": NOT, "POST /api/nuke/copy": NOT,
         "POST /api/backup": NOT, "POST /api/open-data": NOT, "GET /api/details": [""], "POST /api/trouble": NOT, "POST /api/shortcut": NOT, "POST /api/file/{id}/note": [{"note": "x"}],
         "POST /api/eagle/read": NOT, "GET /api/eagle/read": [""], "POST /api/eagle/stop": NOT, "POST /api/eagle/seen": NOT, "POST /api/eagle/apply": NOT, "GET /api/eagle/folders": NOT, "POST /api/eagle/send": NOT,
         "GET /api/sort": ["", *view[:4], "?q=zebra"], "POST /api/sort": [{"file": i, "verdict": "rate", "value": 1}, {"file": str(i), "verdict": "keep"}], "POST /api/sort/undo": [{"file": i, "was": None}], "POST /api/sort/reset": NOT,

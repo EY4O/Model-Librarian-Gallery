@@ -161,6 +161,8 @@ class Library:
         self.char_wake = threading.Event()  # a character changed here: the sync with Model Librarian's list runs now
         self.char_sync_error: str | None = None  # why the last sync with it didn't happen (its character page says)
         self.space_lock = threading.Lock()  # (space.py: one clearing at a time)
+        self.nuke_key: tuple | None = None  # (nuke.py: what the window was shown, and when)
+        self.wiped = False    # all the old one knew was just forgotten (nuke.py): the empty window says so
         self._scan_lock = threading.Lock()
         self._queue: list[int] = []
         self._queue_cv = threading.Condition()

@@ -419,7 +419,7 @@ def test_settings_marks_the_section_you_are_at(server):
             await e.js("[...document.querySelectorAll('.set-index a')].find(a => a.textContent === 'Folders').click(); true")
             await e.wait(f"{at} === 'Folders'")
             await e.js("document.getElementById('stats').scrollTop = 1e6; true")
-            await e.wait(f"{at} === 'If something goes wrong'")
+            await e.wait(f"{at} === 'Nuclear option'")
     asyncio.run(go())
 
 

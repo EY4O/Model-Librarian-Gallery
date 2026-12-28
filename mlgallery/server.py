@@ -42,6 +42,7 @@ RELAUNCH = web.AppKey("relaunch", object)
 DAILY = web.AppKey("daily", object)
 DEVICES = web.AppKey("devices", remote.Devices)
 EXPORT = web.AppKey("export", object)  # the export running (export.Job), one at a time
+CLOSING = web.AppKey("closing", dict)  # {on}: it's about to start again to wipe the library, and changes nothing more
 IMPORT = web.AppKey("import", object)  # the import from a card running (cardimport.Job), one at a time
 REMOTE = web.AppKey("remote", dict)        # Phone and tablet: {runner: the server's, for its sites to join; sites: those listening; mode, ts, https...}
 AWAY = web.RequestKey("away", bool) if hasattr(web, "RequestKey") else "away"  # what's Private is out of sight for this request
@@ -66,6 +67,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     from . import export as _export
     app[EXPORT] = _export.Job()
     from . import cardimport as _cardimport
+    app[CLOSING] = {"on": False}
     app[IMPORT] = _cardimport.Job()
     app[IMPORT].was_cut_short(lib.data_dir)
     app[REMOTE] = {"runner": None, "sites": [], "mode": None, "ts": None, "https": False, "https_error": None, "renew": None,
@@ -205,6 +207,9 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_get("/api/space", space_view)
     r.add_get("/api/space/gone", space_gone)
     r.add_post("/api/space/clear", space_clear)
+    r.add_get("/api/nuke", nuke_view)
+    r.add_post("/api/nuke", nuke_go)
+    r.add_post("/api/nuke/copy", nuke_copy)
     r.add_post("/api/open-data", open_data)
     r.add_get("/api/details", details)
     r.add_post("/api/trouble", trouble)
@@ -464,6 +469,8 @@ async def _run(request: web.Request, handler):
 
 async def _answer(request: web.Request, handler):
     try:
+        if request.app[CLOSING]["on"] and request.method not in ("GET", "HEAD"):
+            return _err("The Gallery is closing, and starts again in a moment.", 503)
         resp = (await _not_that(request) if request[AWAY] else None) or await handler(request)
     except (ValueError, TypeError, OverflowError, sqlite3.IntegrityError) as ex:
         if not request.path.startswith("/api/"):
@@ -497,6 +504,8 @@ async def index(request: web.Request):
     with open(os.path.join(UI_DIR, "index.html"), encoding="utf-8") as f:
         html = f.read()
     html = html.replace("{{TOKEN}}", request.app[TOKEN]).replace("{{VERSION}}", VERSION).replace("{{APP}}", APP_NAME)
+    if request.app[LIB].wiped:
+        html = html.replace("<body", '<body data-wiped="1"', 1)
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
 
 
@@ -1631,6 +1640,48 @@ async def space_clear(request, b):
     except (OSError, RuntimeError, sqlite3.Error) as ex:  # (no backup could be made first, or the disk is full)
         from .fileops import OpError
         raise OpError(f"That couldn't be done: {getattr(ex, 'strerror', None) or ex}")
+
+
+async def nuke_view(request):
+    from . import nuke
+    return web.json_response({**await asyncio.to_thread(nuke.overview, _lib(request)), "can": _can_relaunch(request.app)})
+
+
+@_op
+async def nuke_copy(request, b):
+    """{folder}: a copy of the index there, before it's wiped."""
+    from . import nuke
+    return {"path": await asyncio.to_thread(nuke.copy, _lib(request), b.get("folder"))}
+
+
+@_op
+async def nuke_go(request, b):
+    """{word, key}: noted, then the Gallery closes and starts again, which does it (nuke.py)."""
+    from . import nuke
+    from .fileops import OpError
+    lib = _lib(request)
+    if not _can_relaunch(request.app):
+        raise OpError("This Gallery can't restart itself (it runs as a server only), and wiping needs that.")
+    if at_work(request.app):
+        raise OpError(f"{at_work(request.app)} Try again when it's done, or stop it first.")
+    if not lib.space_lock.acquire(blocking=False):
+        raise OpError("The Gallery is still busy clearing. Try again in a moment.")
+    try:
+        request.app[CLOSING]["on"] = True  # (a file put in the Trash now would be lost sight of: from the PC or a phone)
+        try:
+            await asyncio.to_thread(nuke.ask, lib, b.get("word"), b.get("key"))
+            try:
+                request.app[RELAUNCH](lib.reopen)
+            except BaseException:
+                nuke.forget(lib.data_dir)
+                raise
+        except BaseException:
+            request.app[CLOSING]["on"] = False
+            raise
+    finally:
+        lib.space_lock.release()
+    asyncio.get_running_loop().call_later(0.3, request.app[QUIT])  # after this answer has gone
+    return {"ok": True}
 
 
 @_op

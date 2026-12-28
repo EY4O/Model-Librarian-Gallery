@@ -245,6 +245,7 @@ def choose(library: str | None = None, data: str | None = None, app_root: str | 
         return {"data": data_dir(root), "home": home_dir(), "root": root, "note": None, "remember": True}
     explicit = data or os.environ.get("MLG_DATA")
     if explicit:
+        explicit = os.path.abspath(explicit)  # (it starts itself again from another folder)
         return {"data": explicit, "home": explicit, "root": None, "note": None, "remember": False}
     local_lib = {"data": default_data_dir(), "home": home_dir(), "root": None, "note": None, "remember": True}
     if local:

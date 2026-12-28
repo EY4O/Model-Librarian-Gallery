@@ -197,8 +197,8 @@ def rematch(c, character_id: int) -> None:
     _apply_workflow_names(c, character_id)
 
 
-def new_id(c) -> int:
-    """A new character's number: one no character has had, since History goes by it (SQLite gives a deleted one's out again)."""
+def last_id(c) -> int:
+    """The highest number a character has had here."""
     last = c.execute("SELECT value FROM library_meta WHERE key='last_character'").fetchone()
     had = [int(last[0]) if last else 0, c.execute("SELECT COALESCE(MAX(id), 0) FROM main.characters").fetchone()[0]]
     if not last:  # (the first since 1.45.5: those History still speaks of)
@@ -206,8 +206,14 @@ def new_id(c) -> int:
             d = json.loads(r[0])
             ch = d.get("character")
             had += [ch["id"] if isinstance(ch, dict) else ch or 0, *(d.get("new_characters") or ()), *(x["character"] or 0 for x in d.get("decided") or ())]
-    c.execute("INSERT OR REPLACE INTO library_meta (key, value) VALUES ('last_character', ?)", (str(max(had) + 1),))
-    return max(had) + 1
+    return max(had)
+
+
+def new_id(c) -> int:
+    """A new character's number: one no character has had, since History goes by it (SQLite gives a deleted one's out again)."""
+    i = last_id(c) + 1
+    c.execute("INSERT OR REPLACE INTO library_meta (key, value) VALUES ('last_character', ?)", (str(i),))
+    return i
 
 
 def set_rules(c, cid: int, rules: list) -> None:
