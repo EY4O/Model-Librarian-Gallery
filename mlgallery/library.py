@@ -17,7 +17,7 @@ from . import rules as smart_rules
 from . import characters as chars
 from . import metadata, private
 from . import scan as scanner
-from . import search, yours
+from . import search, space, yours
 from .config import Settings
 from .db import Database, asked_away, whole
 from .thumbs import Thumbnails
@@ -160,10 +160,12 @@ class Library:
         self.use = ModelUse(self)
         self.char_wake = threading.Event()  # a character changed here: the sync with Model Librarian's list runs now
         self.char_sync_error: str | None = None  # why the last sync with it didn't happen (its character page says)
+        self.space_lock = threading.Lock()  # (space.py: one clearing at a time)
         self._scan_lock = threading.Lock()
         self._queue: list[int] = []
         self._queue_cv = threading.Condition()
         self._stop = threading.Event()
+        self.looking = False  # (from the first folder waiting to be looked through until the last is, and all that follows from it)
         self.scanning: dict | None = None  # {folder, path, seen, added, ...} while a scan runs
         self.last_scan: dict | None = None
         self.unnamed: dict[int, int] = {}  # folder -> how many files and folders in it have a name the index can't keep (scan.storable)
@@ -292,6 +294,11 @@ class Library:
                 self._queue.append(int(folder_id))
             self._queue_cv.notify()
 
+    @property
+    def busy(self) -> bool:
+        """Are folders still to be looked through? A picture that's gone from one may only have moved to another."""
+        return self.looking or bool(self._queue)
+
     def scan_all(self) -> None:
         for f in self.folders():
             self.scan(f["id"])
@@ -301,9 +308,11 @@ class Library:
         while not self._stop.is_set():
             with self._queue_cv:
                 while not self._queue and not self._stop.is_set():
+                    self.looking = False
                     self._queue_cv.wait()
                 if self._stop.is_set():
                     return
+                self.looking = True
                 fid = self._queue.pop(0)
             folder = next((f for f in self.folders() if f["id"] == fid), None)
             if not folder:
@@ -1723,7 +1732,29 @@ class Library:
                 self.backup()
             except Exception:
                 log.oops("The daily backup")
-            self._stop.wait(6 * 3600)
+            again, tidied = time.monotonic() + 6 * 3600, False
+            while (left := again - time.monotonic()) > 0:
+                if self._stop.wait(left if tidied else 60):
+                    return
+                try:
+                    tidied = tidied or space.tidy(self)
+                except Exception:
+                    tidied = True
+                    log.oops("Clearing old thumbnails")
+
+    def empty_trash(self, ids=None) -> dict:
+        """fileops.empty, and the thumbnails of what went."""
+        from . import thumbs
+        with self.db.hide(False), self.db.read() as c:
+            was = {r["id"]: thumbs.key(r) for r in c.execute("SELECT id, rel, size, mtime, fp FROM files WHERE missing=2 AND fp IS NOT NULL")}
+        r = fileops.empty(self.db, ids)
+        with self.db.hide(False), self.db.read() as c:
+            left = {x[0] for x in c.execute("SELECT id FROM files WHERE missing=2")}
+        try:
+            space.drop(self, [k for i, k in was.items() if i not in left])
+        except Exception:
+            log.oops("Clearing the thumbnails of what was emptied")
+        return r
 
     def backup(self, force: bool = False) -> str | None:
         """A copy of the index, checked. See backups.py for which are kept."""
@@ -1761,7 +1792,14 @@ class Library:
             backups.mark(self.data_dir)
             self.note = "This library's index is damaged: part of it can't be read. Close the Gallery and open it again, and it offers to put back the last good backup."
             raise RuntimeError("the index is damaged, so no backup was made of it (the earlier ones are kept)")
+        with self.db.read() as c:
+            cleared = c.execute("SELECT 1 FROM library_meta WHERE key='cleared_on' AND value=?", (time.strftime("%Y-%m-%d"),)).fetchone()
+        if cleared and os.path.exists(today):  # (what was cleared since is only in that one: it's kept too)
+            backups.aside(today)
         os.replace(tmp, today)
+        if cleared:
+            with self.db.write(quiet=True) as c:
+                c.execute("DELETE FROM library_meta WHERE key='cleared_on'")
         backups.unmark(self.data_dir)
         backups.prune(self.data_dir, BACKUPS)
         return today

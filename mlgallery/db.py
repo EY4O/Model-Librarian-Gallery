@@ -658,6 +658,19 @@ class Database:
         if idle:
             self._drop()
 
+    def compact(self) -> None:
+        """The index written anew without the room it no longer uses. Reading goes on meanwhile; writing waits."""
+        with self.write_lock:
+            self._drop()
+            c = self.connect()
+            try:
+                c.execute("PRAGMA temp_store=FILE")  # (a whole copy of it: not in memory)
+                c.execute("VACUUM")
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                _shut(c)
+                self._drop()
+
     def close(self) -> None:
         """No connection stays open from now on (the Gallery ends, or this index was only opened for one job)."""
         with self._kept_lock:

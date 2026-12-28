@@ -164,6 +164,7 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_post("/api/ops/empty", empty)
     r.add_post("/api/ops/bulk", bulk_op)
     r.add_get("/api/ops", history)
+    r.add_post("/api/ops/undo", ops_undo)
     r.add_post("/api/ops/{oid}/undo", undo)
     r.add_get("/api/albums", albums)
     r.add_post("/api/albums", album_create)
@@ -201,6 +202,9 @@ def make_app(lib: Library, token: str | None = None, *, pick_folder=None, quit=N
     r.add_get("/api/recipes/{rid}/thumb", recipe_thumb)
     r.add_post("/api/recipes/{rid}/comfy", recipe_to_comfy)
     r.add_post("/api/backup", backup_now)
+    r.add_get("/api/space", space_view)
+    r.add_get("/api/space/gone", space_gone)
+    r.add_post("/api/space/clear", space_clear)
     r.add_post("/api/open-data", open_data)
     r.add_get("/api/details", details)
     r.add_post("/api/trouble", trouble)
@@ -392,7 +396,7 @@ _PRIVATE_IN_PATH = (("id", ("/api/file/", "/api/thumb/"), "files"), ("fid", ("/a
                     ("aid", ("/api/artists/",), "artists"), ("cid", ("/api/characters/",), "characters"), ("oid", ("/api/ops/",), "ops"))
 _PRIVATE_IN_BODY = {"/api/sort": ("file", "files"), "/api/sort/undo": ("file", "files"), "/api/characters/{cid}/review": ("files", "files"),
                     "/api/file/{id}/characters": ("character", "characters"),
-                    "/api/runs": ("workflow", "files"), "/api/albums/delete": ("ids", "albums"), "/api/duplicates/keep": ("ids", "files")}
+                    "/api/ops/undo": ("ids", "ops"), "/api/runs": ("workflow", "files"), "/api/albums/delete": ("ids", "albums"), "/api/duplicates/keep": ("ids", "files")}
 _PRIVATE_BY_NAME = {"/api/tags/change", "/api/albums/move", "/api/folders/{fid}/dirs/rename", "/api/folders/{fid}/dirs/move", "/api/folders/{fid}/dirs/delete"}
 _FIRST = "There's something Private in it. Show what's Private first (Settings, Private), then try again."
 
@@ -1597,9 +1601,36 @@ async def restore(request, b):
 
 @_op
 async def empty(request, b):
-    from . import fileops
     ids = await _ids(request, b) if b.get("selection") is not None else None
-    return await asyncio.to_thread(fileops.empty, _lib(request).db, ids)
+    return await asyncio.to_thread(_lib(request).empty_trash, ids)
+
+
+@_op
+async def ops_undo(request, b):
+    """{ids}: a run of History steps, undone together."""
+    from . import fileops
+    return await asyncio.to_thread(fileops.undo_run, _lib(request).db, b.get("ids"))
+
+
+async def space_view(request):
+    from . import space
+    return web.json_response(await asyncio.to_thread(space.overview, _lib(request)))
+
+
+async def space_gone(request):
+    from . import space
+    return web.json_response(await asyncio.to_thread(space.gone, _lib(request)))
+
+
+@_op
+async def space_clear(request, b):
+    """{what: thumbs, backups, damaged, index or gone, and for that one ids: which; mine: also what you rated, tagged...}"""
+    from . import space
+    try:
+        return await asyncio.to_thread(space.clear, _lib(request), str(b.get("what") or ""), b.get("mine") is True, b.get("ids"))
+    except (OSError, RuntimeError, sqlite3.Error) as ex:  # (no backup could be made first, or the disk is full)
+        from .fileops import OpError
+        raise OpError(f"That couldn't be done: {getattr(ex, 'strerror', None) or ex}")
 
 
 @_op
@@ -1633,7 +1664,7 @@ async def file_edit(request, b):
 
 async def history(request):
     from . import fileops
-    return web.json_response({"ops": await asyncio.to_thread(fileops.history, _lib(request).db)})
+    return web.json_response({"ops": await asyncio.to_thread(fileops.history, _lib(request).db, runs=request.query.get("runs") == "1")})
 
 
 async def undo(request):
@@ -2737,12 +2768,13 @@ async def reveal(request):
 
 
 async def thumb(request):
+    from .thumbs import SHARPER
     try:
         fid = int(request.match_info["id"])
     except ValueError:
         return _err("bad id")
     size = int(request.query.get("s", 0) or 0)
-    path = await asyncio.to_thread(_lib(request).thumbs.get, fid, size if size in (512, 768) else None)
+    path = await asyncio.to_thread(_lib(request).thumbs.get, fid, size if size in SHARPER else None)
     if not path:
         return web.Response(status=404)
     return web.FileResponse(path, headers={"Cache-Control": "max-age=86400", "Content-Type": "image/webp"})

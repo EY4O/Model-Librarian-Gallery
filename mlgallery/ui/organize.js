@@ -37,6 +37,18 @@ export async function undo(opId) {
   if (r?.files?.length) await undone(r.files);
 }
 
+// a run of steps (History shows it as one line), undone together
+async function undoRun(o) {
+  try {
+    const r = await api("/ops/undo", { method: "POST", body: { ids: o.steps.map((s) => s.id) } });
+    const not = r.failed?.length || 0, gone = r.gone?.length || 0;
+    toast(r.out ? `Undone, except ${plural(r.out, "file")} of a folder that isn't in the library any more: add it again, and they're in its Trash.`
+      : not ? `Undone, except ${plural(not, "file")} that couldn't be put back right now.`
+      : gone ? `Undone, except ${plural(gone, "file")} emptied from the Trash since: look in the Windows Recycle Bin.` : `Undone: ${o.summary}.`);
+  } catch (e) { return failed(e, () => undoRun(o)); }
+  await refreshAll(true);
+}
+
 // Ctrl+Z: the latest thing that can be undone (one at a time: two quick presses undo two steps, not the same one twice)
 let undoing = Promise.resolve();
 export function undoLast() {
@@ -698,14 +710,26 @@ function compare(g, keep, choose, { both = "Keep all", keepAll = null } = {}) {
 // ---------------------------------------------------------------- History
 export async function renderHistory(root) {
   let ops;
-  try { ({ ops } = await api("/ops")); } catch (e) { return cantLoad(root, e, () => renderHistory(root)); }
+  try { ({ ops } = await api("/ops?runs=1")); } catch (e) { return cantLoad(root, e, () => renderHistory(root)); }
+  const button = (o) => (o.undone ? h("span.st-none", {}, "Undone") : o.undoable ? h("button.btn.small", { type: "button", "aria-label": `Undo: ${o.summary}`, onclick: async (e) => {
+    e.currentTarget.disabled = true;
+    await (o.steps ? undoRun(o) : undo(o.id));
+    renderHistory(root);
+  } }, o.steps ? "Undo all" : "Undo") : h("span.st-none", { title: "Restore the files from the Windows Recycle Bin" }, "In the Recycle Bin"));
+  // a run of deletes, picks or rejects is one line; its steps are in it, for undoing one of them
+  const steps = (o) => {
+    const box = h("details.h-steps", { ontoggle: () => {
+      if (!box.open || box.querySelector("ol")) return;
+      box.append(h("ol", {}, o.steps.map((s) => h("li", {}, h("span.h-when", {}, fmtDate(s.at)), h("span.h-what", {}, s.summary), button(s)))));
+    } }, h("summary", {}, `${o.steps.length.toLocaleString()} steps, from ${fmtDate(o.since)}`));
+    return box;
+  };
   root.replaceChildren(
     h("header.st-head", {}, h("h1", {}, "History"), h("span.st-none", {}, "What you changed, last first. Ctrl+Z undoes the latest.")),
     ops.length ? h("ol.history", {}, ops.map((o) => h("li" + (o.undone ? ".undone" : ""), {},
       h("span.h-when", {}, fmtDate(o.at)),
-      h("span.h-what", {}, o.summary),
-      o.undone ? h("span.st-none", {}, "Undone") : o.undoable ? h("button.btn.small", { type: "button", onclick: async () => { await undo(o.id); renderHistory(root); } }, "Undo")
-        : h("span.st-none", { title: "Restore the files from the Windows Recycle Bin" }, "In the Recycle Bin"))))
+      h("span.h-what", {}, o.summary, o.steps ? steps(o) : null),
+      button(o))))
       : h("div.c-empty", {}, emptyArt("clock"), h("h2", {}, "Nothing yet"), h("p", {}, "Moves, deletes and changes to many files at once show up here, each with an Undo.")));
 }
 

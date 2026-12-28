@@ -123,7 +123,7 @@ def routes(w) -> dict:
         "POST /api/inbox/character": [{"key": "x", "tag": "x"}], "POST /api/inbox/undismiss": NOT, "POST /api/inbox/recycle": [{"keys": []}], "GET /api/inbox/thumb/{key}": [""], "GET /api/inbox/file/{key}": [""],
         "POST /api/open-url": NOT, "POST /api/select": sel, "POST /api/ops/move/plan": [{**s, "folder": w["a"], "sub": ""} for s in sel], "POST /api/ops/move": [{**s, "folder": w["a"], "sub": ""} for s in sel],
         "POST /api/ops/trash": sel, "POST /api/ops/restore": sel, "POST /api/ops/empty": [{}, *sel], "POST /api/ops/bulk": [{**s, "action": a, "value": v} for s in sel for a, v in (("rate", 1), ("tag", "x"), ("untag", "zebra tag"))],
-        "GET /api/ops": [""], "POST /api/ops/{oid}/undo": [{}], "GET /api/albums": [""], "POST /api/albums": NOT, "POST /api/albums/move": [{"path": "zebra album", "to": "x"}, {"path": "zebra album / inner", "to": "x"}],
+        "GET /api/ops": ["", "?runs=1"], "POST /api/ops/undo": [{"ids": [w["op"]]}], "POST /api/ops/{oid}/undo": [{}], "GET /api/albums": [""], "POST /api/albums": NOT, "POST /api/albums/move": [{"path": "zebra album", "to": "x"}, {"path": "zebra album / inner", "to": "x"}],
         "GET /api/albums/mirrors": [""], "POST /api/albums/delete": [{"ids": [w["album"]]}], "POST /api/albums/{aid}": [{"name": "x"}], "POST /api/albums/{aid}/look": [{"icon": "star"}], "DELETE /api/albums/{aid}": [{}],
         "GET /api/smart/fields": [""], "POST /api/smart/count": [{"rules": {"match": "all", "rules": [{"field": "search", "op": "matches", "value": "zebr"}]}}],
         "GET /api/duplicates": [""], "POST /api/duplicates/keep": [{"ids": ids}], "POST /api/duplicates/unkeep": NOT, "POST /api/file/{id}/open-in-comfy": [{}], "POST /api/file/{id}/recipe": [{}],
@@ -132,6 +132,7 @@ def routes(w) -> dict:
         "POST /api/export": [{**s, "dest": str(w["media"] / "out")} for s in sel], "GET /api/export": [""], "POST /api/export/stop": [{}],
         "GET /api/recipes": [""], "POST /api/recipes/import": NOT, "POST /api/recipes/from-files": sel, "GET /api/recipes/{rid}": NOT, "POST /api/recipes/{rid}": NOT, "DELETE /api/recipes/{rid}": NOT,
         "GET /api/recipes/{rid}/thumb": NOT, "POST /api/recipes/{rid}/comfy": NOT,  # (recipes are Model Librarian's own list)
+        "GET /api/space": [""], "GET /api/space/gone": [""], "POST /api/space/clear": [{"what": x, "mine": True, "ids": ids} for x in ("thumbs", "gone", "backups", "damaged", "index")],
         "POST /api/backup": NOT, "POST /api/open-data": NOT, "GET /api/details": [""], "POST /api/trouble": NOT, "POST /api/shortcut": NOT, "POST /api/file/{id}/note": [{"note": "x"}],
         "POST /api/eagle/read": NOT, "GET /api/eagle/read": [""], "POST /api/eagle/stop": NOT, "POST /api/eagle/seen": NOT, "POST /api/eagle/apply": NOT, "GET /api/eagle/folders": NOT, "POST /api/eagle/send": NOT,
         "GET /api/sort": ["", *view[:4], "?q=zebra"], "POST /api/sort": [{"file": i, "verdict": "rate", "value": 1}, {"file": str(i), "verdict": "keep"}], "POST /api/sort/undo": [{"file": i, "was": None}], "POST /api/sort/reset": NOT,

@@ -1,8 +1,8 @@
 // Model Librarian Gallery: Settings - the library, folders, phones and tablets, thumbnails, videos, Model Librarian, ComfyUI, the data folder, updates.
 
-import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, keepFocus, lib, modal, plural, progressBar, toast } from "./util.js";
-import { dialog, done } from "./organize.js";
-import { privateCard } from "./private.js";
+import { KINDS, Pace, api, ask, askText, baseName, cantLoad, copyText, fmtDate, fmtLeft, fmtSize, h, has, icon, job, keepFocus, lib, media, modal, plural, progressBar, toast } from "./util.js";
+import { dialog, done, refresh } from "./organize.js";
+import { privateCard, privateNow } from "./private.js";
 import { qrSvg } from "./qr.js";
 
 const field = (label, control, note) => h("div.set-row", {}, h("label.set-label", {}, label), h("div.set-control", {}, control, note ? h("p.note", {}, note) : null));
@@ -23,7 +23,7 @@ function saved(input, err, { clear = false } = {}) {
 const REDRAW = new Set(["ffmpeg", "ml_data", "comfy_url"]);
 
 const ICON = { Library: "home", Folders: "folder", "New downloads": "save", Private: "lock", "Phone and tablet": "phone", "In the background": "clock",
-  "Thumbnails and videos": "image", "Model Librarian and ComfyUI": "graph", Eagle: "box", "XMP sidecars": "note", "The Gallery's data": "archive",
+  "Thumbnails and videos": "image", "Model Librarian and ComfyUI": "graph", Eagle: "box", "XMP sidecars": "note", "The Gallery's data": "archive", Space: "drive",
   Updates: "rescan", "If something goes wrong": "help" };
 
 // the sections down the left, to jump to; the one at the top of the page is marked as you scroll
@@ -114,7 +114,7 @@ export async function renderSettings(root, ctx) {
     background(s, save),
     h("section.st-card.set", { "aria-label": "Thumbnails and videos" },
       h("div.st-card-head", {}, h("h2", {}, "Thumbnails and videos")),
-      field("Thumbnail size", thumbSize, "A bigger size is made in the background as tiles need it; the smaller ones stay in the cache."),
+      field("Thumbnail size", thumbSize, "A bigger size is made in the background as tiles need it; the ones made before stay until you clear them (Space, below)."),
       field("ffmpeg", text("ffmpeg", "Empty: found on PATH", "ffmpeg path"),
         s.ffmpeg_found ? `Using ${s.ffmpeg_found} for video posters and lengths.` : "Not found: videos get no poster or length until it's installed (or its path is set here).")),
     h("section.st-card.set", { "aria-label": "Model Librarian and ComfyUI" },
@@ -166,6 +166,7 @@ export async function renderSettings(root, ctx) {
         h("button.btn.small", { type: "button", onclick: async () => {
           try { await api("/shortcut", { method: "POST" }); toast("Added to the Start menu."); renderSettings(root, ctx); } catch (e) { toast(e.message, true); }
         } }, s.shortcut ? "Make it again" : "Add the Gallery to the Start menu")), "Starts it in its own window, with its icon.")),
+    space(ctx),
     updates(s, () => renderSettings(root, ctx), save),
     h("section.st-card.set", { "aria-label": "If something goes wrong" },
       h("div.st-card-head", {}, h("h2", {}, "If something goes wrong")),
@@ -175,6 +176,100 @@ export async function renderSettings(root, ctx) {
   const body = h("div.set-body", {}, ...[...root.children].filter((c) => c.matches("section")));
   root.append(h("div.set-layout", {}, index(body, root), body));
   back();
+}
+
+// ---------------------------------------------------------------- Space: what the Gallery's own data takes, and clearing what isn't needed (space.py)
+let counted = null;  // (how it was last time: there at once when the page is drawn again, unless what's Private was shown then)
+function space(ctx) {
+  const rows = h("div.sp-rows", {}, h("p.st-none", { role: "status" }, "Counting…"));
+  const free = h("span.st-none");
+  const count = async (at = null) => {
+    try { counted = { ...await api("/space"), shown: !!privateNow().shown }; } catch (e) { return rows.isConnected && cantLoad(rows, e, count, { stale: !counted }); }
+    draw(counted, at);
+  };
+  // one button: it asks first where that can't be undone, says how it went, and the figures are counted again
+  const clear = (id, label, body, { sure = null, said }) => h("button.btn.small", { type: "button", id, onclick: async (e) => {
+    const b = e.currentTarget;
+    if (sure && !await ask(sure.title, sure.text, { ok: sure.ok, danger: true })) return;
+    b.disabled = true;
+    b.textContent = "Clearing…";
+    try { toast(said(await api("/space/clear", { method: "POST", body }))); } catch (ex) { toast(ex.message, true); }
+    await count(id);
+  } }, label);
+  const draw = (d, at = null) => {
+    const { thumbs: t, backups: b, gone: g, index: x, trash: bin } = d;
+    const loose = x.free >= 1e6 && x.free >= x.bytes * 0.05;
+    free.textContent = `${fmtSize(d.free)} free on that drive`;
+    const row = (label, says, button, note) => field(label, h("div.row.sp-row", {}, h("span.sp-n", {}, says), button), note);
+    rows.replaceChildren(
+      row("Thumbnails", `${fmtSize(t.bytes)} in ${plural(t.n, "file")}`,
+        t.spare ? clear("sp-thumbs", `Clear ${fmtSize(t.spare_bytes)}`, { what: "thumbs" }, { said: (r) => `Cleared ${plural(r.n, "thumbnail")}: ${fmtSize(r.bytes)}.` }) : h("span.st-none", {}, "All in use"),
+        "What can be cleared is of pictures that aren't in your folders any more, and in sizes that aren't used now. One that's needed after all is made again; the list of pictures that are gone (below) has no pictures in it after this. Those of what you empty from the Trash go by themselves."),
+      row("Pictures that are gone", g.n ? `${plural(g.n, "picture")} still on record` : "None on record",
+        g.n ? h("button.btn.small", { type: "button", id: "sp-gone", onclick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try { await goneDialog(() => count("sp-gone")); } finally { b.disabled = false; }
+        } }, "Look through them…") : null,
+        "Deleted or moved away outside the Gallery. It keeps their prompt, ratings and tags, for if they come back, until you clear them. Only folders that are reachable now are counted."),
+      row("Backups", b.n ? `${fmtSize(b.bytes)} in ${plural(b.n, "copy", "copies")} of the index` : "None yet",
+        b.spare ? clear("sp-backups", `Clear ${fmtSize(b.spare_bytes)}`, { what: "backups" }, {
+          sure: { title: `Delete ${plural(b.spare, "older copy", "older copies")}?`, text: "The newest good backup stays. The older ones are deleted for good, and with them the ratings and tags as they were on those days, those of pictures you've cleared since too.", ok: "Delete them" },
+          said: (r) => (r.n ? `Deleted ${plural(r.n, "older copy", "older copies")}: ${fmtSize(r.bytes)}.` : "Nothing deleted: none of the backups could be checked as good, so they all stay.") }) : null,
+        "One is made each day and the last 7 days are kept, so they come back over a week."),
+      d.damaged.n ? row("Damaged index", `${fmtSize(d.damaged.bytes)}, kept when a backup took its place`, clear("sp-damaged", `Clear ${fmtSize(d.damaged.bytes)}`, { what: "damaged" }, {
+        sure: { title: "Delete the damaged index?", text: "It may hold ratings and tags from after the backup that took its place, which are nowhere else. It's deleted for good.", ok: "Delete it" },
+        said: (r) => `Deleted the damaged index: ${fmtSize(r.bytes)}.` })) : "",
+      row("Index", `${fmtSize(x.bytes)}${loose ? `, ${fmtSize(x.free)} of it empty` : ""}`,
+        loose ? clear("sp-index", "Shrink it", { what: "index" }, { said: (r) => `The index is ${fmtSize(r.bytes)} smaller.` }) : null,
+        "What the Gallery knows of your files. Clearing pictures that are gone leaves empty room in it, which new ones use up again."),
+      row("Trash", bin.n || bin.edits ? [bin.n ? `${fmtSize(bin.bytes)} in ${plural(bin.n, "file")}` : null, bin.edits ? `${fmtSize(bin.edits)} of originals kept for undoing edits` : null].filter(Boolean).join(", and ") : "Empty",
+        bin.n ? h("button.btn.small", { type: "button", id: "sp-trash", onclick: () => ctx.show("trash") }, "Open the Trash") : null,
+        "Beside your own files, in each library folder. Emptying the Trash sends them to the Windows Recycle Bin."));
+    if (at && (!document.activeElement || document.activeElement === document.body)) (document.getElementById(at) || rows.querySelector("button"))?.focus({ preventScroll: true });
+  };
+  const box = h("section.st-card.set", { "aria-label": "Space" },
+    h("div.st-card-head", {}, h("h2", {}, "Space"), free),
+    h("p.note.set-lede", {}, "What the Gallery's own data takes on this PC. Clearing here never touches your pictures and videos."), rows);
+  if (counted && counted.shown === !!privateNow().shown) draw(counted);
+  else counted = null;
+  // counted when it comes into view: it looks through every thumbnail there is
+  const seen = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { seen.disconnect(); count(); } });
+  seen.observe(box);
+  return box;
+}
+
+const YOURS = { marks: "rating or favourite", flags: "flag", tags: "tags", albums: "albums", note: "note", characters: "characters", artist: "artist" };
+// the pictures that are gone but still on record: which they are, and clearing them
+async function goneDialog(again) {
+  let d;
+  try { d = await api("/space/gone"); } catch (e) { return toast(e.message, true); }
+  const list = (part) => h("ul.sp-gone", {}, part.items.map((i) => {
+    const img = h("img", { src: `${media("thumb", i.id)}`, alt: "", loading: "lazy", onerror: () => img.replaceWith(h("span.sp-no")) });
+    return h("li", {}, img, h("span.sp-what", {}, h("span.sp-name", {}, i.name), h("span.st-none", {}, i.folder)),
+      h("span.st-none.sp-when", {}, Object.keys(i.yours).length ? h("span", {}, `Has your ${Object.keys(i.yours).map((k) => YOURS[k]).join(", ")}`) : null, h("span", {}, `Gone since ${fmtDate(i.at)}`)));
+  }), part.n > part.items.length ? h("li.st-none", {}, `and ${(part.n - part.items.length).toLocaleString()} more`) : null);
+  const mine = h("input", { type: "checkbox", id: "sp-mine", onchange: () => label() });
+  const { dlg } = dialog("Pictures that are gone", h("div.sp-dialog", {},
+    h("p.note", {}, "These aren't in their folders any more. Cleared, the Gallery forgets their prompts, ratings and tags: one that comes back later is new to it. This can't be undone; a backup of the index is made first, and the older ones have them for up to a week."),
+    d.plain.n ? h("details", { open: !d.yours.n }, h("summary", {}, `${plural(d.plain.n, "picture")} with nothing of yours`), list(d.plain)) : null,
+    d.yours.n ? h("label.check", { for: "sp-mine" }, mine, ` Also the ${plural(d.yours.n, "picture")} you've rated, tagged or put somewhere`) : null,
+    d.yours.n ? h("details", { open: true }, h("summary", {}, "Which they are"), list(d.yours)) : null), {
+    wide: true, danger: true, submitLabel: "Clear", submit: async () => {
+      const r = await api("/space/clear", { method: "POST", body: { what: "gone", mine: mine.checked, ids: [...d.plain.ids, ...(mine.checked ? d.yours.ids : [])] } });
+      toast(r.n ? `Cleared ${plural(r.n, "picture")} that ${r.n === 1 ? "is" : "are"} gone.` : "Nothing to clear: they're back, or their folder isn't reachable now.");
+      refresh();
+      again();
+      return true;
+    } });
+  const go = dlg.querySelector("button[type=submit]");
+  dlg.querySelector(".row.end button[type=button]").focus();  // (Cancel: Enter on the tick box would clear them)
+  const label = () => {
+    const n = d.plain.n + (mine.checked ? d.yours.n : 0);
+    go.disabled = !n;
+    go.textContent = n ? `Clear ${plural(n, "picture")}` : "Clear";
+  };
+  label();
 }
 
 // what a bug report needs (log.py), shown first: you see everything that would be copied

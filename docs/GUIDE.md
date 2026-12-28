@@ -83,6 +83,11 @@ Everything Model Librarian Gallery does, in detail. New here? Start with the [RE
 - Thumbnails are small WebP files kept by fingerprint, made in the background, newest first. Videos get a poster frame from ffmpeg.
 - While the Gallery works in the background (indexing, thumbnails, reading prompts, dates and artists), the status bar shows a bar and about how long is left.
 - The index is one SQLite file, backed up daily (the last 7 kept, and never the only full ones). If the index is damaged or gone when the Gallery starts, it offers to put the newest good backup back; a damaged index is kept beside it. Your files' own data can always be read again from them; your ratings, tags, albums and characters live in the index (and in XMP sidecars too, if you turn them on). This PC's library keeps it in `%LOCALAPPDATA%\Model Librarian Gallery`.
+- **Settings → Space** (1.47.0+) shows what the Gallery's own data takes, and clears what isn't needed. It never touches your pictures and videos.
+  - **Thumbnails** of pictures that aren't in your folders any more, and in sizes that aren't used now. One that's needed after all is made again. Those of what you empty from the Trash go at once, and leftovers once a day.
+  - **Pictures that are gone**: deleted or moved away outside the Gallery. It keeps their prompt, ratings and tags, for if they come back. **Look through them…** lists them; clearing leaves out the ones you've rated, tagged or put somewhere, unless you tick that. It can't be undone, so a backup of the index is made first. Pictures on a drive that's away, or in a folder that can't be read, aren't counted as gone, and nothing is cleared while folders are still being looked through.
+  - **Backups**: the older ones, keeping the newest good one (and the fullest, if that has far more of yours in it). A damaged index that a backup took the place of has its own line, as it may hold ratings and tags that are nowhere else.
+  - **Index**: written anew without the empty room in it, when there's enough of that to matter.
 - Hidden and system folders, and Eagle libraries (`*.library`), are never indexed.
 
 ## Artists, sources and new downloads
@@ -177,6 +182,7 @@ A folder, an album or a tag you make Private is out of sight until you ask for i
 
 ## Safety
 
+- In **History**, deletes, picks and rejects made one after another (up to ten minutes apart) are one line, with **Undo all**. Open it to see each step and undo just one. Ctrl+Z still undoes the latest step only.
 - Indexing only reads. Files are moved or deleted only when you ask, and what you change about them is in **History** with **Undo** (Ctrl+Z), their notes, artists and characters too. Two things aren't: the **Prompt** card on a character's page (its series, tags and outfits), and recipes.
 - A move shows what will happen first and only goes into your library folders. Across drives it copies, compares the copy with the original from start to end, then removes the original.
 - **Delete** moves a file to the Gallery's Trash (a hidden `.mlg-trash` folder in its own library folder), from where **Put back** restores it. Emptying the Trash sends files to the Windows Recycle Bin.

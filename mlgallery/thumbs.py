@@ -20,6 +20,7 @@ BG = (27, 28, 33)  # transparent parts are shown on the grid's own colour
 MAX_RATIO = 4      # a very long image is cropped to 4:1 around its middle, not shrunk to a sliver
 ABSENT_WAIT = 300  # seconds before a file that wasn't there is tried again (a rescan marks it missing meanwhile)
 VIEW_PX = 3840     # the long side of what the viewer shows for a picture the window can't show itself
+SHARPER = (512, 768)  # the other sizes a tile may ask for, made as they're needed (server.thumb)
 NOT_IN_BROWSER = (".heic", ".heif", ".tif", ".tiff")  # pictures Edge WebView2 can't show: the viewer gets display()
 
 

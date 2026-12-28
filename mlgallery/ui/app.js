@@ -1020,6 +1020,7 @@ const settingsCtx = {
   addFolder: async () => { await addFolder(); if (state.view === "settings") renderSettings(pageRoot, settingsCtx); },
   rescan: (f) => rescan(f),
   removeFolder: async (f) => { await removeFolder(f); renderSettings(pageRoot, settingsCtx); },
+  show: (view) => jump(() => selectView(view)),
 };
 
 async function loadCharacters() {
@@ -1569,7 +1570,7 @@ org.onChange(async (undone = false) => {
   else if (state.view === "downloads") renderDownloads(pageRoot, pageCtx);  // (filed, or a filing undone)
   else if (state.view === "tags") renderTags(pageRoot, pageCtx);
   else if (state.view === "artists") renderArtists(pageRoot, pageCtx);  // (one deleted, or brought back)
-  else if (state.view === "settings" && $("viewer").hidden && privateNow().shown !== hadPrivate) renderSettings(pageRoot, pageCtx);  // (what's Private shown: its list)
+  else if (state.view === "settings" && $("viewer").hidden && privateNow().shown !== hadPrivate) renderSettings(pageRoot, settingsCtx);  // (what's Private shown: its list)
   else if (undone) {
     if (state.view === "duplicates") org.renderDuplicates(pageRoot);
     else if (state.view === "review") renderReview(pageRoot, pageCtx);

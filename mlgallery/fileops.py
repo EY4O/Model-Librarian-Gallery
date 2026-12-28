@@ -16,6 +16,7 @@ from __future__ import annotations
 import filecmp
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -618,8 +619,9 @@ def _recount(c) -> None:
 
 # ---------------------------------------------------------------- undo
 @whole
-def put_back(db, items: list[dict], op_id: int) -> dict:
-    """Undo for files that went to the Trash (and, with a folder's, its own step). Raises when none can come back."""
+def put_back(db, items: list[dict], op_id) -> dict:
+    """Undo for files that went to the Trash (and, with a folder's, its own step; op_id: the step, or several). Raises when
+    none can come back."""
     ids = [it["id"] for it in items]
     with db.read() as c:
         states: dict[int, int] = {}
@@ -627,6 +629,7 @@ def put_back(db, items: list[dict], op_id: int) -> dict:
             part = ids[k:k + 500]
             states.update({r[0]: r[1] for r in c.execute(f"SELECT id, missing FROM files WHERE id IN ({','.join('?' * len(part))})", part)})
         folders = {r[0] for r in c.execute("SELECT id FROM folders")}
+        was = {}  # (the number a file has now -> the one in the step)
         if any(i not in states for i in ids):  # (their folder taken out of the library and added again: they're other records now)
             now: dict[str, list] = {}
             for r in c.execute("SELECT trash_rel, id, folder_id FROM files WHERE missing=2 AND trash_rel IS NOT NULL ORDER BY id"):
@@ -640,15 +643,19 @@ def put_back(db, items: list[dict], op_id: int) -> dict:
                     if same:
                         i = same[0]
                         states[i] = 2
+                        was[i] = it["id"]
                 ids.append(i)
     if not states and not folders & {int(it.get("folder") or 0) for it in items}:
         raise OpError("Their folder isn't in the library any more: add it again, and they're in its Trash.")
     r = restore(db, [i for i in ids if states.get(i) == 2], as_op=False)
     back = sum(1 for i in ids if states.get(i) in PRESENT)  # put back already
-    result = {"undone": r["restored"] + back, "failed": [f["id"] for f in r["failed"]], "gone": [i for i in ids if i not in states]}
+    out = [i for i, it in zip(ids, items) if i not in states and it.get("folder") is not None and it["folder"] not in folders]  # (not emptied: in the Trash of a folder that was taken out)
+    result = {"undone": r["restored"] + back, "failed": [was.get(f["id"], f["id"]) for f in r["failed"]] + out, "gone": [i for i in ids if i not in states and i not in set(out)]}
+    if out:
+        result["out"] = len(out)
     if not result["undone"] and not result["failed"]:
         with db.write() as c:
-            c.execute("UPDATE ops SET undone=? WHERE id=?", (time.time(), op_id))
+            c.executemany("UPDATE ops SET undone=? WHERE id=?", [(time.time(), i) for i in (op_id if isinstance(op_id, list) else [op_id])])
         raise OpError("Those files were emptied from the Trash since: they're in the Windows Recycle Bin.")
     return result
 
@@ -746,6 +753,103 @@ def undo(db, op_id: int) -> dict:
     return result
 
 
+# steps you make many of one after another, a picture at a time (deleting in Swipe, picking and rejecting): shown as one line
+# in History, each a little after the one before, and undone together
+RUNS = {"trash", "flags"}
+RUN_GAP = 600     # seconds between two of them, at the most
+RUN_FILES = 5000  # files in one, at the most
+
+
+@whole
+def undo_run(db, op_ids) -> dict:
+    """Undo several steps of one kind (RUNS) in one go: as if each was undone, the last first."""
+    if not isinstance(op_ids, list) or not op_ids or len(op_ids) > RUN_FILES or not all(type(i) is int for i in op_ids):
+        raise OpError("Which steps?")
+    ids = sorted(set(op_ids), reverse=True)
+    with db.read() as c:
+        ops = [r for i in ids if (r := c.execute("SELECT id, kind, undone, data FROM ops WHERE id=?", (i,)).fetchone()) and not r["undone"]]
+    if not ops:
+        raise OpError("That was undone already.")
+    kind = ops[0]["kind"]
+    if kind not in RUNS or any(r["kind"] != kind for r in ops):
+        raise OpError("Those can't be undone together: undo them one by one.")
+    about = [(r["id"], json.loads(r["data"])) for r in ops]
+    if kind == "trash":
+        items = {}
+        for _, data in about:
+            for it in data:
+                items.setdefault(it["id"], it)  # (put in the Trash twice: where it is since the last time)
+        result = put_back(db, list(items.values()), [i for i, _ in about])
+    else:
+        from . import bulk
+        flags: dict[int, dict] = {}  # from what each was made last, back to what it was before the first
+        for _, data in about:
+            for it in data:
+                f = flags.setdefault(it["file_id"], dict(it))
+                if "to" in it and f["flag"] == it["to"]:
+                    f["flag"] = it["flag"]
+        result = bulk.undo(db, kind, list(flags.values()))
+    stuck = set(result.get("failed") or [])
+    done = [i for i, data in about if not any(it.get("id") in stuck for it in data)] if stuck else [i for i, _ in about]
+    with db.write() as c:
+        c.executemany("UPDATE ops SET undone=? WHERE id=?", [(time.time(), i) for i in done])
+        if kind == "trash":
+            scan.pair_live(c, _touched(list(items.values())))
+        _recount(c)
+    db.user_change()
+    if stuck and not result.get("undone"):
+        raise OpError("Nothing could be undone: the files can't be put back right now.")
+    return result
+
+
+def _many(kind: str, steps: list[dict]) -> str:
+    """What a run of steps did, in one line: each step's own words added up."""
+    did: dict[str, int] = {}
+    for s in reversed(steps):
+        m = re.fullmatch(r"(.+?) ([\d,]+) files?(.*)", s["summary"])
+        if not m:  # (one with no number: it may have been about something Private)
+            return f"{s['summary']}, in {len(steps):,} steps"
+        said = (m[1], m[3])
+        did[said] = did.get(said, 0) + int(m[2].replace(",", ""))
+    out = [f"{a} {n:,} file{'s' if n != 1 else ''}{z}" for (a, z), n in did.items()]
+    out = [x if not k else x[0].lower() + x[1:] for k, x in enumerate(out)]
+    return " and ".join([", ".join(out[:-1]), out[-1]] if len(out) > 1 else out)
+
+
+def _name_it(c, step: dict) -> None:
+    """Which file a step of one file was about, in its words: "Moved 1 file to the Trash" -> "Moved p1.png to the Trash"."""
+    if step["kind"] not in RUNS or not re.search(r" 1 file(?!s)", step["summary"]):
+        return
+    r = c.execute("SELECT f.name FROM ops o JOIN files f ON f.id=json_extract(o.data, ?) WHERE o.id=?", ("$[0].id" if step["kind"] == "trash" else "$[0].file_id", step["id"])).fetchone()
+    if r:  # (emptied since: not known any more. Private: not told)
+        step["summary"] = re.sub(r" 1 file(?!s)", lambda _: f" {r[0]}", step["summary"], count=1)
+
+
+def _in_runs(lines, limit: int) -> list[dict]:
+    """History's lines (the last first), a run of steps as one: with the steps in it, and the ids to undo together."""
+    out: list[dict] = []
+    going: dict[tuple, dict] = {}
+    for o in lines:
+        k = (o["kind"], bool(o["undone"]))
+        run = going.get(k) if o["kind"] in RUNS else None
+        n = int(m[1].replace(",", "")) if (m := re.search(r"([\d,]*\d) file", o["summary"])) else 1
+        if run and run["steps"][-1]["at"] - o["at"] <= RUN_GAP and run["n"] + n <= RUN_FILES:
+            run["steps"].append(o)
+            run["n"] += n
+            continue
+        if len(out) >= limit:
+            going.pop(k, None)
+            if not going:
+                break
+            continue
+        line = {"steps": [o], "n": n}
+        out.append(line)
+        if o["kind"] in RUNS:
+            going[k] = line
+    return [x["steps"][0] if len(x["steps"]) == 1 else {**x["steps"][0], "summary": _many(x["steps"][0]["kind"], x["steps"]), "since": x["steps"][-1]["at"], "steps": x["steps"]}
+            for x in out]
+
+
 def _about(data, most: int = 4) -> list[int]:
     """The files a step was about, when they're few: the viewer goes back to the one whose step was undone."""
     items = data if isinstance(data, list) else (data.get("items") or [data]) if isinstance(data, dict) else []
@@ -753,18 +857,22 @@ def _about(data, most: int = 4) -> list[int]:
     return sorted(ids) if len(ids) <= most else []
 
 
-def history(db, limit: int = 100) -> list[dict]:
-    """The last steps (without those about something Private, while that's out of sight)."""
+def history(db, limit: int = 100, runs: bool = False) -> list[dict]:
+    """The last steps (without those about something Private, while that's out of sight). runs: a run of them as one line."""
     from . import private
     with db.read() as c:
-        out = []
-        for r in private.history(c, int(limit)) if db.hiding else \
-                c.execute("SELECT id, at, kind, summary, undone, data FROM ops ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall():
-            undoable = r["kind"] != "empty" and not r["undone"]
-            if undoable and r["kind"] == "edit":  # a replaced original sent to the Recycle Bin (by emptying the Trash) can't come back from here
-                data = json.loads(r["data"])
+        look = private.LOOK if runs else int(limit)
+        rows = private.history(c, look) if db.hiding else c.execute("SELECT id, at, kind, summary, undone FROM ops ORDER BY id DESC LIMIT ?", (look,)).fetchall()
+        out = [{"id": r["id"], "at": r["at"], "kind": r["kind"], "summary": r["summary"], "undone": r["undone"], "undoable": r["kind"] != "empty" and not r["undone"]} for r in rows]
+        if runs:
+            out = _in_runs(out, limit)
+            for o in out:
+                for s in o.get("steps") or [o]:
+                    _name_it(c, s)
+        for o in out:
+            if o["undoable"] and o["kind"] == "edit":  # a replaced original sent to the Recycle Bin (by emptying the Trash) can't come back from here
+                data = json.loads(c.execute("SELECT data FROM ops WHERE id=?", (o["id"],)).fetchone()[0])
                 if data.get("backup_rel"):
                     f = _row(c, data["id"])
-                    undoable = bool(f) and os.path.isfile(_full(f["root"], data["backup_rel"]))
-            out.append({"id": r["id"], "at": r["at"], "kind": r["kind"], "summary": r["summary"], "undone": r["undone"], "undoable": undoable})
+                    o["undoable"] = bool(f) and os.path.isfile(_full(f["root"], data["backup_rel"]))
         return out

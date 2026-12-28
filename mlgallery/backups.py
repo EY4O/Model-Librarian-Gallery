@@ -19,8 +19,9 @@ import urllib.parse
 
 from . import yours
 
-NAME = re.compile(r"library-(\d{4})-(\d\d)-(\d\d)\.db$")
+NAME = re.compile(r"library-(\d{4})-(\d\d)-(\d\d)(?:-\d{6})?\.db$")  # (with a time: an earlier one of that day, see aside)
 PART = re.compile(r"library-\d{4}-\d\d-\d\d\.db\.part(-wal|-shm|-journal)?")
+DAMAGED = re.compile(r"library-damaged-[\d-]+\.db(-wal|-shm)?")
 MARK = "index-damaged"  # a file beside the index: the daily check found it so
 
 
@@ -91,11 +92,21 @@ def _leavings(data: str) -> None:
             pass
 
 
+def aside(path: str) -> None:
+    """Today's backup under a name of its own, so the next one doesn't take its place: listed before it, as it's older."""
+    at = time.time()
+    while os.path.exists(to := path[:-3] + time.strftime("-%H%M%S.db", time.localtime(at))):
+        at += 1
+    os.replace(path, to)
+
+
 def prune(data: str, keep: int) -> None:
-    """Drop the ones before the last `keep`, but not the fullest of them if the newest has far less of yours in it."""
+    """Drop the ones of before the last `keep` days, but not the fullest of them if the newest has far less of yours in it."""
     _leavings(data)
     there = listing(data)
-    due = there[:-keep]
+    day_of = lambda p: NAME.match(os.path.basename(p)).groups()
+    late = set(sorted({day_of(p) for p in there})[-keep:])
+    due = [p for p in there if day_of(p) not in late]
     if not due:
         return
     n, best = max((said(p), p) for p in due)
@@ -106,6 +117,52 @@ def prune(data: str, keep: int) -> None:
             os.remove(p)
         except OSError:
             pass
+
+
+def damaged(data: str) -> list[str]:
+    """The damaged indexes a backup took the place of. What was rated after that backup is nowhere else."""
+    try:
+        return [os.path.join(data, f) for f in sorted(os.listdir(data)) if DAMAGED.fullmatch(f)]
+    except OSError:
+        return []
+
+
+def size(paths) -> int:
+    n = 0
+    for p in paths:
+        try:
+            n += os.path.getsize(p)
+        except OSError:
+            pass
+    return n
+
+
+def older(data: str, quick: bool = False) -> list[str]:
+    """Those that can go: all but the one that would be put back, and the fullest if that has far more of yours in it. None
+    when no backup is any good: what's in the others may be all there is. quick: without reading the whole of one to see that it's good (to say how
+    much that is; thin looks)."""
+    keep = next((p for p in reversed(listing(data)) if said(p)), None) if quick else best(data)
+    if not keep:
+        return []
+    n, full = max((said(p), p) for p in listing(data))
+    return [p for p in listing(data) if p != keep and not (p == full and n > 2 * said(keep))]
+
+
+def thin(data: str) -> dict:
+    return drop(older(data))
+
+
+def drop(paths) -> dict:
+    n = freed = 0
+    for p in paths:
+        b = size([p])
+        try:
+            os.remove(p)
+        except OSError:
+            continue
+        n += 1
+        freed += b
+    return {"n": n, "bytes": freed}
 
 
 def mark(data: str) -> None:
