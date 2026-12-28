@@ -1295,11 +1295,20 @@ def test_video_scrubbing(server, tmp_path):
                 await e.js("const q = document.getElementById('q'); q.value = 'scrubme'; q.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
                 tile = "[...document.querySelectorAll('.tile')].find(t => t.getAttribute('aria-label') === 'scrubme.mp4')"
                 await e.wait(tile)
-                r = await e.js(f"(() => {{ const r = {tile}.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }})()")
-                y = r[1] + r[3] / 2
-                for f in (0.05, 0.3, 0.95):
-                    await e.call("Input.dispatchMouseEvent", type="mouseMoved", x=r[0] + r[2] * f, y=y)
-                await e.wait(f"{tile}.querySelector('.t-strip.on')")
+                end = time.time() + 30
+                while True:  # (moved until it's there, as a hand does: the grid drawn anew meanwhile, for what was just found out of the file, has a new tile)
+                    r = await e.js(f"(() => {{ const r = {tile}?.getBoundingClientRect(); return r && [r.left, r.top, r.width, r.height]; }})()")
+                    if r:
+                        y = r[1] + r[3] / 2
+                        for f in (0.05, 0.3, 0.95):
+                            await e.call("Input.dispatchMouseEvent", type="mouseMoved", x=r[0] + r[2] * f, y=y)
+                        try:
+                            await e.wait(f"{tile}.querySelector('.t-strip.on')", 3)
+                            break
+                        except TimeoutError:
+                            pass
+                    assert time.time() < end, "no strip"
+                    await asyncio.sleep(0.2)
                 pos = await e.js(f"{tile}.querySelector('.t-strip').style.backgroundPosition")
                 assert pos.startswith("100%"), pos  # (the last of 12 frames, near the right edge)
                 assert abs(float((await e.js(f"{tile}.querySelector('.t-scrub').style.width")).rstrip("%")) - 95) < 1  # (how far in)
