@@ -483,7 +483,8 @@ def _renamed_to(c, old: str, new: str, seen: float) -> bool:
         if not rel and c.execute("SELECT added FROM folders WHERE id=?", (fid,)).fetchone()[0] <= seen:
             return False  # (all of a library folder that was there already)
         where, args = ("AND rel>=? AND rel<?", (rel + "/", rel + "0")) if rel else ("", ())
-        others += c.execute(f"SELECT COUNT(*) FROM files WHERE folder_id=? AND missing=0 AND first_seen<=? {where}", (fid, seen, *args)).fetchone()[0]
+        others += c.execute(f"SELECT COUNT(*) FROM files WHERE folder_id=? AND missing=0 AND MIN(first_seen, last_seen)<=? {where}", (fid, seen, *args)).fetchone()[0]
+        # (one saved while a scan ran is "first seen" when it was made, after that scan began: the scan had it all the same)
     if not others:
         return True
     here = there = 0

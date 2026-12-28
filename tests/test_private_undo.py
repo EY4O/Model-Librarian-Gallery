@@ -172,11 +172,15 @@ def test_a_whole_library_folder_renamed_and_added_again(lib, world):  # noqa: F8
     assert "zebra-8.png" not in shown(lib) and "plain-1.png" in shown(lib)
 
 
-def test_put_in_a_folder_that_was_there_already(lib, world):  # noqa: F811
+@pytest.mark.parametrize("made", ["before", "while it was looked through"])
+def test_put_in_a_folder_that_was_there_already(lib, world, made):  # noqa: F811
     """(The Private folder's only picture, moved by hand into another folder: that one isn't Private.)"""
     top = world["media"] / "open"
     image(top / "beach" / "b.png", seed=60)
     scan_now(lib, world["a"])
+    if made != "before":  # (known since it was made, a moment after that scan began: see scan._visit)
+        with lib.db.write() as c:
+            c.execute("UPDATE files SET first_seen=last_seen+0.001 WHERE name='b.png'")
     os.makedirs(top / "beach" / "deep")
     os.rename(top / "zebra-dir" / "deep" / "zebra-7.png", top / "beach" / "deep" / "zebra-7.png")
     shutil.rmtree(top / "zebra-dir")
