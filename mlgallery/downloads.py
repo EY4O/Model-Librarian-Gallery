@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import credits, fileops, inuse, log, private, scan
+from . import credits, fileops, inuse, log, metadata, private, scan
 from .db import whole
 
 LISTED = 2000          # downloads listed at most, newest first
@@ -591,7 +591,7 @@ def _apply_note(c, fid: int, note: dict) -> tuple[list[str], bool]:
     text = "\n\n".join(x for x in (note.get("title"), note.get("description")) if x)
     noted = bool(text) and not c.execute("SELECT 1 FROM file_notes WHERE file_id=?", (fid,)).fetchone()
     if noted:
-        c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'site')", (fid, text[:4000]))
+        c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'site')", (fid, text[:metadata.NOTE_MAX]))
     metadata.refresh_search(c, fid)
     from . import characters
     characters.match_file(c, fid)  # (its characters, from its tags: a character's booru tag is one of them)

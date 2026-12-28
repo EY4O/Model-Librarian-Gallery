@@ -1172,7 +1172,7 @@ async def character_create(request):
     b = await _body(request)
     try:
         rules, aliases = _rules(b)
-        cid = await asyncio.to_thread(_lib(request).character_save, None, b.get("name"), aliases, rules or [], who=b.get("who"))
+        cid = await asyncio.to_thread(_lib(request).character_save, None, b.get("name"), aliases, rules or [], who=b.get("who"), ops=[])
     except ValueError as ex:
         return _err(str(ex), 422)
     return web.json_response(await asyncio.to_thread(_lib(request).character, cid))
@@ -1195,7 +1195,7 @@ async def character_update(request):
         kw = {"cover": b["cover"]} if "cover" in b else {}
         if "who" in b:
             kw["who"] = b["who"]
-        await asyncio.to_thread(lib.character_save, cid, b.get("name", cur["name"]), aliases if "aliases" in b else cur["aliases"], rules, **kw)
+        await asyncio.to_thread(lib.character_save, cid, b.get("name", cur["name"]), aliases if "aliases" in b else cur["aliases"], rules, ops=[], **kw)
     except ValueError as ex:
         return _err(str(ex), 422)
     return web.json_response(await asyncio.to_thread(lib.character, cid))
@@ -1203,8 +1203,8 @@ async def character_update(request):
 
 async def character_delete(request):
     cid = _cid(request)
-    ok = await asyncio.to_thread(_lib(request).character_delete, cid) if cid else False
-    return web.json_response({"ok": True}) if ok else _err("not found", 404)
+    op = await asyncio.to_thread(_lib(request).character_delete, cid) if cid else None
+    return web.json_response({"ok": True, "op": op}) if op else _err("not found", 404)
 
 
 async def character_presets(request):
@@ -1349,13 +1349,14 @@ async def artist_update(request):
     cur = await asyncio.to_thread(lib.artist, aid) if aid else None
     if not cur:
         return _err("not found", 404)
+    ops: list = []
     try:
         kw = {"cover": b["cover"]} if "cover" in b else {}
         await asyncio.to_thread(lib.artist_save, aid, b.get("name", cur["name"]), _names(b, "aliases") if "aliases" in b else cur["aliases"],
-                                _names(b, "links") if "links" in b else cur["links"], **kw)
+                                _names(b, "links") if "links" in b else cur["links"], ops=ops, **kw)
     except ValueError as ex:
         return _err(str(ex), 422)
-    return web.json_response(await asyncio.to_thread(lib.artist, aid))
+    return web.json_response({**(await asyncio.to_thread(lib.artist, aid) or {}), "op": ops[0] if ops else None})
 
 
 async def artist_delete(request):
@@ -1645,7 +1646,10 @@ async def undo(request):
             if await asyncio.to_thread(kind) not in remote.UNDO:
                 return _err("Undo that on the PC.", 403)
         db = _lib(request).db
-        return web.json_response(await asyncio.to_thread(lambda: private.undone(db, oid, fileops.undo(db, oid))))
+        r = await asyncio.to_thread(lambda: private.undone(db, oid, fileops.undo(db, oid)))
+        if r.pop("list", None):  # (a character's: Model Librarian's list hears of it now)
+            _lib(request).char_wake.set()
+        return web.json_response(r)
     except fileops.OpError as ex:
         return _err(str(ex), 422)
     except ValueError:
@@ -2288,19 +2292,15 @@ async def file_note(request):
     fid, b = _fid(request), await _body(request)
     if not isinstance(b.get("note") or "", str):
         return _err("note: text")
-    note = (b.get("note") or "").strip()[:4000]
     lib = _lib(request)
     if not fid or not await asyncio.to_thread(lib.info, fid):
         return _err("not found", 404)
-
-    def save():
-        with lib.db.write() as c:
-            if note:
-                c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'user') ON CONFLICT (file_id) DO UPDATE SET note=excluded.note, source='user'", (fid, note))
-            else:
-                c.execute("DELETE FROM file_notes WHERE file_id=?", (fid,))
-    await asyncio.to_thread(save)
-    return web.json_response({"note": note})
+    try:
+        return web.json_response({"note": await asyncio.to_thread(lib.set_note, fid, b.get("note"))})
+    except KeyError:
+        return _err("not found", 404)
+    except ValueError as ex:
+        return _err(str(ex), 422)
 
 
 # ---------------------------------------------------------------- the Eagle bridge

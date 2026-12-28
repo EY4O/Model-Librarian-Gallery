@@ -195,6 +195,20 @@ def test_duplicates(lib, tmp_path):
     same = next(g for g in d["groups"] if g["kind"] == "same picture")
     assert {f["name"] for f in same["files"]} == {"f1.png", "f1-again.jpg"}
 
+    # a third, the same picture as an exact copy: it's in both groups, and freed once
+    f0 = next(f for f in copies["files"] if f["name"] == "f0.png")
+    Image.open(a / "f0.png").convert("RGB").save(b / "f0-again.jpg", quality=95)
+    for f in lib.folders():
+        scan.scan_folder(lib.db, f)
+    for r in lib.files()["items"]:
+        lib.thumbs.get(r["id"])
+    both = lib._duplicates()
+    spare = {f["id"]: f["size"] for g in both["groups"] for f in g["files"][1:]}
+    assert both["wasted"] == sum(spare.values()) and f0["id"] in {f["id"] for g in both["groups"] for f in g["files"]}
+    os.remove(b / "f0-again.jpg")
+    for f in lib.folders():
+        scan.scan_folder(lib.db, f)
+
     # Keep both: not offered again (one History step), until the group changes; Show them again offers them
     r = lib.duplicates_keep([f["id"] for f in copies["files"]])
     d = lib._duplicates()

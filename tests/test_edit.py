@@ -101,3 +101,49 @@ def test_two_edits_within_a_second_keep_the_original(lib, media):
     fileops.undo(lib.db, r2["op"])
     fileops.undo(lib.db, r1["op"])
     assert Image.open(p).size == before  # back to the very first, each original kept apart
+
+
+def turned(lib, media, name):
+    f = lib.add_folder(str(media))
+    scan.scan_folder(lib.db, f)
+    fid = next(i["id"] for i in lib.files()["items"] if i["name"] == name)
+    return edit.apply(lib.db, fid, rotate=90)
+
+
+@pytest.mark.parametrize("comp", [None, "tiff_lzw"])
+@pytest.mark.parametrize("place", [False, True])
+def test_a_tiff_keeps_what_describes_it(lib, media, comp, place):
+    from PIL.TiffImagePlugin import ImageFileDirectory_v2
+    xmp = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"><a xmp:Rating="4"/></x:xmpmeta>'
+    tags = ImageFileDirectory_v2()
+    tags[0x010E] = "a scan"
+    for tag, kind, value in ((0x02BC, 1, xmp), (0x83BB, 7, b"\x1c\x02\x19\x00\x04tree"), (0x8649, 1, b"8BIM\x04\x04\x00\x00\x00\x00\x00\x00")):
+        tags.tagtype[tag] = kind
+        tags[tag] = value
+    if place:
+        tags[0x8825] = {1: "N", 2: (47.0, 30.0, 0.0)}
+    p = media / "scan.tif"
+    Image.new("RGB", (120, 80), (200, 30, 30)).save(p, tiffinfo=tags, dpi=(300, 300), compression=None if place else comp)
+    turned(lib, media, "scan.tif")
+    with Image.open(p) as im:
+        assert im.size == (80, 120) and im.getpixel((5, 5)) == (200, 30, 30)
+        assert im.info["dpi"] == (300, 300) and im.tag_v2[0x010E] == "a scan"
+        assert im.tag_v2[0x02BC] == xmp and im.tag_v2[0x83BB] == b"\x1c\x02\x19\x00\x04tree" and im.tag_v2[0x8649].startswith(b"8BIM")
+        assert not place or im.getexif().get_ifd(0x8825)[2] == (47.0, 30.0, 0.0)
+        assert place or im.info["compression"] == (comp or "raw")
+
+
+def test_a_lossless_webp_stays_one(lib, media):
+    noise = Image.effect_noise((120, 80), 60).convert("RGB")
+    noise.save(media / "w.webp", lossless=True)
+    turned(lib, media, "w.webp")
+    with Image.open(media / "w.webp") as im:
+        assert im.convert("RGB").tobytes() == noise.transpose(Image.Transpose.ROTATE_270).tobytes()
+
+
+def test_a_printers_jpeg_stays_one(lib, media):
+    icc = b"\0" * 16 + b"CMYK" + b"\0" * 200
+    Image.new("CMYK", (120, 80), (0, 200, 200, 10)).save(media / "c.jpg", icc_profile=icc, quality=95)
+    turned(lib, media, "c.jpg")
+    with Image.open(media / "c.jpg") as im:
+        assert im.mode == "CMYK" and im.info["icc_profile"] == icc and abs(im.getpixel((9, 9))[1] - 200) < 6

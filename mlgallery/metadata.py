@@ -19,6 +19,7 @@ from .meta import imagemeta, recipe_parse, videometa
 
 MAX_READ = 96 * 1024 * 1024  # an image bigger than this isn't read for metadata (nothing generated is this big)
 INFO_NODES = ("MLGalleryInfo",)  # the Gallery Info node's class, for the fallback in the `prompt` graph
+NOTE_MAX = 20_000  # letters in a note
 CAPS = {"albums": 16, "tags": 64, "characters": 16}
 TEXT_CAP, NOTE_CAP = 100, 2048
 

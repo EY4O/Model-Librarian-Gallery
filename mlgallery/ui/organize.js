@@ -142,8 +142,9 @@ export function exportDialog(selection, count) {
   const note = h("p.note", {});
   const paint = () => {
     qRow.hidden = !["jpeg", "webp"].includes(format.value);
-    note.textContent = format.value === "original" && !size.value && keep.value === "1" ? "Copied byte for byte. Videos are always copied as they are."
-      : format.value === "jpeg" && keep.value === "1" ? "A JPEG holds 64 KB of metadata: a workflow larger than that is left out (WebP and PNG keep it)."
+    note.textContent = keep.value !== "1" ? "Videos and animated pictures are copied as they are: what made them stays in them."
+      : format.value === "original" && !size.value ? "Copied byte for byte. Videos are always copied as they are."
+      : format.value === "jpeg" ? "A JPEG holds 64 KB of metadata: a workflow larger than that is left out (WebP and PNG keep it)."
       : "Videos and animated pictures are copied as they are. Names already in the folder get a number: nothing there is replaced.";
   };
   [format, size, keep].forEach((x) => { x.onchange = paint; });
@@ -192,8 +193,11 @@ function follow(path, st, doing, said, after = null, heed = () => false) {  // (
 const importing = (st) => follow("/import", st, "Importing", (st) => `Imported ${plural(st.copied, "file")} into ${baseName(st.dest)}${st.already ? `; ${plural(st.already, "was", "were")} there already` : ""}.${leftBehind(st) ? ` ${leftBehind(st)}` : ""}`, () => refreshAll(), (st) => !!leftBehind(st));
 const exporting = (st) => follow("/export", st, "Exporting", (st) => {
   const lost = st.lost ? ` In ${plural(st.lost, "file")} not all of what made it fit (a large workflow in a JPEG).` : "";
-  return `Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${lost}`;
-});
+  return `Exported ${plural(st.written, "file")} to ${baseName(st.dest)}.${lost}${stillIn(st)}`;
+}, null, (st) => !st.keep && st.asis > 0);
+// (a prompt that was to be taken out, and may still be there: not to miss)
+const stillIn = ({ asis, keep }) => !asis ? "" : keep ? ` ${plural(asis, "animated picture")} ${asis === 1 ? "was" : "were"} copied as ${asis === 1 ? "it is" : "they are"}.`
+  : ` ${plural(asis, "video or animated picture", "videos or animated pictures")} ${asis === 1 ? "was" : "were"} copied as ${asis === 1 ? "it is: what made it is" : "they are: what made them is"} still inside. Check before you share ${asis === 1 ? "it" : "them"}.`;
 
 // the window opened (or loaded again) with one running: it's followed on; or an import cut short last time: said once
 export async function jobsGoing(folders) {
@@ -521,7 +525,8 @@ export async function renderDuplicates(root, at = null) {  // (at: drawn again a
   if (d.stale) setTimeout(() => { if (root.isConnected && !root.hidden && root.querySelector("h1")?.textContent === "Duplicates") renderDuplicates(root); }, 4000);
   const keepOf = new Map();  // each group's file to keep (the first, unless you picked another)
   const extra = (g) => g.files.filter((_, i) => i !== (keepOf.get(g) ?? 0)).map((f) => f.id);
-  const all = d.groups.flatMap(extra);
+  const spare = () => [...new Set(d.groups.flatMap(extra))];  // (one in two groups, copies and the same picture, counts once)
+  const all = spare();
   const bothOf = (g) => (g.files.length === 2 ? "Keep both" : `Keep all ${g.files.length}`);
   // the groups you kept all of: not shown, and how to have them offered again
   const keptLine = () => (d.kept ? h("p.st-none", {}, `${plural(d.kept, "group")} you kept all of ${d.kept === 1 ? "isn't" : "aren't"} shown. `,
@@ -543,7 +548,7 @@ export async function renderDuplicates(root, at = null) {  // (at: drawn again a
   root.replaceChildren(...[
     h("header.st-head", {}, h("h1", {}, "Duplicates"),
       all.length ? h("button.btn", { type: "button", onclick: async () => {
-        if (await trashFiles(d.groups.flatMap(extra))) renderDuplicates(root);
+        if (await trashFiles(spare())) renderDuplicates(root);
       } }, `Keep one of each, Trash the other ${all.length.toLocaleString()}`) : null),
     d.groups.length ? h("div.st-lede", {},
       h("p", {}, `${plural(d.groups.length, "group")}, ${fmtSize(d.wasted)} to free.`),

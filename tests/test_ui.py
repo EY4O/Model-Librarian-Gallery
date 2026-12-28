@@ -683,7 +683,10 @@ def test_swipe_review_and_smart_albums(server):
             assert await e.js("document.querySelector('.sw-card:not(.under) .sw-name').textContent") != first
             await e.key("a")
             await e.wait(f"{pos}?.startsWith('3 / {total} ·') && !document.querySelector('.sw-card.out-left')")
-            assert api("/status")["trash"] == 1
+            for k in "ad5":  # held down: the one picture, not the next too
+                await e.key(k, repeat=True)
+            await asyncio.sleep(0.5)
+            assert api("/status")["trash"] == 1 and (await e.js(pos)).startswith("3 /")
             await e.key("z")
             await e.wait(f"{pos}?.startsWith('2 / {total} ·')")
             assert api("/status")["trash"] == 0
@@ -1017,6 +1020,90 @@ def test_export(server, tmp_path):
     for n in made:
         with Image.open(dest / n) as im:
             assert max(im.size) <= 512
+
+
+def test_a_key_held_down_and_what_was_typed_and_left(server):
+    """A key held down answers for one picture; a tag or an artist typed and left without Enter is kept; Escape drops it."""
+    url, api = server
+    items = api("/files?limit=60")["items"]
+    stills = [i for i, it in enumerate(items) if it["kind"] == "image"]
+    upcoming = items[stills[0] + 1]["id"]
+    api(f"/file/{upcoming}/credit", {"artist": "First Artist"})  # (a library of generations shows Artist for a picture that has one)
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelectorAll('.tile').length > 4")
+            await e.click(f'.tile[data-i="{stills[0]}"]')
+            await e.wait("!document.getElementById('viewer').hidden && document.getElementById('v-name').textContent")
+            first = await e.js("document.getElementById('v-name').textContent")
+            await e.key("x")
+            await e.wait(f"document.getElementById('v-name').textContent !== {json.dumps(first)}")
+            for k in ("x", "ArrowDown", "ArrowUp", "Delete", "3", "f"):  # still down: nothing for the one that came up
+                await e.key(k, repeat=True)
+            await asyncio.sleep(0.6)
+            assert [i["name"] for i in api("/files?q=is:rejected")["items"]] == [first] and api("/files?q=is:picked")["total"] == 0
+            assert api("/status")["trash"] == 0 and not await e.js("document.querySelector('dialog[open]')")
+            # a tag typed, then the focus elsewhere; then one dropped with Escape
+            await e.call("Emulation.setFocusEmulationEnabled", enabled=True)  # (the window in front, as when you type in it)
+            await e.wait("document.querySelector('input.tag-input')")
+            type_in = "const t = document.querySelector('%s'); t.focus(); t.value = '%s'; true"
+            await e.js(type_in % ("input.tag-input", "left there"))
+            await e.js("document.activeElement.blur(); true")
+            for _ in range(40):
+                if api("/files?q=tag:%22left%20there%22")["total"]:
+                    break
+                await asyncio.sleep(0.1)
+            assert api("/files?q=tag:%22left%20there%22")["total"] == 1
+            await e.wait("document.querySelector('input.tag-input')")
+            await e.js(type_in % ("input.tag-input", "never mind"))
+            await e.js("document.querySelector('input.tag-input').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true")
+            # the artist: left, once in History; with Enter, once too
+            was = len(api("/ops?limit=50")["ops"])
+            await e.js(type_in % ("input.credit-in[type=text]", "Left Artist"))
+            await e.js("document.activeElement.blur(); true")
+            await e.wait("document.querySelector('.credit .chip.tag')?.textContent.includes('Left Artist')")
+            await e.js(type_in % ("input.credit-in[type=text]", "Entered Artist"))
+            await e.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
+            await e.wait("document.querySelector('.credit .chip.tag')?.textContent.includes('Entered Artist')")
+            await asyncio.sleep(0.5)
+            # an artist typed, then a source: both are kept
+            await e.js("[...document.querySelectorAll('.credit .link')].find(b => b.textContent === 'Add a source').click(); true")
+            await e.js(type_in % ("input.credit-in[type=text]", "Both Artist"))
+            await e.js(type_in % ("input.credit-in[type=url]", "https://example.com/art/1"))
+            await e.js("document.activeElement.blur(); true")
+            await e.wait("document.querySelector('.credit .chip.tag')?.textContent.includes('Both Artist') && document.querySelector('.credit [title=\"https://example.com/art/1\"]')")
+            assert len(api("/ops?limit=50")["ops"]) == was + 3 and api("/files?q=tag:%22never%20mind%22")["total"] == 0
+            assert not await e.js("window.__errors.length")
+    asyncio.run(go())
+    api("/ops/bulk", {"selection": [i["id"] for i in api("/files?q=is:rejected")["items"]], "action": "flag", "value": 0})
+    api(f"/file/{upcoming}/credit", {"artist": None, "url": None})
+    api(f"/file/{upcoming}/tags", {"remove": ["left there"]})
+
+
+def test_compare_draws_pictures_of_one_shape_the_same_size(server):
+    """However much is said under each: the captions share a row, two pictures or five."""
+    url, api = server
+
+    async def go():
+        async with page(url) as e:
+            await e.wait("document.querySelectorAll('.tile').length > 4")
+            for n in (2, 5):
+                for k in range(n):
+                    await e.js(f"document.querySelector('.tile[data-i=\"{k}\"] .t-pick').click(); true")
+                await e.key("c")
+                await e.wait(f"document.querySelectorAll('.cmpx-one').length === {n}")
+                await e.js("document.querySelector('.cmpx-one figcaption').append(Object.assign(document.createElement('p'), {textContent: 'much more said here '.repeat(30)})); true")
+                rows = 1 if n == 2 else 2
+                sizes = await e.js("[...document.querySelectorAll('.cmpx-stage')].map(s => { const r = s.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.height)]; })")
+                assert len({tuple(s) for s in sizes}) == rows and min(s[1] for s in sizes) > 100, sizes
+                assert await e.js("(b => b.scrollHeight <= b.clientHeight + 1)(document.querySelector('.cmpx-row'))")
+                if SHOTS:
+                    await e.shot(os.path.join(SHOTS, f"compare-{n}.png"))
+                await e.key("Escape")
+                await e.wait("!document.querySelector('.cmpx')")
+                await e.key("Escape")
+                await e.wait("document.getElementById('selbar').hidden")
+    asyncio.run(go())
 
 
 def test_culling_in_the_viewer(server):

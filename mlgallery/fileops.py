@@ -708,7 +708,7 @@ def undo(db, op_id: int) -> dict:
                 c.execute("DELETE FROM ops WHERE id=?", (r["op"],))  # the undo itself isn't a new step
         result = {"undone": r["trashed"], "failed": [f["id"] for f in r["failed"]]}
     elif kind in ("marks", "flags", "tags", "tag_names", "albums", "credits", "characters", "album_delete", "artist_delete", "dupes_kept", "dupes_unkept", "album_move",
-                  "review"):
+                  "review", "notes", "artist", "character", "character_delete"):
         from . import bulk
         result = bulk.undo(db, kind, data)
     elif kind == "eagle":

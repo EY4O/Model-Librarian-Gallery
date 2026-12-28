@@ -2,7 +2,7 @@
 // (the file, its name, where it was downloaded from, an Artists\<name> folder) or typed by you; another name of theirs
 // (a handle on another site) makes two into one.
 
-import { api, ask, cantLoad, cardKeys, emptyArt, h, icon, menu, modal, plural, stacks, toast } from "./util.js";
+import { api, ask, cantLoad, cardKeys, emptyArt, h, icon, menu, modal, onLeft, plural, stacks, toast } from "./util.js";
 import { months, preview, thumb } from "./characters.js";
 import { done } from "./organize.js";
 
@@ -78,7 +78,7 @@ async function mergeArtist(a, all, redraw) {
       return api(`/artists/${b.id}`, { method: "POST", body: { aliases: [...b.aliases, a.name, ...a.aliases] } });
     } });
   if (!into) return;
-  toast(`${a.name} is ${into.name} now.`);
+  done(into, `${a.name} is ${into.name} now.`);
   redraw();
 }
 
@@ -189,6 +189,7 @@ const FROM = { user: "typed by you", note: "from the page it was saved from", fi
 // the artist and the source of one file, with where each came from; yours to change
 export function creditEditor(info, { onFilter, onChanged }) {
   const wrap = h("div.credit");
+  let typed = () => ({});  // what's in the boxes and not saved yet: it goes along with whatever is
   const render = (cr) => {
     const list = h("datalist", { id: "artist-sugg" });
     const input = h("input.credit-in", { type: "text", placeholder: cr.artist ? "Another artist" : "Who made it?", "aria-label": "Artist", autocomplete: "off", spellcheck: false });
@@ -200,22 +201,25 @@ export function creditEditor(info, { onFilter, onChanged }) {
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Enter" && input.value.trim()) { e.preventDefault(); save({ artist: input.value.trim() }); }
-      if (e.key === "Escape") input.blur();
+      if (e.key === "Escape") { input.value = ""; input.blur(); }
     });
+    onLeft(input, wrap, () => { const artist = input.value.trim(); if (artist) save({ artist }); });  // (left without Enter: meant all the same)
     const src = h("input.credit-in", { type: "url", placeholder: "Its page, like https://www.pixiv.net/artworks/12345", "aria-label": "Source", spellcheck: false, hidden: true });
     src.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Enter") { e.preventDefault(); save({ url: src.value.trim() || "" }); }
-      if (e.key === "Escape") src.hidden = true;
+      if (e.key === "Escape") { src.value = cr.url || ""; src.hidden = true; }
     });
-    const typed = cr.found.find((r) => r.src === "user");
+    onLeft(src, wrap, () => { if (!src.hidden && src.value.trim() !== (cr.url || "")) save({ url: src.value.trim() }); });
+    typed = () => ({ ...(input.value.trim() ? { artist: input.value.trim() } : {}), ...(!src.hidden && src.value.trim() !== (cr.url || "") ? { url: src.value.trim() } : {}) });
+    const yours = cr.found.find((r) => r.src === "user");
     const norm = (n) => n.toLowerCase().replace(/[_\-.]+/g, " ").replace(/\s+/g, " ").trim();  // (mika_art is Mika Art, as the Gallery matches names)
     const others = cr.found.filter((r) => r.src !== "user" && r.artist && (!cr.artist || ![cr.artist.name, ...(cr.artist.aliases || [])].some((n) => norm(n) === norm(r.artist))));
     wrap.replaceChildren(...[
       h("div.credit-row", {},
         cr.artist ? h("span.chip.tag", { title: FROM[cr.artist_from] || "" }, h("button.link", { type: "button", onclick: () => onFilter("artist", cr.artist.name) }, cr.artist.name),
           h("button.x", { type: "button", "aria-label": `${cr.artist.name} didn't make it`, title: "Not them: no artist", onclick: () => save({ artist: "" }) }, icon("remove"))) : null,
-        cr.artist ? h("span.credit-from", {}, FROM[cr.artist_from] || "") : typed && typed.artist === "" ? h("span.credit-from", {}, "No artist (you said)") : null),
+        cr.artist ? h("span.credit-from", {}, FROM[cr.artist_from] || "") : yours && yours.artist === "" ? h("span.credit-from", {}, "No artist (you said)") : null),
       h("div.credit-row", {}, input, list),
       others.length ? h("p.credit-also", {}, "Also found: ", ...others.map((r, i) => [i ? ", " : "", h("button.link", { type: "button", title: `Use ${r.artist} (${FROM[r.src]})`, onclick: () => save({ artist: r.artist }) }, r.artist)])) : null,
       cr.url || cr.site ? h("div.credit-row", {},
@@ -225,13 +229,13 @@ export function creditEditor(info, { onFilter, onChanged }) {
         h("span.credit-from", {}, FROM[cr.source_from] || "")) : null,
       h("div.row.tight", {},
         h("button.link.dim", { type: "button", onclick: () => { src.hidden = false; src.value = cr.url || ""; src.focus(); } }, cr.url ? "Change the source" : "Add a source"),
-        typed ? h("button.link.dim", { type: "button", title: "Forget what you typed: what was found in it counts again", onclick: () => save({ artist: null, url: null }) }, "Use what was found") : null),
+        yours ? h("button.link.dim", { type: "button", title: "Forget what you typed: what was found in it counts again", onclick: () => save({ artist: null, url: null }) }, "Use what was found") : null),
       src,
     ].filter(Boolean));
   };
   const save = async (body) => {
     try {
-      render(await api(`/file/${info.id}/credit`, { method: "POST", body }));
+      render(await api(`/file/${info.id}/credit`, { method: "POST", body: { ...typed(), ...body } }));
       onChanged?.();
     } catch (e) { toast(e.message, true); }
   };

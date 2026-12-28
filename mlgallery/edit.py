@@ -14,13 +14,15 @@ import time
 
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
+from PIL.TiffImagePlugin import ImageFileDirectory_v2
 
 from . import fileops, inuse, moves, pics, private, scan
 from .db import whole
 from .fileops import OpError
 
 EDITABLE = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".tif", ".tiff"}
-TIFF_KEEP = (0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298)  # description, make, model, software, date, artist, copyright
+# what a TIFF's tags say of the picture: description, make, model, software, date, artist, copyright; its resolution; XMP, IPTC, Photoshop's
+TIFF_KEEP = (0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298, 0x011A, 0x011B, 0x0128, 0x02BC, 0x83BB, 0x8649)
 ROTATE = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}  # clockwise, as shown
 
 
@@ -50,7 +52,11 @@ def _edited(src: str, rotate: int, flip: bool, crop, of=None) -> tuple[Image.Ima
             raise OpError("Animated pictures can't be edited here.")
         info, fmt = dict(im.info), "JPEG" if im.format == "MPO" else im.format
         info["deep"] = _deep(im)
+        info["lossless"] = fmt == "WEBP" and pics.lossless(src)
         exif = im.getexif()
+        if fmt == "TIFF":  # (read while it's open)
+            info["tiff"] = {t: (im.tag_v2[t], im.tag_v2.tagtype.get(t)) for t in TIFF_KEEP if t in im.tag_v2}
+            info["subs"] = {t: {k: v for k, v in exif.get_ifd(t).items() if k != 0xA005} for t in (0x8769, 0x8825)}  # when it was taken and how, where (A005: a place in the old file)
         out = ImageOps.exif_transpose(im)
         if flip:
             out = ImageOps.mirror(out)
@@ -82,7 +88,7 @@ def _save(im: Image.Image, info: dict, fmt: str, dest: str) -> None:
                 meta.add_text(k, v)  # tEXt, or iTXt for text outside Latin-1
         im.save(dest, "PNG", pnginfo=meta, exif=exif.tobytes() if len(exif) else None, **extra)
     elif fmt == "JPEG":
-        if im.mode not in ("RGB", "L"):
+        if im.mode not in ("RGB", "L", "CMYK"):  # (a printer's colours stay so, with their profile)
             im = im.convert("RGB")
         if info.get("xmp") and len(info["xmp"]) < 65000:  # (one block of it is all a JPEG holds)
             extra["xmp"] = info["xmp"]
@@ -91,23 +97,24 @@ def _save(im: Image.Image, info: dict, fmt: str, dest: str) -> None:
         kw = {"exif": exif.tobytes()} if len(exif) else {}
         if info.get("xmp"):
             kw["xmp"] = info["xmp"]
-        im.save(dest, "WEBP", quality=95, method=4, **kw, **extra)
+        im.save(dest, "WEBP", **({"lossless": True, "exact": True} if info["lossless"] else {"quality": 95, "method": 4}), **kw, **extra)
     elif fmt == "HEIF":  # an iPhone photo stays one (pillow-heif)
         kw = {"exif": exif.tobytes()} if len(exif) else {}
         if info.get("xmp"):
             kw["xmp"] = info["xmp"]
         im.save(dest, "HEIF", quality=95, **kw, **extra)
-    elif fmt == "TIFF":  # a scan stays lossless; its own layout tags (size, strips) are the new picture's, only EXIF carries over
-        kept = Image.Exif()
-        for tag in TIFF_KEEP:
-            if tag in exif:
-                kept[tag] = exif[tag]
-        sub = exif.get_ifd(0x8769)
-        if sub:
-            kept[0x8769] = dict(sub)
-        # libtiff (which compresses) can't write the EXIF block that holds the date taken: with one, uncompressed
-        comp = info.get("compression") if not sub and info.get("compression") not in (None, "raw") else None
-        im.save(dest, "TIFF", **({"compression": comp} if comp else {}), **({"exif": kept.tobytes()} if len(kept) else {}), **extra)
+    elif fmt == "TIFF":  # a scan stays lossless; its own layout tags (size, strips) are the new picture's, what describes it carries over
+        kept = ImageFileDirectory_v2()
+        for tag, (value, kind) in info["tiff"].items():
+            if kind is not None:
+                kept.tagtype[tag] = kind
+            kept[tag] = value
+        subs = {t: v for t, v in info["subs"].items() if v}
+        for tag, sub in subs.items():
+            kept[tag] = sub
+        # libtiff (which compresses) can't write the blocks that hold the date taken and the place: with one, uncompressed
+        comp = info.get("compression") if not subs and info.get("compression") not in (None, "raw") else None
+        im.save(dest, "TIFF", compression=comp or "raw", tiffinfo=kept, **extra)
     else:
         raise OpError("Only PNG, JPEG, WebP, HEIC and TIFF pictures can be edited here.")
 

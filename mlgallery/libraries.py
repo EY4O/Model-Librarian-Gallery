@@ -350,9 +350,9 @@ def _one_file(there, here) -> bool:
 
 def bring_marks(db, source_db: str, name: str) -> dict:
     """Give this library's files the ratings, favourites, tags, albums, characters, notes and the artists and sources
-    you typed that the same files (by fingerprint) have in another library. Yours here win; one History step, undoable
-    (`undo_bring`)."""
-    from . import bulk, credits, fileops, metadata
+    you typed that the same files (by fingerprint) have in another library, and this library that one's smart folders.
+    Yours here win; one History step, undoable (`undo_bring`)."""
+    from . import bulk, credits, fileops, metadata, search
     from . import characters as chars
     src = _source(source_db)
     try:
@@ -373,6 +373,9 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                    " WHERE (ft.source != 'workflow' OR ft.removed = 1) AND ft.file_id IN (%s)", sid_to)
         s_albums = q("SELECT af.file_id, a.name, a.icon, a.color, a.cover, af.source, af.removed FROM album_files af JOIN albums a ON a.id=af.album_id"
                      " WHERE (af.source != 'workflow' OR af.removed = 1) AND af.file_id IN (%s)", sid_to)
+        has = {r[1] for r in src.execute("PRAGMA table_info(albums)")}
+        s_smart = src.execute(f"SELECT name, icon, color, cover, query, {'rules' if 'rules' in has else 'NULL'} AS rules FROM albums"
+                              " WHERE query IS NOT NULL ORDER BY id").fetchall() if "query" in has else []  # (none before 1.6.0)
         s_notes = q("SELECT file_id, note, source FROM file_notes WHERE file_id IN (%s)", sid_to)
         has_who = any(r[1] == "who" for r in src.execute("PRAGMA table_info(characters)"))
         s_chars = src.execute(f"SELECT id, name, aliases, cover, created, {'who' if has_who else chr(39) + 'character' + chr(39)} AS who FROM characters").fetchall()
@@ -394,7 +397,7 @@ def bring_marks(db, source_db: str, name: str) -> dict:
         return ids[0] if ids else None
     now = time.time()
     rec = {"marks": [], "tags": [], "albums": [], "notes": [], "new_albums": [], "new_characters": [], "decided": [], "folders": [],
-           "credits": [], "new_artists": [], "flags": [], "private": [], "artists_to": {}, "folders_to": {}}  # ("to": what it gave, so Undo knows what you changed since)
+           "credits": [], "new_artists": [], "flags": [], "private": [], "smart": [], "artists_to": {}, "folders_to": {}}  # ("to": what it gave, so Undo knows what you changed since)
     touched = set()
     with db.write() as c:
         for m in s_marks:
@@ -449,8 +452,8 @@ def bring_marks(db, source_db: str, name: str) -> dict:
             if have:
                 cid_of[ch["id"]] = have[0]  # a character of the same name here: its own rules stay
                 continue
-            cid = c.execute("INSERT INTO characters (name, aliases, cover, created, who) VALUES (?,?,?,?,?)",
-                            (ch["name"], ch["aliases"], cover(ch["cover"]), ch["created"] or now, ch["who"] or "character")).lastrowid
+            cid = c.execute("INSERT INTO characters (id, name, aliases, cover, created, who) VALUES (?,?,?,?,?,?)",
+                            (chars.new_id(c), ch["name"], ch["aliases"], cover(ch["cover"]), ch["created"] or now, ch["who"] or "character")).lastrowid
             cid_of[ch["id"]] = cid
             rec["new_characters"].append(cid)
             for r in s_rules:
@@ -482,6 +485,13 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 c.execute("INSERT INTO credits (file_id, src, artist, site, post, url) VALUES (?, 'user', ?,?,?,?)", (fid, cr["artist"], cr["site"], cr["post"], cr["url"]))
                 rec["credits"].append({"file_id": fid, "to": {k: cr[k] for k in ("artist", "site", "post", "url")}})
         credits.resolve(c, [it["file_id"] for it in rec["credits"]])
+        mine = {search.album_name(r[0]).casefold() for r in c.execute("SELECT name FROM albums")}
+        for a in s_smart if pairs else ():  # (one of that name here: yours)
+            if search.album_name(a["name"]).casefold() in mine:
+                continue
+            aid = c.execute("INSERT INTO albums (name, created, icon, color, cover, query, rules) VALUES (?,?,?,?,?,?,?)",
+                            (a["name"], now, a["icon"], a["color"], cover(a["cover"]), a["query"], a["rules"])).lastrowid
+            rec["smart"].append([aid, a["name"], a["query"]])
         looks = {_norm(f["path"]): f for f in s_folders}
         for f in c.execute("SELECT id, path, icon, color FROM folders WHERE icon IS NULL AND color IS NULL").fetchall():
             src_f = looks.get(_norm(f["path"]))
@@ -491,17 +501,20 @@ def bring_marks(db, source_db: str, name: str) -> dict:
                 c.execute("UPDATE folders SET icon=?, color=? WHERE id=?", (src_f["icon"], src_f["color"], f["id"]))
         for fid in touched:
             metadata.refresh_search(c, fid)
-        for r in s_private:  # (a tag or album that came along, or a folder that's in this library too)
-            if (bool(private._folders(c, r["name"])) if r["kind"] == "folder" else private.among(r["kind"], r["name"], {x["name"] for x in (s_tags if r["kind"] == "tag" else s_albums)})) \
+        smart = [a for a in s_smart if a["name"] in {x[1] for x in rec["smart"]}]
+        came = {"tag": {x["name"] for x in s_tags} | {n for a in smart for n in private.looks_for("tag", a["query"])},
+                "album": {x["name"] for x in s_albums} | {n for a in smart for n in (a["name"], *private.looks_for("album", a["query"]))}}
+        for r in s_private:  # (a tag or album that came along, or that a smart folder looks for, or a folder that's in this library too)
+            if (bool(private._folders(c, r["name"])) if r["kind"] == "folder" else private.among(r["kind"], r["name"], came[r["kind"]])) \
                     and private.add(c, r["kind"], r["name"]):
                 rec["private"].append([r["kind"], r["name"]])
         files = len({fid for _, ids in pairs for fid in ids})
-        changed = sum(len(rec[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters", "new_albums", "folders", "credits", "new_artists", "flags", "private"))
+        changed = sum(len(rec[k]) for k in ("marks", "tags", "albums", "notes", "decided", "new_characters", "new_albums", "folders", "credits", "new_artists", "flags", "private", "smart"))
         op = fileops.record(c, "carry", f"Brought ratings, tags, albums, characters, notes and artists from {name} ({files:,} file{'s' if files != 1 else ''} matched)",
                             rec) if changed else None
     private.refresh(db)
     return {"op": op, "files": files, "ratings": len(rec["marks"]), "tags": len(rec["tags"]), "albums": len(rec["albums"]),
-            "notes": len(rec["notes"]), "characters": len(rec["new_characters"]), "decisions": len(rec["decided"]), "artists": len(rec["credits"])}
+            "notes": len(rec["notes"]), "characters": len(rec["new_characters"]), "decisions": len(rec["decided"]), "artists": len(rec["credits"]), "smart": len(rec["smart"])}
 
 
 def undo_bring(db, data: dict) -> dict:
@@ -553,6 +566,7 @@ def undo_bring(db, data: dict) -> dict:
                           (it["was"]["source"], it["was"]["removed"], it["album"], it["file_id"]))
         for aid in data["new_albums"]:
             c.execute("DELETE FROM albums WHERE id=? AND id NOT IN (SELECT album_id FROM album_files)", (aid,))
+        c.executemany("DELETE FROM albums WHERE id=? AND name=? AND query=?", data.get("smart") or [])  # (one you've changed since stays)
         for it in reversed(data["tags"]):
             tid = metadata.tag_id(c, it["tag"])
             if it["was"] is None:

@@ -1,6 +1,7 @@
 // Model Librarian Gallery: characters - the list, one character's page, the editor, and To review.
 
 import { api, ask, askText, cantLoad, cardKeys, emptyArt, fmtNum, h, has, icon, initial, media, mixedWho, plural, stacks, store, toast, who, holdFocus } from "./util.js";
+import { said } from "./organize.js";
 
 const KIND = { lora: "LORA", word: "WORD", tag: "TAG" };
 const KIND_HELP = {
@@ -25,7 +26,7 @@ export function preview(file, { answer = null } = {}) {
   const key = (e) => {
     const k = e.key.toLowerCase();
     if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); close(); }
-    else if (answer && (k === "y" || k === "n") && !e.ctrlKey && !e.metaKey) { e.stopPropagation(); e.preventDefault(); close(); answer(k === "y" ? "confirm" : "reject"); }
+    else if (answer && (k === "y" || k === "n") && !e.ctrlKey && !e.metaKey) { e.stopPropagation(); e.preventDefault(); if (e.repeat) return; close(); answer(k === "y" ? "confirm" : "reject"); }
     else if (k === "z") e.stopPropagation();  // (not To review's take-back, under the preview)
   };
   const src = file.src || media("file", file.file_id ?? file.id);  // (a download: its own address)
@@ -113,10 +114,12 @@ export async function renderCharacter(root, id, ctx, again = null) {
           h("button.btn.primary", { type: "button", onclick: filter, disabled: !c.n }, icon("grid"), "Show all files"),
           h("button.btn", { type: "button", onclick: () => editCharacter(c, ctx) }, "Edit"),
           h("button.btn.danger.c-del", { type: "button", onclick: async () => {
-            if (!await ask(`Delete the ${who(false, false)} ${c.name}?`, `Its rules and your yes and no answers go; the files themselves are untouched.${c.shared?.linked ? " It's taken out of Model Librarian's characters (and Character Select) too." : ""}`, { ok: `Delete the ${who(false, false)}`, danger: true })) return;
-            try { await api(`/characters/${id}`, { method: "DELETE" }); } catch (e) { return toast(e.message, true); }  // (still there: so is its page)
+            if (!await ask(`Delete the ${who(false, false)} ${c.name}?`, `Its rules and your yes and no answers go; the files themselves are untouched.${c.shared?.linked ? " It's taken out of Model Librarian's characters (and Character Select) too, and out of your other libraries, except where you've said yes or no to it." : ""} Undo, or History, brings ${c.name} back.`, { ok: `Delete the ${who(false, false)}`, danger: true })) return;
+            let gone;
+            try { gone = await api(`/characters/${id}`, { method: "DELETE" }); } catch (e) { return toast(e.message, true); }  // (still there: so is its page)
             ctx.refresh();
             ctx.gone("characters");
+            said(gone, `Deleted ${c.name}: the files stay where they are.`);
           } }, "Delete")))),
     recent.items.length ? h("section.c-latest", { "aria-label": "Latest" },
       h("div.st-card-head", {}, h("h2", {}, "Latest"), h("span", {}, "Right-click a picture to use it as the portrait"), h("button.link", { type: "button", onclick: filter }, `All ${c.n.toLocaleString()}`)),
@@ -576,6 +579,7 @@ document.addEventListener("keydown", (e) => {
   if (!paneKeys || !paneKeys.pane.isConnected || paneKeys.pane.closest("[hidden]") || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest?.("input, select, textarea, dialog, .menu") || document.querySelector(".preview, dialog[open], .menu")) return;
   if (e.target.closest?.("#side") && e.target.id !== "view-review") return;  // (the sidebar's own keys, but for To review's row)
+  if (e.repeat && /^[yn]$/i.test(e.key)) return e.preventDefault();  // (held down: one picture's answer, not the next ones' too)
   if (paneKeys.key(e)) { e.preventDefault(); e.stopImmediatePropagation(); }
 });
 // Z on To review (or that character's page), with no card in front of it: after the last one's answered, say
@@ -621,7 +625,8 @@ function reviewGrid(items, ctx, after, { single = false, answered = null } = {})
         h("button.btn.small.no", { type: "button", title: `Not ${it.character}`, onclick: () => decide(it, card, "reject") }, h("kbd", {}, "N"), h("span.btn-l", {}, single ? "No" : `Not ${it.character}`)))].filter(Boolean));
     card.addEventListener("keydown", (e) => {
       const k = e.key.toLowerCase();
-      if (k === "y") { e.preventDefault(); decide(it, card, "confirm"); }
+      if (e.repeat && (k === "y" || k === "n")) e.preventDefault();
+      else if (k === "y") { e.preventDefault(); decide(it, card, "confirm"); }
       else if (k === "n") { e.preventDefault(); decide(it, card, "reject"); }
       else if (k === "z" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); takeBack(it.character_id); }
       else if (k === " " || k === "enter") { if (e.target === card) { e.preventDefault(); preview(it, { answer: (v) => decide(it, card, v) }); } }

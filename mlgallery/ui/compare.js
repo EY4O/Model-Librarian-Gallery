@@ -150,7 +150,8 @@ export async function openCompare(ids, { trash, select, changed } = {}) {
   const row = h("div.cmpx-row");
   const cols = files.length <= 4 ? files.length : Math.ceil(files.length / 2);
   row.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-  row.style.gridTemplateRows = files.length <= 4 ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))";
+  row.style.gridTemplateRows = `repeat(${files.length <= 4 ? 1 : 2}, minmax(0, 1fr) auto)`;  // (a row of pictures, a row of what's said of them)
+  row.style.setProperty("--cap", files.length <= 4 ? "38vh" : "19vh");
   row.append(...panes.map((p) => p.el));
   const common = data.common.length ? h("details.cmpx-common", {}, h("summary", {}, `The same in all: ${plural(data.common.length, "prompt part")}`),
     h("p", {}, data.common.map((p) => h("span.chip.small", {}, p)))) : null;

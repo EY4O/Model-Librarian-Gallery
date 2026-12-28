@@ -9,7 +9,9 @@ tag, appearance, outfits, LoRA, picture, and when each part changed - as `shared
   recognise it: its tag as a strong word rule (added once: one you remove stays out). Its LoRA adds no rule: a LoRA
   linked for Character Select and the Gallery's rules are kept apart
 - one only in the Gallery: added to the list
-- deleted in the Gallery: deleted from the list; deleted from the list: deleted in the Gallery
+- deleted in the Gallery: deleted from the list; deleted from the list (in Model Librarian, or in another of your
+  libraries): deleted in the Gallery, a History step - unless you've answered for it here, yes or no: then it stays in
+  this library only (APART), and is linked again if the list gets one of its name
 - a portrait picked in the Gallery: a small copy becomes its picture in the list (made before the lock is taken)
 
 What the Gallery can't hold (a name one of your people has, more aliases than it keeps) stays the Gallery's way, and
@@ -30,6 +32,7 @@ from . import charstore, pics, private
 from .charfiles import _Lock, _write, read_list
 
 LOCAL = ("cover_sent", "rules_for")  # the Gallery's own bookkeeping in `shared`, never in the list
+APART = "apart"  # in `shared`: deleted from the list, and kept in this library only, for the answers you gave there
 PICTURE_PX = 256
 NAME_MAX, ALIASES_MAX = 100, 16    # what the Gallery keeps of a name and its aliases (library.character_save)
 _lock = threading.Lock()  # one sync at a time in this Gallery
@@ -43,7 +46,7 @@ def display(tag) -> str:
 def record(row: dict, sid: str, now: float) -> dict:
     """A Gallery character in the list's shape (its parts' change times from `shared`; new to the list: changed now)."""
     sh = dict(row.get("shared") or {})
-    rec = {k: v for k, v in sh.items() if k not in LOCAL}
+    rec = {k: v for k, v in sh.items() if k not in LOCAL and k != APART}
     rec.update(id=sid, name=row["name"], aliases=list(row.get("aliases") or []))
     rec.setdefault("series", "")
     rec.setdefault("tag", "")
@@ -162,6 +165,8 @@ def plan(data: dict, rows: list[dict], gone: list[tuple[str, float]], now: float
             data["characters"].append(rec)
             acts.append(("save", row["id"], rec["name"], rec["aliases"], _gallery_side(rec, row.get("shared")), [], was(row)))
     for row in free.values():  # only in the Gallery
+        if (row.get("shared") or {}).get(APART):
+            continue
         rec = record(row, charstore.new_id(), now)
         _fit(rec, now)
         data["characters"].append(rec)

@@ -180,6 +180,11 @@ export const fmtSize = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e
 export const fmtDur = (s) => (s == null ? "" : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`);
 export const fmtDate = (t) => new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 export const fmtNum = (v) => (v == null ? "—" : Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100));
+// something typed in `box` and left without Enter (a click elsewhere, Tab): fn() saves it. Not for a move to another button
+// in `wrap`, not when another window came in front, and not when the box is only being drawn again
+export const onLeft = (box, wrap, fn) => box.addEventListener("blur", (e) => {
+  if (!wrap.contains(e.relatedTarget) && document.hasFocus()) setTimeout(() => { if (box.isConnected) fn(); });
+});
 export const plural = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 export const baseName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 export const store = {

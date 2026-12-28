@@ -291,7 +291,7 @@ def test_a_library_from_a_newer_gallery_isnt_opened(tmp_path):
     c.execute(f"PRAGMA user_version={len(MIGRATIONS) + 1}")
     c.commit()
     c.close()
-    with pytest.raises(NewerLibrary):
+    with pytest.raises(NewerLibrary, match="github.com/EY4O/Model-Librarian-Gallery/releases"):  # (it can't open: Settings can't either)
         Database(str(tmp_path / "library.db"))
 
 

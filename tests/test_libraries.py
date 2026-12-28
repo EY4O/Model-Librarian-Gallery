@@ -14,7 +14,7 @@ import time
 import pytest
 
 from conftest import image
-from mlgallery import fileops, libraries, metadata, scan, update
+from mlgallery import fileops, libraries, metadata, private, scan, update
 from mlgallery.library import Library
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -307,6 +307,52 @@ def test_bring_marks_from_another_library(tmp_path, home):
         assert dict(c.execute("SELECT file_id, rating FROM marks").fetchall()) == {ids["1.png"]: 3}
         for table in ("file_tags", "tags", "album_files", "albums", "file_notes", "characters", "file_characters", "character_rules"):
             assert c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table
+
+
+def test_smart_folders_come_along(tmp_path, home):
+    """Those of the other library, but for one whose name is taken here; Undo takes them back, not one changed since."""
+    src, src_media = marked_source(tmp_path)
+    rules = {"match": "all", "rules": [{"field": "rating", "op": "at least", "value": "4"}]}
+    src.album_save(None, "The best", query="rating:>=4")
+    src.album_save(None, "Mine", query="tag:dusk")
+    src.album_save(None, "Kept", query="is:favourite")
+    with src.db.write() as c:
+        c.execute("UPDATE albums SET rules=?, icon='star' WHERE name='The best'", (json.dumps(rules),))
+    root = tmp_path / "Drive" / "Gen"
+    shutil.copytree(src_media, root)
+    libraries.create(str(root), bring_from={"data": src.data_dir, "name": "this PC's library"})
+    lib = open_lib(root)
+    scan_all(lib)
+    lib.album_save(None, "mine", query="tag:other")  # (yours here)
+    libraries.bring_when_scanned(lib, str(root))
+    b = libraries.info(str(root))["brought"]
+    assert b["smart"] == 2
+    with lib.db.read() as c:
+        got = {r["name"]: r for r in c.execute("SELECT * FROM albums WHERE query IS NOT NULL")}
+    assert set(got) == {"mine", "The best", "Kept"} and got["mine"]["query"] == "tag:other"
+    assert got["The best"]["query"] == "rating:>=4" and json.loads(got["The best"]["rules"]) == rules and got["The best"]["icon"] == "star"
+    lib.album_save(got["Kept"]["id"], "Kept", query="is:favourite tag:dusk")
+    fileops.undo(lib.db, b["op"])
+    assert {a["name"] for a in lib.albums() if a.get("query")} == {"mine", "Kept"}
+
+
+def test_a_smart_folder_of_something_private_stays_out_of_sight(tmp_path, home):
+    src, src_media = marked_source(tmp_path)
+    src.album_save(None, "Hush pictures", query="tag:hush")
+    src.album_save(None, "Plain", query="is:favourite")
+    with src.db.write() as c:
+        private.add(c, "tag", "hush")
+    root = tmp_path / "Drive" / "Gen"
+    shutil.copytree(src_media, root)  # (none of these has the tag)
+    libraries.create(str(root), bring_from={"data": src.data_dir, "name": "this PC's library"})
+    lib = open_lib(root)
+    scan_all(lib)
+    libraries.bring_when_scanned(lib, str(root))
+    names = lambda: {a["name"] for a in lib.albums() if a.get("query")}
+    with lib.db.hide(True):
+        assert names() == {"Plain"}
+    with lib.db.hide(False):
+        assert names() == {"Plain", "Hush pictures"}
 
 
 def test_bringing_folder_looks_and_a_missing_source(tmp_path, home):

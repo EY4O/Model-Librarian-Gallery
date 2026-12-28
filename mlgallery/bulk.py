@@ -1,9 +1,11 @@
 """Changes to many files at once - rating, favourite, tags, albums, characters, the artist - each recorded so it can be undone."""
 from __future__ import annotations
 
+import json
 import time
 
 from . import characters as chars
+from . import charstore
 from . import credits, fileops, metadata, private, search
 from .db import whole
 
@@ -199,11 +201,11 @@ def review_restore(c, cid: int, items: list) -> None:
     """Answers in To review taken back, last first: each file as it was, and a rule they muted suggesting again."""
     if not c.execute("SELECT 1 FROM characters WHERE id=?", (cid,)).fetchone():
         return
-    gave = {"confirm": "confirmed", "reject": "rejected"}
+    gave = {"confirm": "confirmed", "reject": "rejected", None: None}  # (None: an answer taken back)
     unmute = set()
     for it in reversed(items):
         cur = c.execute("SELECT state, source FROM file_characters WHERE file_id=? AND character_id=?", (it["file_id"], cid)).fetchone()
-        if not cur or cur["source"] != "user" or cur["state"] != gave.get(it["verdict"]):
+        if (cur["state"] if cur and cur["source"] == "user" else None) != gave.get(it["verdict"]):
             continue  # (decided otherwise since, in the details panel say: that stays)
         c.execute("DELETE FROM file_characters WHERE file_id=? AND character_id=?", (it["file_id"], cid))
         was = it["was"]
@@ -216,9 +218,142 @@ def review_restore(c, cid: int, items: list) -> None:
     chars.rematch(c, cid)  # (the rules say again what the rest are: all of them at once, not file by file)
 
 
+def character_parts(ch: dict) -> dict:
+    """What you can change of a character (characters.now), each to compare on its own; a rule muted by your answers isn't your change."""
+    return {"name": ch["name"], "aliases": json.loads(ch["aliases"] or "[]"), "who": ch["who"], "cover": ch["cover"],
+            "rules": sorted((r["kind"], r["value"], r["strength"]) for r in ch["rules"])}
+
+
+def _prompt(ch: dict) -> dict:
+    """What its Prompt card says: series, tag, looks, outfits."""
+    return {k: v for k, v in (json.loads(ch["shared"] or "{}") or {}).items() if k in ("series", "tag", "appearance", "outfits") and v}
+
+
+def _in_list(c, raw: str | None) -> str | None:
+    """What a character shares with Model Librarian's list, for one that comes back: as itself when the list hasn't heard it
+    was deleted, else as new to it."""
+    sh = json.loads(raw or "null")
+    if not sh:
+        return None
+    if sh.get("id") and not c.execute("DELETE FROM characters_deleted WHERE shared_id=?", (sh["id"],)).rowcount:
+        sh.pop("id")
+    sh.pop("cover_sent", None)
+    return json.dumps(sh)
+
+
+def _out_of_list(c, raw: str | None) -> None:
+    sid = (json.loads(raw or "{}") or {}).get("id")
+    if sid:
+        c.execute("INSERT OR REPLACE INTO characters_deleted (shared_id, at) VALUES (?,?)", (sid, time.time()))
+
+
+def _named(c, table: str, name: str, i: int) -> None:
+    """Refuses when another one has that name now."""
+    if c.execute(f"SELECT 1 FROM {table} WHERE name=? COLLATE NOCASE AND id<>?", (name, i)).fetchone():
+        raise fileops.OpError(f"There's another {table[:-1]} called {name} now: rename or delete that one first.")
+
+
+def _cover(c, fid) -> int | None:
+    return fid if fid and c.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone() else None
+
+
+def character_back(c, data: dict) -> dict:
+    """A character's change taken back: each part of it that's still as that step left it."""
+    cid, was, to, cur = data["character"], data["was"], data["to"], chars.now(c, data["character"])
+    if not cur:
+        raise fileops.OpError(f"{to['name']} has been deleted since: undo that first.")
+    if not was:  # made then
+        if c.execute("SELECT 1 FROM file_characters WHERE character_id=? AND source='user' LIMIT 1", (cid,)).fetchone():
+            raise fileops.OpError(f"You've said which pictures {cur['name']} is in since: delete it on its page, if you still want to.")
+        if character_parts(cur) != character_parts(to) or _prompt(cur) != _prompt(to):
+            raise fileops.OpError(f"{cur['name']} was changed after this: undo that first, or delete it on its page.")
+        _out_of_list(c, cur["shared"])
+        c.execute("DELETE FROM characters WHERE id=?", (cid,))
+        return {"undone": 1, "list": True}
+    a, b, x = character_parts(was), character_parts(to), character_parts(cur)
+    back = {k for k in a if a[k] != b[k] and x[k] == b[k]}
+    if not back:
+        raise fileops.OpError(f"{cur['name']} was changed again after this: undo the later change first.")
+    if "name" in back:
+        _named(c, "characters", was["name"], cid)
+        c.execute("UPDATE characters SET name=? WHERE id=?", (was["name"], cid))
+    if "aliases" in back:
+        c.execute("UPDATE characters SET aliases=? WHERE id=?", (was["aliases"], cid))
+    if "cover" in back:
+        c.execute("UPDATE characters SET cover=? WHERE id=?", (_cover(c, was["cover"]), cid))
+    if "rules" in back:
+        still = {(r["kind"], r["value"].lower()) for r in cur["rules"]}  # (one that's still there stays muted, or not, by your answers since)
+        chars.set_rules(c, cid, [{k: v for k, v in r.items() if k != "muted" or (r["kind"], r["value"].lower()) not in still} for r in was["rules"]])
+    if "who" in back:
+        if was["who"] == "person":
+            _out_of_list(c, cur["shared"])
+        c.execute("UPDATE characters SET who=?, shared=? WHERE id=?", (was["who"], None if was["who"] == "person" else _in_list(c, was["shared"]), cid))
+    elif cur["shared"] and back & {"name", "aliases"}:  # (for the list: changed now)
+        sh = json.loads(cur["shared"])
+        charstore.stamp(sh, sorted(back & {"name", "aliases"}), time.time())
+        c.execute("UPDATE characters SET shared=? WHERE id=?", (json.dumps(sh), cid))
+    chars.rematch(c, cid)
+    return {"undone": 1, "list": True}
+
+
+def character_undelete(c, data: dict) -> dict:
+    ch = data["character"]
+    _named(c, "characters", ch["name"], -1)
+    free = not c.execute("SELECT 1 FROM characters WHERE id=?", (ch["id"],)).fetchone()
+    cid = c.execute("INSERT INTO characters (id, name, aliases, cover, created, who, shared) VALUES (?,?,?,?,?,?,?)",
+                    (ch["id"] if free else None, ch["name"], ch["aliases"], _cover(c, ch["cover"]), ch["created"], ch["who"], _in_list(c, ch["shared"]))).lastrowid
+    chars.set_rules(c, cid, ch["rules"])
+    c.executemany("INSERT INTO file_characters (file_id, character_id, state, source, at) SELECT id, ?, ?, 'user', ? FROM files WHERE id=?",
+                  [(cid, state, at, fid) for fid, state, at in data["answers"]])  # (a file gone since has none)
+    chars.rematch(c, cid)
+    return {"undone": 1, "list": True}
+
+
+def artist_back(c, data: dict) -> dict:
+    """An artist's change taken back; those merged into it are themselves again, each with the pictures credited to them."""
+    aid, was, to = data["artist"], data["was"], data["to"]
+    get = lambda: c.execute("SELECT id, name, aliases, links, cover, auto, created FROM artists WHERE id=?", (aid,)).fetchone()
+    cur = get()
+    if not cur or {k: cur[k] for k in ("name", "aliases", "links")} != {k: to[k] for k in ("name", "aliases", "links")}:
+        raise fileops.OpError(f"The artist {to['name']} was changed or deleted after this: undo that first.")
+    ids = [r[0] for r in c.execute("SELECT id FROM files WHERE artist_id=?", (aid,))]
+    if was:
+        _named(c, "artists", was["name"], aid)
+        cover = _cover(c, was["cover"]) if cur["cover"] == to["cover"] else cur["cover"]
+        c.execute("UPDATE artists SET name=?, aliases=?, links=?, cover=?, auto=? WHERE id=?", (was["name"], was["aliases"], was["links"], cover, was["auto"], aid))
+    else:
+        c.execute("DELETE FROM artists WHERE id=?", (aid,))
+    for o in data["merged"]:
+        _named(c, "artists", o["name"], -1)
+        free = not c.execute("SELECT 1 FROM artists WHERE id=?", (o["id"],)).fetchone()
+        c.execute("INSERT INTO artists (id, name, aliases, links, cover, auto, created) VALUES (?,?,?,?,?,?,?)",
+                  (o["id"] if free else None, o["name"], o["aliases"], o["links"], _cover(c, o["cover"]), o["auto"], o["created"]))
+    credits.resolve(c, ids)
+    credits.prune(c)
+    return {"undone": 1}
+
+
 @whole
 def undo(db, kind: str, data) -> dict:
     with db.write() as c:
+        if kind == "character":
+            return character_back(c, data)
+        if kind == "character_delete":
+            return character_undelete(c, data)
+        if kind == "artist":
+            return artist_back(c, data)
+        if kind == "notes":
+            back = 0
+            for it in alive(c, data):
+                cur = c.execute("SELECT note FROM file_notes WHERE file_id=?", (it["file_id"],)).fetchone()
+                if (cur["note"] if cur else "") != it["to"]:
+                    continue  # (written again since: that stays)
+                back += 1
+                if it["was"]:
+                    c.execute("INSERT OR REPLACE INTO file_notes (file_id, note, source) VALUES (?,?,?)", (it["file_id"], it["was"]["note"], it["was"]["source"]))
+                else:
+                    c.execute("DELETE FROM file_notes WHERE file_id=?", (it["file_id"],))
+            return {"undone": back}
         if kind == "flags":
             now = {r[0]: r[1] for r in c.execute("SELECT file_id, flag FROM flags")}
             data = [d for d in alive(c, data) if "to" not in d or now.get(d["file_id"]) == d["to"]]  # (picked or rejected otherwise since: that stands)

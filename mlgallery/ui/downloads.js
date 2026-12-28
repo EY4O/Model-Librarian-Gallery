@@ -202,6 +202,7 @@ export async function renderDownloads(root, ctx) {
       else if (e.key === "ArrowLeft") go(i - 1);
       else if (e.key === "ArrowDown") go(i + cols);
       else if (e.key === "ArrowUp") go(i - cols);
+      else if (e.repeat) { /* held down: the one download, not the next ones too */ }
       else if (k === "f") {
         kept.focusAt = i;
         if (it.have) recycle([it.key]);

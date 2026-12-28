@@ -197,6 +197,59 @@ def rematch(c, character_id: int) -> None:
     _apply_workflow_names(c, character_id)
 
 
+def new_id(c) -> int:
+    """A new character's number: one no character has had, since History goes by it (SQLite gives a deleted one's out again)."""
+    last = c.execute("SELECT value FROM library_meta WHERE key='last_character'").fetchone()
+    had = [int(last[0]) if last else 0, c.execute("SELECT COALESCE(MAX(id), 0) FROM main.characters").fetchone()[0]]
+    if not last:  # (the first since 1.45.5: those History still speaks of)
+        for r in c.execute("SELECT data FROM ops WHERE kind IN ('review', 'characters', 'character', 'character_delete', 'carry')"):
+            d = json.loads(r[0])
+            ch = d.get("character")
+            had += [ch["id"] if isinstance(ch, dict) else ch or 0, *(d.get("new_characters") or ()), *(x["character"] or 0 for x in d.get("decided") or ())]
+    c.execute("INSERT OR REPLACE INTO library_meta (key, value) VALUES ('last_character', ?)", (str(max(had) + 1),))
+    return max(had) + 1
+
+
+def set_rules(c, cid: int, rules: list) -> None:
+    """These are the character's rules now (rematch after it)."""
+    old = {(r["kind"], r["value"].lower()): r for r in c.execute("SELECT * FROM character_rules WHERE character_id=?", (cid,))}
+    seen, kept = set(), set()  # (a rule that's still there keeps its id: an answer in To review knows by it which one it muted)
+    for r in rules[:64]:
+        kind = r.get("kind")
+        value = str(r.get("value") or "").strip()[:200]
+        if kind not in ("lora", "word", "tag") or not value or (kind, value.lower()) in seen:
+            continue
+        seen.add((kind, value.lower()))
+        strength = r.get("strength") or ("weak" if kind == "tag" else "strong")
+        prev = old.get((kind, value.lower()))
+        muted = int(bool(r.get("muted", prev["muted"] if prev else 0)))
+        row = (value, "weak" if strength == "weak" else "strong", muted)
+        if prev:
+            c.execute("UPDATE character_rules SET value=?, strength=?, muted=? WHERE id=?", (*row, prev["id"]))
+        kept.add(prev["id"] if prev else c.execute("INSERT INTO character_rules (character_id, kind, value, strength, muted) VALUES (?,?,?,?,?)",
+                                                   (cid, kind, *row)).lastrowid)
+    c.executemany("DELETE FROM character_rules WHERE id=?", [(r["id"],) for r in c.execute("SELECT id FROM character_rules WHERE character_id=?", (cid,)).fetchall()
+                                                             if r["id"] not in kept])
+
+
+def now(c, cid: int) -> dict | None:
+    """A character as it is, for its History step: its name, other names, portrait, who it is, what's shared, its rules."""
+    r = c.execute("SELECT id, name, aliases, cover, created, who, shared FROM characters WHERE id=?", (int(cid),)).fetchone()
+    return {**dict(r), "rules": [dict(x) for x in c.execute("SELECT kind, value, strength, muted FROM character_rules WHERE character_id=? ORDER BY id", (int(cid),))]} if r else None
+
+
+def forget(c, cid: int, how: str = "") -> int | None:
+    """A character deleted, as a History step (Undo brings it back with its rules and your answers) -> the step."""
+    from . import fileops
+    ch = now(c, cid)
+    if not ch:
+        return None
+    rows = c.execute("SELECT file_id, state, source, at FROM file_characters WHERE character_id=?", (ch["id"],)).fetchall()
+    c.execute("DELETE FROM characters WHERE id=?", (ch["id"],))
+    return fileops.record(c, "character_delete", f"Deleted {ch['name']}{how}", {
+        "character": ch, "answers": [[r["file_id"], r["state"], r["at"]] for r in rows if r["source"] == "user"], "files": [r["file_id"] for r in rows]})
+
+
 def touched_by(c, tags) -> list:
     """The rules (all of them) of the characters that a change of these tags can concern: one of theirs is such a tag, or
     a word that is one (its own name, in any order)."""

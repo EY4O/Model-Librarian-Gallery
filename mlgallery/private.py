@@ -145,6 +145,12 @@ def look(c) -> None:
     c.seen = now
 
 
+def looks_for(kind: str, query: str) -> list[str]:
+    """The tags (or albums) a search names."""
+    from .search import ALBUM_FILTER, TAG_FILTER
+    return [m.group(2) if m.group(2) is not None else m.group(3) for m in (TAG_FILTER if kind == "tag" else ALBUM_FILTER).finditer(query or "")]
+
+
 def _fill(c) -> None:
     for t in FILLED:
         c.execute(f"DELETE FROM temp.{t}")
@@ -168,13 +174,9 @@ def _fill(c) -> None:
     c.execute("INSERT OR IGNORE INTO temp.hidden_artists SELECT u.i FROM (SELECT DISTINCT t.artist_id AS i FROM temp.hidden h JOIN main.files t ON t.id=h.file_id"
               " WHERE t.artist_id IS NOT NULL) u WHERE NOT EXISTS (SELECT 1 FROM main.files x WHERE x.artist_id=u.i AND x.id NOT IN (SELECT file_id FROM temp.hidden))")
     # the albums called so, those inside them, and the smart ones that look for something Private by its name
-    from .search import ALBUM_FILTER, TAG_FILTER
     albums, tags = [_album(n) for k, n in named if k == "album"], {_fold(n) for k, n in named if k == "tag"}
-
-    def said(rx, q) -> list[str]:
-        return [m.group(2) if m.group(2) is not None else m.group(3) for m in rx.finditer(q or "")]
     for i, name, q in c.execute("SELECT id, name, query FROM main.albums").fetchall() if albums or tags else ():
-        if any(_in(_album(n), a, " / ") for a in albums for n in (name, *said(ALBUM_FILTER, q))) or any(_fold(t) in tags for t in said(TAG_FILTER, q)):
+        if any(_in(_album(n), a, " / ") for a in albums for n in (name, *looks_for("album", q))) or any(_fold(t) in tags for t in looks_for("tag", q)):
             c.execute("INSERT OR IGNORE INTO temp.hidden_albums (id) VALUES (?)", (i,))
     # the batches some of whose pictures are Private
     c.execute("INSERT INTO temp.restacked (file_id, top, n) SELECT i, first_value(i) OVER (PARTITION BY top ORDER BY at, i), COUNT(*) OVER (PARTITION BY top)"
@@ -221,12 +223,12 @@ def holds(c, fid, rel: str = "") -> bool:
 
 
 # steps whose summary names no picture: made while what's Private was out of sight, they may have changed Private ones too
-WIDE = {"tag_names", "artist_delete", "album_delete", "dupes_unkept"}
+WIDE = {"tag_names", "artist_delete", "artist", "character_delete", "album_delete", "dupes_unkept"}
 JUST_NOW = 600  # seconds a step made then can be undone though it's about something Private (you just made it)
 PLAIN = {"move": "Moved files", "trash": "Moved files to the Trash", "restore": "Put files back from the Trash", "marks": "Changed ratings or favourites",
          "flags": "Changed flags", "tags": "Changed tags", "tag_names": "Changed the names of tags", "albums": "Changed what's in an album", "album_move": "Renamed an album",
          "album_delete": "Deleted an album", "characters": "Changed a character's pictures", "review": "Reviewed a character's pictures", "credits": "Changed an artist or source",
-         "artist_delete": "Deleted an artist", "edit": "Edited a file", "rename": "Renamed files", "file": "Filed downloads", "copy_in": "Copied files in",
+         "artist_delete": "Deleted an artist", "artist": "Changed an artist", "character": "Changed a character", "character_delete": "Deleted a character", "notes": "Changed a note", "edit": "Edited a file", "rename": "Renamed files", "file": "Filed downloads", "copy_in": "Copied files in",
          "dir_make": "Made a folder", "dir_move": "Moved or renamed a folder", "dir_delete": "Deleted a folder"}
 
 
@@ -276,12 +278,20 @@ def hides_op(c, kind: str, summary: str, data) -> str:
             ids.update(f["file_id"] for f in a.get("files") or [])
     elif kind == "artist_delete":
         ids.update(i["file_id"] for i in data["items"])
+    elif kind in ("artist", "character", "character_delete"):  # (an "id" in there is an artist's, or a character's)
+        ids.update(data.get("files") or [])
+        i, table = data["artist" if kind == "artist" else "character"], "artists" if kind == "artist" else "characters"
+        if kind != "character_delete" and (hides(c, table, i) or not c.execute(f"SELECT 1 FROM main.{table} WHERE id=?", (i,)).fetchone()):
+            return "name"  # (gone since: whether it was only in Private pictures can't be told any more)
     else:
         _said(data, ids, names, tags)
     for k, name in rules(c):
         if k == "tag" and any(_same(k, t, name) for t in tags) or k == "album" and kind.startswith("album") and any(_in(_album(x), _album(name), " / ") for x in names):
             return "name"
     if isinstance(data, dict):
+        if kind in ("review", "characters") and isinstance(data.get("character"), int) \
+                and not c.execute("SELECT 1 FROM main.characters WHERE id=?", (data["character"],)).fetchone():
+            return "name"  # (as above: gone since)
         for key, table in (("album", "albums"), ("character", "characters")):
             if isinstance(data.get(key), int) and hides(c, table, data[key]):
                 return "name"
@@ -295,6 +305,11 @@ def hides_op(c, kind: str, summary: str, data) -> str:
             root = c.execute("SELECT path FROM main.folders WHERE id=?", (data.get(f),)).fetchone()
             if not root or not os.path.isdir(os.path.join(root[0], *str(data.get(r) or "").split("/"))):
                 return "name"
+    elif kind == "credits":
+        from . import credits
+        said = {credits.norm(w["artist"]) for it in data for w in (it.get("was"), it.get("to")) if w and w.get("artist")}
+        if said and not said <= set(credits.name_map(c)):
+            return "name"  # (an artist who's only in Private pictures, or in none any more)
     ids, n, known = sorted(ids), 0, 0
     for k in range(0, len(ids), 500):
         some = ids[k:k + 500]

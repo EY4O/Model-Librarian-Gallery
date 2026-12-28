@@ -3,7 +3,7 @@
 // scrolls the same at 200 files or 250,000. Day headings come from a per-day count (one small request),
 // so every tile's place is known without fetching the pages above it.
 
-import { $, KINDS, allOf, emptyArt, letter, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, cantLoad, closeMenu, copyText, dayLabel, failed, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, plural, reach, sameName, showToast, stars, store, toast, typeTo, who } from "./util.js";
+import { $, KINDS, allOf, emptyArt, letter, midName, LOOK_COLORS, LOOK_ICONS, Pace, SEL_MAX, TOKEN, aiOnly, albumName, albumTree, api, dirTree, fmtLeft, has, holdFocus, inside, job, leafName, parentName, progressBar, ask, askText, baseName, cantLoad, closeMenu, copyText, dayLabel, failed, fmtDate, fmtDur, fmtNum, fmtSize, h, icon, lib, lookIcon, media, menu, onLeft, plural, reach, sameName, showToast, stars, store, toast, typeTo, who } from "./util.js";
 import { renderStats } from "./stats.js";
 import { editCharacter, renderCharacter, renderCharacters, renderReview } from "./characters.js";
 import { creditEditor, renderArtist, renderArtists } from "./artists.js";
@@ -2301,6 +2301,11 @@ function albumEditor(info) {
 function noteEditor(info) {
   const box = h("textarea.note-input", { rows: 2, placeholder: "A note of your own", "aria-label": "Note", value: info.note?.note || "", spellcheck: true });
   let saved = box.value;
+  const most = 20000;  // (library.set_note refuses a longer one)
+  box.addEventListener("input", () => {
+    const n = box.value.trim().length;
+    hint.textContent = n > most ? `Too long to save: ${n.toLocaleString()} of ${most.toLocaleString()} letters` : "";
+  });
   const save = async () => {
     if (box.value.trim() === saved.trim()) return;
     try {
@@ -2724,10 +2729,17 @@ function tagEditor(info) {
   const change = async (body) => {
     try {
       const { tags } = await api(`/file/${info.id}/tags`, { method: "POST", body });
+      const here = wrap.contains(document.activeElement);
       render(tags);
-      input.focus();
+      if (here) input.focus();
     } catch (e) { toast(e.message, true); }
   };
+  onLeft(input, wrap, () => {  // (left without Enter: meant all the same, as a note is)
+    const name = input.value.trim();
+    if (!name) return;
+    input.value = "";
+    change({ add: [name] });
+  });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && input.value.trim()) { e.preventDefault(); change({ add: [input.value.trim()] }); input.value = ""; }
     if (e.key === "Escape") { e.preventDefault(); input.value = ""; $("v-media").focus({ preventScroll: true }); }
@@ -3342,13 +3354,15 @@ document.addEventListener("keydown", (e) => {
     if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && !inSide && state.view !== "trash" && e.target.classList?.contains("tile")) {
       e.preventDefault(); findSimilar(itemAt(Number(e.target.dataset.i))); return;
     }
+    if (e.key === "Delete" && e.repeat && !inSide) return e.preventDefault();  // (held down: the one, not the next ones too)
     if (e.key === "Delete" && state.view !== "trash" && !inSide) {  // (Delete on a sidebar row is that row's, not the grid's selection)
       const one = !selCount() && e.target.classList?.contains("tile") ? itemAt(Number(e.target.dataset.i)) : null;
       if (selCount()) { e.preventDefault(); org.trashFiles(selection()).then((r) => r && clearSel()); return; }
       if (one) { e.preventDefault(); org.trashFiles([one.id]); return; }
     }
   }
-  if (!$("viewer").hidden && !inField && !inSide && e.key === "Delete" && state.view !== "trash") { e.preventDefault(); deleteViewing(); return; }
+  // (a key held down answers for one picture, not for each that comes up after it)
+  if (!$("viewer").hidden && !inField && !inSide && e.key === "Delete" && state.view !== "trash") { e.preventDefault(); if (!e.repeat) deleteViewing(); return; }
   if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
     e.preventDefault();
     setSide(!$("app").classList.contains("side-hidden"));
@@ -3369,6 +3383,7 @@ document.addEventListener("keydown", (e) => {
     else if (e.key === "ArrowDown" || e.key === "ArrowRight") { if (state.total && !e.target.classList?.contains("tile")) { e.preventDefault(); focusTile(Math.max(0, state.focus)); } }
     return;
   }
+  if (e.repeat && (/^[xuf0-5]$/i.test(e.key) || e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); return; }
   if (e.key === "Escape") closeViewer();
   else if (e.key.toLowerCase() === "p") slideshow(!slides);
   else if (e.key === "ArrowRight") step(1);

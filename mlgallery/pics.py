@@ -6,6 +6,7 @@ a file's name says it is.
 """
 from __future__ import annotations
 
+import builtins
 import contextlib
 import functools
 import threading
@@ -44,6 +45,22 @@ def open(source):  # noqa: A001 - pics.open, as Image.open
 def animated(im) -> bool:
     """Does it move? (A phone's JPEG with a second picture inside, for HDR or depth, doesn't: MPO, to Pillow.)"""
     return im.format != "MPO" and getattr(im, "n_frames", 1) > 1
+
+
+def lossless(path: str) -> bool:
+    """Is it a WebP that holds its picture exactly (saved again, it should go on doing so)?"""
+    try:
+        with builtins.open(path, "rb") as f:
+            if f.read(12)[8:] != b"WEBP":
+                return False
+            while len(head := f.read(8)) == 8:
+                if head[:4] in (b"VP8L", b"VP8 "):
+                    return head[:4] == b"VP8L"
+                size = int.from_bytes(head[4:], "little")
+                f.seek(size + (size & 1), 1)
+    except OSError:
+        pass
+    return False
 
 
 def room(im):

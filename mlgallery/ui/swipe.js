@@ -347,6 +347,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     const k = e.key.toLowerCase(), mod = e.ctrlKey || e.altKey || e.metaKey;
     if (e.key === "Escape") close();
     else if (mod) { if (k !== "c") e.preventDefault(); return; }
+    else if (e.repeat && k !== "z" && k !== "tab") { e.preventDefault(); return; }  // (held down: one picture's answer, not the next ones' too)
     else if (k === "a" || e.key === "ArrowLeft") decide("delete");
     else if (k === "d" || e.key === "ArrowRight") decide("keep");
     else if (k === "w" || e.key === "ArrowUp") decide("fav");

@@ -19,7 +19,7 @@ from . import metadata, private
 from . import scan as scanner
 from . import search, yours
 from .config import Settings
-from .db import Database, whole
+from .db import Database, asked_away, whole
 from .thumbs import Thumbnails
 from .mllink import ModelLibrary
 from .modeluse import ModelUse
@@ -692,7 +692,7 @@ class Library:
             out.append(d)
         return {"characters": out, "review": sum(d["review"] for d in out), "suggestions": sugg}
 
-    def character_save(self, cid: int | None, name: str, aliases=(), rules=None, cover=..., who=None) -> int:
+    def character_save(self, cid: int | None, name: str, aliases=(), rules=None, cover=..., who=None, ops: list | None = None) -> int:
         """Create (cid None) or change a character (or a person: who); its files are matched again. A new one with no
         who given is a person in a library that's only for photos, else a character."""
         if who is not None and who not in WHO:
@@ -709,7 +709,7 @@ class Library:
             clash = c.execute("SELECT id FROM characters WHERE name=? COLLATE NOCASE", (name,)).fetchone()
             if clash and clash[0] != cid:
                 raise ValueError(f"There's already a character called {name}.")
-            was = c.execute("SELECT name, aliases, shared, who FROM characters WHERE id=?", (cid,)).fetchone() if cid is not None else None
+            was = before = chars.now(c, cid) if cid is not None else None
             wake = False
             if was and was["shared"]:  # shared with Model Librarian's list
                 sh = json.loads(was["shared"])
@@ -725,7 +725,7 @@ class Library:
                         c.execute("UPDATE characters SET shared=? WHERE id=?", (json.dumps(sh), cid))
                         wake = True
             if cid is None:
-                cid = c.execute("INSERT INTO characters (name, aliases, created, who) VALUES (?,?,?,?)", (name, json.dumps(aliases), time.time(), who)).lastrowid
+                cid = c.execute("INSERT INTO characters (id, name, aliases, created, who) VALUES (?,?,?,?,?)", (chars.new_id(c), name, json.dumps(aliases), time.time(), who)).lastrowid
             else:
                 if not c.execute("SELECT 1 FROM characters WHERE id=?", (cid,)).fetchone():
                     raise KeyError(cid)
@@ -735,40 +735,28 @@ class Library:
             if cover is not ...:
                 c.execute("UPDATE characters SET cover=? WHERE id=?", (int(cover) if cover else None, cid))
             if rules is not None:
-                old = {(r["kind"], r["value"].lower()): r for r in c.execute("SELECT * FROM character_rules WHERE character_id=?", (cid,))}
-                seen, kept = set(), set()  # (a rule that's still there keeps its id: an answer in To review knows by it which one it muted)
-                for r in rules[:64]:
-                    kind = r.get("kind")
-                    value = str(r.get("value") or "").strip()[:200]
-                    if kind not in ("lora", "word", "tag") or not value or (kind, value.lower()) in seen:
-                        continue
-                    seen.add((kind, value.lower()))
-                    strength = r.get("strength") or ("weak" if kind == "tag" else "strong")
-                    prev = old.get((kind, value.lower()))
-                    muted = int(bool(r.get("muted", prev["muted"] if prev else 0)))
-                    row = (value, "weak" if strength == "weak" else "strong", muted)
-                    if prev:
-                        c.execute("UPDATE character_rules SET value=?, strength=?, muted=? WHERE id=?", (*row, prev["id"]))
-                    kept.add(prev["id"] if prev else c.execute("INSERT INTO character_rules (character_id, kind, value, strength, muted) VALUES (?,?,?,?,?)",
-                                                               (cid, kind, *row)).lastrowid)
-                c.executemany("DELETE FROM character_rules WHERE id=?", [(r["id"],) for r in c.execute("SELECT id FROM character_rules WHERE character_id=?", (cid,)).fetchall()
-                                                                         if r["id"] not in kept])
+                chars.set_rules(c, cid, rules)
             chars.rematch(c, cid)
+            if ops is not None:  # (yours, not the sync's: a History step, its number added to ops)
+                after = chars.now(c, cid)
+                if not before or bulk.character_parts(before) != bulk.character_parts(after):
+                    said = "Added" if not before else f"Renamed {before['name']} to" if before["name"] != after["name"] else "Changed"
+                    ops.append(fileops.record(c, "character", f"{said} {after['name']}", {"character": cid, "was": before, "to": after}))
         if wake:  # (after the change is in: the sync reads it as it is now)
             self.char_wake.set()
         return cid
 
-    def character_delete(self, cid: int) -> bool:
-        """Deleted, and (shared with Model Librarian's list) out of the list at the next sync too."""
+    def character_delete(self, cid: int) -> int | None:
+        """Deleted, and (shared with Model Librarian's list) out of the list at the next sync too. -> its History step (None: no such character)"""
         with self.db.write() as c:
             row = c.execute("SELECT shared FROM characters WHERE id=?", (int(cid),)).fetchone()
             sid = (json.loads(row["shared"] or "{}") or {}).get("id") if row else None
             if sid:
                 c.execute("INSERT OR REPLACE INTO characters_deleted (shared_id, at) VALUES (?,?)", (sid, time.time()))
-            gone = c.execute("DELETE FROM characters WHERE id=?", (int(cid),)).rowcount > 0
+            op = chars.forget(c, cid)
         if sid:
             self.char_wake.set()
-        return gone
+        return op
 
     # ---------------------------------------------------------------- characters shared with Model Librarian (charsync.py)
     def sync_characters(self) -> dict:
@@ -788,7 +776,13 @@ class Library:
                         c.execute("DELETE FROM characters_deleted WHERE shared_id=?", (a[1],))
                 elif a[0] == "delete":
                     with self.db.write() as c:
-                        c.execute("DELETE FROM characters WHERE id=?", (int(a[1]),))
+                        if c.execute("SELECT 1 FROM file_characters WHERE character_id=? AND source='user' LIMIT 1", (int(a[1]),)).fetchone():
+                            # you've answered for it in this library: it stays, out of the list from now on (charsync.APART)
+                            sh = json.loads(c.execute("SELECT shared FROM characters WHERE id=?", (int(a[1]),)).fetchone()[0] or "{}") or {}
+                            sh = {**{k: v for k, v in sh.items() if k not in ("id", "cover_sent")}, charsync.APART: True}
+                            c.execute("UPDATE characters SET shared=? WHERE id=?", (json.dumps(sh), int(a[1])))
+                        else:
+                            chars.forget(c, int(a[1]), " (deleted in Model Librarian, or in another of your libraries)")
                 else:
                     name, aliases, shared, add, before = (a[2], a[3], a[4], a[5], a[6])
                     cid = self.character_save(None, name, aliases, [], who="character") if a[0] == "create" else int(a[1])
@@ -1021,7 +1015,7 @@ class Library:
             items = [{"file_id": f, "was": was.get(f), "verdict": verdict, "muted": muted if k == len(ids) - 1 else []} for k, f in enumerate(ids)]
             last = c.execute("SELECT id, at, kind, undone, data FROM ops ORDER BY id DESC LIMIT 1").fetchone()
             run = json.loads(last["data"]) if last and last["kind"] == "review" and not last["undone"] and time.time() - last["at"] < REVIEW_RUN else None
-            if run and run.get("character") == cid:
+            if run and run.get("character") == cid and not run.get("one"):
                 run["items"] += items
                 op = last["id"]
                 c.execute("UPDATE ops SET at=?, summary=?, data=? WHERE id=?", (time.time(), _review_summary(ch[0], run["items"]), json.dumps(run), op))
@@ -1036,7 +1030,7 @@ class Library:
             for r in c.execute("SELECT id, at, data FROM ops WHERE kind='review' AND undone IS NULL AND at > ? ORDER BY id DESC LIMIT 20",
                                (time.time() - REVIEW_RUN * 15,)):  # (a run of answers from this sitting, a half hour say)
                 d = json.loads(r["data"])
-                if d.get("character") == int(cid) and d.get("items"):
+                if d.get("character") == int(cid) and d.get("items") and not d.get("one"):  # (one: said in a picture's details)
                     last, run = r, d
                     break
             if not run:
@@ -1106,12 +1100,26 @@ class Library:
         return words[:12]
 
     def set_file_character(self, file_id: int, cid: int, verdict: str | None) -> list[dict]:
-        """From the details panel: confirm, reject, or forget (None) a character for one file."""
+        """From the details panel: confirm, reject, or forget (None) a character for one file. A History step of its own."""
+        cid, fid = int(cid), int(file_id)
         with self.db.write() as c:
+            ch = c.execute("SELECT name FROM characters WHERE id=?", (cid,)).fetchone()
+            f = c.execute("SELECT name FROM files WHERE id=?", (fid,)).fetchone()
+            if not ch or not f:
+                raise KeyError(cid)
+            r = c.execute("SELECT state, source, at FROM file_characters WHERE character_id=? AND file_id=?", (cid, fid)).fetchone()
+            was = dict(r) if r else None
+            said = {"confirmed": "confirm", "rejected": "reject"}.get(was["state"]) if was and was["source"] == "user" else None
+            quiet = {r[0] for r in c.execute("SELECT id FROM character_rules WHERE character_id=? AND muted=1", (cid,))}
             if verdict:
-                chars.decide(c, int(cid), [int(file_id)], verdict)
+                chars.decide(c, cid, [fid], verdict)
             else:
-                chars.undecide(c, int(cid), int(file_id))
+                chars.undecide(c, cid, fid)
+            is_in = "is" if verdict == "confirm" else "isn't"
+            if verdict != said:
+                muted = sorted({r[0] for r in c.execute("SELECT id FROM character_rules WHERE character_id=? AND muted=1", (cid,))} - quiet)
+                what = f"Said {ch['name']} {is_in} in {f['name']}" if verdict else f"Took back what you said of {ch['name']} in {f['name']}"
+                fileops.record(c, "review", what, {"character": cid, "one": True, "items": [{"file_id": fid, "was": was, "verdict": verdict, "muted": muted}]})
         return self.info(file_id)["characters"]
 
     # ---------------------------------------------------------------- artists
@@ -1166,8 +1174,29 @@ class Library:
                 f"SELECT strftime('%Y-%m', f.shot, 'unixepoch', 'localtime') AS month, COUNT(*) n {live} GROUP BY month ORDER BY month", (aid,))]
         return out
 
-    def artist_save(self, aid: int | None, name: str, aliases=(), links=(), cover=...) -> int:
-        """Make (aid None) or change an artist. Another name that's already an artist's merges that artist into this one."""
+    def set_note(self, file_id: int, note: str) -> str:
+        """Your note on one file ('' none): a History step -> it, as kept. Too long is refused, not cut short."""
+        fid, note = int(file_id), (note or "").strip()
+        if len(note) > metadata.NOTE_MAX:
+            raise ValueError(f"That note is {len(note):,} letters long, and a note holds {metadata.NOTE_MAX:,}: it isn't saved.")
+        with self.db.write() as c:
+            f = c.execute("SELECT name FROM files WHERE id=?", (fid,)).fetchone()
+            if not f:
+                raise KeyError(fid)
+            was = c.execute("SELECT note, source FROM file_notes WHERE file_id=?", (fid,)).fetchone()
+            if note == (was["note"] if was else ""):
+                return note
+            if note:
+                c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'user') ON CONFLICT (file_id) DO UPDATE SET note=excluded.note, source='user'", (fid, note))
+            else:
+                c.execute("DELETE FROM file_notes WHERE file_id=?", (fid,))
+            fileops.record(c, "notes", f"{'Changed the note on' if was and note else 'Wrote a note on' if note else 'Took the note off'} {f['name']}",
+                           [{"file_id": fid, "was": dict(was) if was else None, "to": note}])
+        return note
+
+    def artist_save(self, aid: int | None, name: str, aliases=(), links=(), cover=..., ops: list | None = None) -> int:
+        """Make (aid None) or change an artist. Another name that's already an artist's merges that artist into this one.
+        A History step (its number is added to ops)."""
         if not isinstance(name or "", str):
             raise ValueError("An artist's name is text.")
         name = (name or "").strip()[:credits.NAME_CAP]
@@ -1178,6 +1207,7 @@ class Library:
         if any(not credits.clean_url(x) for x in typed):
             raise ValueError("A link is a web address, like https://www.pixiv.net/users/12345.")
         links = list(dict.fromkeys(credits.clean_url(x) for x in typed))
+        row = lambda c, i: dict(c.execute("SELECT id, name, aliases, links, cover, auto, created FROM artists WHERE id=?", (int(i),)).fetchone() or {}) or None
         with self.db.write() as c:
             clash = c.execute("SELECT id, auto FROM artists WHERE name=? COLLATE NOCASE", (name,)).fetchone()
             hidden = clash and clash["auto"] and not c.execute("SELECT 1 FROM files WHERE artist_id=? AND missing=0", (clash["id"],)).fetchone()
@@ -1185,6 +1215,7 @@ class Library:
                 aid = clash["id"]
             elif clash and clash["id"] != aid:
                 raise ValueError(f"There's already an artist called {name}: give this one that as another name to make them one.")
+            was, merged, moved = row(c, aid) if aid is not None else None, [], []
             if aid is None:
                 aid = c.execute("INSERT INTO artists (name, created, auto) VALUES (?,?,0)", (name, time.time())).lastrowid
             elif not c.execute("UPDATE artists SET name=?, auto=0 WHERE id=?", (name, int(aid))).rowcount:
@@ -1194,7 +1225,9 @@ class Library:
             others = [r["id"] for r in c.execute("SELECT id, name, aliases FROM artists WHERE id <> ?", (aid,)).fetchall()
                       if spelled & {chars.norm(x) for x in [r["name"], *json.loads(r["aliases"] or "[]")]}]
             for other in others:
-                o = c.execute("SELECT name, aliases, links, cover FROM artists WHERE id=?", (other,)).fetchone()
+                o = row(c, other)
+                merged.append(o)
+                moved += [r[0] for r in c.execute("SELECT id FROM files WHERE artist_id=?", (other,))]
                 aliases += [x for x in [o["name"], *json.loads(o["aliases"] or "[]")] if chars.norm(x) not in {chars.norm(y) for y in [name, *aliases]}]
                 links += [u for u in json.loads(o["links"] or "[]") if u not in links]
                 c.execute("UPDATE files SET artist_id=? WHERE artist_id=?", (aid, other))
@@ -1211,6 +1244,14 @@ class Library:
                                                   sorted(spelled)) if chars.norm(r[1]) in spelled}) if aliases else []
             credits.resolve(c, ids)
             credits.prune(c)
+            to = row(c, aid)
+            if to != was:
+                # (who was merged isn't named where what's Private is out of sight: it may be someone in there)
+                what = f"Added the artist {name}" if not was else f"Merged {', '.join(o['name'] for o in merged)} into {name}" if merged and not asked_away() \
+                    else f"Renamed the artist {was['name']} to {name}" if was["name"] != name else f"Changed the artist {name}"
+                op = fileops.record(c, "artist", what, {"artist": aid, "was": was, "to": to, "merged": merged, "files": moved})
+                if ops is not None:
+                    ops.append(op)
         self.db.user_change()
         return aid
 
@@ -1238,11 +1279,19 @@ class Library:
         """Your artist ('' none, None what was found) and source for one file."""
         fid = int(file_id)
         with self.db.write() as c:
-            if not c.execute("SELECT 1 FROM files WHERE id=?", (fid,)).fetchone():
+            f = c.execute("SELECT name FROM files WHERE id=?", (fid,)).fetchone()
+            if not f:
                 raise KeyError(fid)
+            was = bulk._credits_of(c, [fid]).get(fid)
             credits.set_user(c, fid, artist, url)
             credits.resolve(c, [fid])
             credits.prune(c)
+            to = bulk._credits_of(c, [fid]).get(fid)
+            if to != was:
+                a = to and to["artist"]
+                what = f"Used what was found for the artist of {f['name']}" if a is None and was and was["artist"] is not None else f"Changed the source of {f['name']}" \
+                    if a == (was and was["artist"]) else f"Set the artist of {f['name']} to {a}" if a else f"Said {f['name']} has no artist"
+                fileops.record(c, "credits", what, [{"file_id": fid, "was": was, "to": to}])
             out = credits.of_file(c, fid)
         self.db.user_change()
         return out
@@ -1620,7 +1669,8 @@ class Library:
             g["wasted"] = sum(f["size"] or 0 for f in g["files"][1:])
             offered.append(g)
         offered.sort(key=lambda g: -g["wasted"])
-        return {"groups": offered, "wasted": sum(g["wasted"] for g in offered), "kept": len(kept & {g["key"] for g in groups})}
+        spare = {f["id"]: f["size"] or 0 for g in offered for f in g["files"][1:]}  # (one in two groups, copies and the same picture, is freed once)
+        return {"groups": offered, "wasted": sum(spare.values()), "kept": len(kept & {g["key"] for g in groups})}
 
     def duplicates_keep(self, ids) -> dict:
         """Keep both (or all): the group isn't offered again while it's these files. One History step."""

@@ -30,7 +30,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-from . import VERSION, log, moves
+from . import VERSION, log, metadata, moves
 from .db import whole
 
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -576,6 +576,6 @@ def bring_in(lib) -> dict:
                     chars.match_file(c, fid)
                     out["tagged"] += 1
             if got.get("note") and not r["noted"]:
-                c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'user')", (fid, got["note"][:4000]))
+                c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'user')", (fid, got["note"][:metadata.NOTE_MAX]))
                 out["noted"] += 1
     return out

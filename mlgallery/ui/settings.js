@@ -613,7 +613,7 @@ function libraries(lb, again, ctx) {
   const brought = cur.bringing ? h("p.note", { role: "status" }, `Bringing ratings, tags, albums, characters and notes from ${cur.bringing} for the same files…`)
     : b && b.error ? h("p.note", {}, `Bringing marks from ${b.name} didn't work: ${b.error}`)
     : b ? h("p.note", {}, `From ${b.name}: ${plural(b.files, "file")} matched; ${plural(b.ratings, "rating")}, ${plural(b.tags, "tag")}, ${plural(b.albums, "album place")}, `
-      + `${plural(b.notes, "note")}, ${plural(b.characters, "character")} and ${plural(b.decisions, "character decision")} came in. It's one step in History.`) : null;
+      + `${plural(b.notes, "note")}, ${plural(b.characters, "character")}${b.smart ? `, ${plural(b.decisions, "character decision")} and ${plural(b.smart, "smart folder")}` : ` and ${plural(b.decisions, "character decision")}`} came in. It's one step in History.`) : null;
   return h("section.st-card.set", { "aria-label": "Library" },
     h("div.st-card-head", {}, h("h2", {}, "Library"),
       h("div.row", {}, btn("New library…", () => newLibrary(lb, cur, again)), btn("Open library…", openOther, !lb.can_switch))),
@@ -659,7 +659,7 @@ async function newLibrary(lb, cur, again) {
     h("h2", {}, "New library"),
     h("p.dialog-text", {}, "Everything in ", h("code", {}, path), " becomes the library. Your files stay where they are, as ordinary files; the Gallery keeps its index, thumbnails and backups in a hidden .mlgallery folder inside it, so the folder can be copied or moved anywhere, other drives included."),
     h("label.field-row", {}, h("span", {}, "Name"), name),
-    h("label.check", { for: "lib-bring" }, bring, ` Bring the ratings, tags, albums, characters and notes the same files have in ${from}`),
+    h("label.check", { for: "lib-bring" }, bring, ` Bring the ratings, tags, albums, characters and notes the same files have in ${from}, and its smart folders`),
     h("p.note", {}, "Matched by the files' bytes once they're indexed, so it works wherever they are. It's one step in the new library's History: Undo takes it back."),
     err,
     h("div.row.end", {}, h("button.btn", { type: "button", onclick: () => box.close() }, "Cancel"), go)));

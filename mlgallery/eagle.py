@@ -361,9 +361,9 @@ def apply_import(db, plan: dict) -> dict:
                 cur = c.execute("SELECT note, source FROM file_notes WHERE file_id=?", (fid,)).fetchone()
                 if cur and cur["source"] == "user":
                     continue  # yours win
-                noted.append({"file_id": fid, "was": dict(cur) if cur else None, "to": note[:4000]})
+                noted.append({"file_id": fid, "was": dict(cur) if cur else None, "to": note[:metadata.NOTE_MAX]})
                 c.execute("INSERT INTO file_notes (file_id, note, source) VALUES (?, ?, 'eagle') ON CONFLICT (file_id) DO UPDATE SET note=excluded.note",
-                          (fid, note[:4000]))
+                          (fid, note[:metadata.NOTE_MAX]))
         for fid in {i["file_id"] for i in plan["matched"]}:
             metadata.refresh_search(c, fid)
         credits.resolve(c, sourced)
@@ -490,7 +490,7 @@ def note_for(info: dict) -> str:
         parts.append(", ".join(sets))
     if models:
         parts.append("Models: " + ", ".join(models))
-    return "\n".join(parts)[:4000]
+    return "\n".join(parts)[:metadata.NOTE_MAX]
 
 
 async def send(base: str, token: str, files: list[dict], folder_id: str | None) -> dict:
