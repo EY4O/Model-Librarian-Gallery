@@ -13,6 +13,7 @@ const quote = (v) => (/[\s"]/.test(v) ? `"${v.replaceAll('"', "")}"` : v);
 export function swipeReview(opened, openedTitle, { onClose } = {}) {
   let view = opened, title = openedTitle;
   let queue = [], left = 0, reviewed = 0, done = 0, busy = false, loading = null;
+  let moves = 0;            // (swipes and undos begun: a count asked for before one and answered after it can't be told apart)
   let none = false;         // (the Gallery said so, asked with nothing left here: every picture is reviewed)
   let decided = new Set();  // (ids swiped this time: not offered again while the server catches up)
   let history = [];         // what Z takes back: {item, kind: "delete" | "keep" | "album", op, was}
@@ -65,6 +66,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     const last = !queue.length;
     if (last) decided.clear();  // (every swipe is saved by now: what's offered is really still to review)
     none = false;
+    const at = busy ? -1 : moves;
     const bare = () => !busy && !stage.querySelector(".sw-card");  // (busy: the swipe or undo under way shows what's next itself)
     const p = api(`/sort?${params()}`).then((d) => {
       if (loading !== p || closing) return;
@@ -72,7 +74,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
       reviewed = d.reviewed;
       const have = new Set(queue.map((i) => i.id));
       queue.push(...d.items.filter((i) => !have.has(i.id) && !decided.has(i.id)));
-      left = Math.max(queue.length, d.left);  // (each swipe is saved before the next fetch: the server's count is right)
+      left = Math.max(queue.length, last || at === moves ? d.left : left);  // (a swipe meanwhile: the server may have counted it or not, so ours stays)
       none = last && !d.items.length;
       if (bare()) show();
     }, (e) => {
@@ -166,6 +168,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     const item = queue[0];
     if (!item || busy) return;
     busy = true;
+    moves++;
     const card = stage.querySelector(".sw-card:not(.under)");
     if (card) card.style.transform = "";  // (where it was dragged to: thrown on from there, not left hanging as it fades)
     card?.classList.add(kind === "delete" ? "out-left" : kind === "fav" ? "out-up" : kind === "album" ? "out-down" : "out-right");
@@ -208,6 +211,7 @@ export function swipeReview(opened, openedTitle, { onClose } = {}) {
     const last = history.pop();
     if (!last) return toast("Nothing to take back yet.");
     busy = true;
+    moves++;
     try {
       if (last.kind === "delete") {
         await api(`/ops/${last.op}/undo`, { method: "POST" });

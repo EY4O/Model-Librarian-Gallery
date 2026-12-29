@@ -114,6 +114,32 @@ def test_the_phones_search_box_keeps_what_is_typed(server):  # noqa: F811
     asyncio.run(go())
 
 
+def test_swipe_counts_each_picture_once(server):  # noqa: F811
+    """More pictures are fetched while a swipe is being saved: the count that comes with them has it already."""
+    url, api, g = server
+
+    async def go():
+        async with Edge(url, init=FETCH) as e:
+            await e.wait(f"document.querySelectorAll('.tile').length === {N}")
+            await how(e, "(p, n) => (p.startsWith('/api/sort?') && n > 1 ? 'hold' : '')")
+            await e.js("""const f = window.fetch; window.fetch = async (u, o) => {
+                const r = await f(u, o);
+                if (o?.method === 'POST' && String(u) === '/api/sort' && !window.__let) await new Promise((k) => { window.__let = k; });
+                return r;
+            }; true""")
+            await e.click("#view-swipe")
+            await e.wait(f"document.querySelector('.sw-card') && document.querySelector('.sw-where').textContent.startsWith('1 / {N}') && __held.length === 1")
+            await e.key("d")
+            await e.wait("!!window.__let")  # (saved, and the window doesn't know yet)
+            await e.js("__release(); true")
+            await asyncio.sleep(0.6)
+            await e.js("__let(); true")
+            await e.wait("document.querySelector('.sw-where').textContent.startsWith('2 / ')")
+            assert (await e.js("document.querySelector('.sw-where').textContent")).startswith(f"2 / {N}")
+            assert not await e.js("window.__errors.length"), await e.js("window.__errors")
+    asyncio.run(go())
+
+
 def test_swipe_says_reviewed_only_when_it_is(server):  # noqa: F811
     url, api, g = server
     pos, text = "document.querySelector('.sw-where').textContent", "document.querySelector('.sw-stage').innerText"
